@@ -1,0 +1,17 @@
+# Binarios compilados
+bin/
+mcp-mexico
+
+# Pruebas y cobertura
+*.test
+*.out
+coverage.out
+
+# Variables de entorno locales
+.env
+.env.*
+
+# Archivos de SO e IDEs
+.DS_Store
+.idea/
+.vscode/
