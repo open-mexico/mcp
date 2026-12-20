@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -123,7 +124,15 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("http %d from %s", e.StatusCode, e.URL)
 }
 
-// Client is a reusable HTTP GET client with timeouts, retries, and LRU+TTL caching.
+type inFlightCall struct {
+	done    chan struct{}
+	body    []byte
+	err     error
+	waiters int
+	cancel  context.CancelFunc
+}
+
+// Client is a reusable HTTP GET client with timeouts, retries, request coalescing, and LRU+TTL caching.
 type Client struct {
 	httpClient               *http.Client
 	previewClient            *http.Client
@@ -137,6 +146,9 @@ type Client struct {
 	upstreamLogHook          func(UpstreamLogEvent)
 	upstreamLogMaxBodyBytes  int
 	now                      func() time.Time
+
+	flightMu sync.Mutex
+	inFlight map[string]*inFlightCall
 }
 
 // New constructs a Client using the provided options with sensible defaults.
@@ -202,6 +214,7 @@ func New(opts Options) *Client {
 		upstreamLogHook:          opts.UpstreamLogHook,
 		upstreamLogMaxBodyBytes:  upstreamLogMaxBody,
 		now:                      time.Now,
+		inFlight:                 make(map[string]*inFlightCall),
 	}
 }
 
@@ -215,7 +228,9 @@ func newMainHTTPClient(timeout time.Duration, allowPrivate bool, allowedLoopback
 	transport := &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          64,
+		MaxIdleConns:          128,
+		MaxIdleConnsPerHost:   16,
+		MaxConnsPerHost:       32,
 		IdleConnTimeout:       60 * time.Second,
 		TLSHandshakeTimeout:   timeout,
 		ResponseHeaderTimeout: timeout,
@@ -259,6 +274,8 @@ func newPreviewHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client
 		Proxy:                 nil, // prevent proxy bypass of destination IP validation
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   8,
+		MaxConnsPerHost:       16,
 		IdleConnTimeout:       30 * time.Second,
 		TLSHandshakeTimeout:   timeout,
 		ResponseHeaderTimeout: timeout,
@@ -513,7 +530,7 @@ func (c *Client) GetJSONConditional(ctx context.Context, rawURL string, dst any,
 		c.logger.Warn("cache entry corrupted; refetching", "url", RedactURL(rawURL))
 	}
 
-	body, err := c.fetchWithRetry(ctx, rawURL)
+	body, err := c.fetchCoalesced(ctx, rawURL)
 	if err != nil {
 		RecordCacheStatus(ctx, false)
 		return false, err
@@ -633,6 +650,63 @@ func (c *Client) FetchPrefix(ctx context.Context, rawURL string, maxBytes int64)
 	}
 	logBody = data
 	return data, truncated, contentType, nil
+}
+
+// fetchCoalesced deduplicates concurrent identical GET requests (singleflight) while
+// canceling the upstream call only when all waiting callers have canceled.
+func (c *Client) fetchCoalesced(ctx context.Context, rawURL string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	c.flightMu.Lock()
+	if call, ok := c.inFlight[rawURL]; ok {
+		call.waiters++
+		c.flightMu.Unlock()
+		return c.waitInFlight(ctx, rawURL, call)
+	}
+
+	fetchCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	call := &inFlightCall{
+		done:    make(chan struct{}),
+		waiters: 1,
+		cancel:  cancel,
+	}
+	c.inFlight[rawURL] = call
+	c.flightMu.Unlock()
+
+	go func() {
+		body, err := c.fetchWithRetry(fetchCtx, rawURL)
+		c.flightMu.Lock()
+		if cur, ok := c.inFlight[rawURL]; ok && cur == call {
+			delete(c.inFlight, rawURL)
+		}
+		c.flightMu.Unlock()
+		cancel()
+		call.body = body
+		call.err = err
+		close(call.done)
+	}()
+
+	return c.waitInFlight(ctx, rawURL, call)
+}
+
+func (c *Client) waitInFlight(ctx context.Context, rawURL string, call *inFlightCall) ([]byte, error) {
+	select {
+	case <-call.done:
+		return call.body, call.err
+	case <-ctx.Done():
+		c.flightMu.Lock()
+		call.waiters--
+		if call.waiters == 0 {
+			if cur, ok := c.inFlight[rawURL]; ok && cur == call {
+				delete(c.inFlight, rawURL)
+			}
+			call.cancel()
+		}
+		c.flightMu.Unlock()
+		return nil, ctx.Err()
+	}
 }
 
 func (c *Client) fetchWithRetry(ctx context.Context, rawURL string) ([]byte, error) {

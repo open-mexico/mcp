@@ -826,3 +826,116 @@ func TestClientUpstreamLogHook(t *testing.T) {
 		t.Fatalf("expected CSV preview body string, got %T (%v)", events[4].ResponseBody, events[4].ResponseBody)
 	}
 }
+
+func TestClientCoalescesConcurrentIdenticalRequestsAndCancellation(t *testing.T) {
+	var hits atomic.Int32
+	canceled := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		switch r.URL.Path {
+		case "/slow-ok":
+			select {
+			case <-time.After(60 * time.Millisecond):
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"ok":true,"value":"coalesced"}`))
+			case <-r.Context().Done():
+			}
+		case "/cancel-all":
+			select {
+			case <-time.After(2 * time.Second):
+				_, _ = w.Write([]byte(`{"ok":true,"value":"late"}`))
+			case <-r.Context().Done():
+				select {
+				case canceled <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}))
+	defer srv.Close()
+
+	c := New(Options{
+		Timeout:                  2 * time.Second,
+		MaxAttempts:              1,
+		CacheTTL:                 time.Minute,
+		CacheMaxEntries:          10,
+		AllowPrivatePreviewHosts: true,
+	})
+
+	// 1. 20 concurrent cache misses coalesce into 1 upstream HTTP call.
+	const callers = 20
+	var wg sync.WaitGroup
+	errs := make([]error, callers)
+	vals := make([]string, callers)
+	for i := range callers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			var p samplePayload
+			if _, err := c.GetJSONConditional(context.Background(), srv.URL+"/slow-ok", &p, func() bool { return p.OK }); err != nil {
+				errs[idx] = err
+				return
+			}
+			vals[idx] = p.Value
+		}(i)
+	}
+	wg.Wait()
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("expected 1 upstream hit across %d concurrent callers, got %d", callers, got)
+	}
+	for i := range callers {
+		if errs[i] != nil || vals[i] != "coalesced" {
+			t.Fatalf("caller %d failed: val=%q err=%v", i, vals[i], errs[i])
+		}
+	}
+
+	// 2. Partial cancellation: one caller cancels early while the second still succeeds.
+	c2 := New(Options{Timeout: 2 * time.Second, MaxAttempts: 1, AllowPrivatePreviewHosts: true})
+	hits.Store(0)
+	ctxShort, cancelShort := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancelShort()
+	var p1, p2 samplePayload
+	var err1, err2 error
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, err1 = c2.GetJSONConditional(ctxShort, srv.URL+"/slow-ok", &p1, nil)
+	}()
+	go func() {
+		defer wg.Done()
+		_, err2 = c2.GetJSONConditional(context.Background(), srv.URL+"/slow-ok", &p2, nil)
+	}()
+	wg.Wait()
+	if !errors.Is(err1, context.DeadlineExceeded) {
+		t.Fatalf("expected short caller to fail with DeadlineExceeded, got %v", err1)
+	}
+	if err2 != nil || p2.Value != "coalesced" {
+		t.Fatalf("expected surviving caller to succeed, got val=%q err=%v", p2.Value, err2)
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("expected 1 upstream hit during partial cancel, got %d", got)
+	}
+
+	// 3. Full cancellation: when all callers cancel, the upstream request cancels immediately.
+	ctxA, cancelA := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	ctxB, cancelB := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer cancelA()
+	defer cancelB()
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		var p samplePayload
+		_, _ = c2.GetJSONConditional(ctxA, srv.URL+"/cancel-all", &p, nil)
+	}()
+	go func() {
+		defer wg.Done()
+		var p samplePayload
+		_, _ = c2.GetJSONConditional(ctxB, srv.URL+"/cancel-all", &p, nil)
+	}()
+	wg.Wait()
+	select {
+	case <-canceled:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("expected upstream request to cancel once all coalesced callers canceled")
+	}
+}
