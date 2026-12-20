@@ -21,26 +21,34 @@ import (
 
 	"github.com/open-mexico/mcp-mexico/internal/client"
 	"github.com/open-mexico/mcp-mexico/internal/format"
+	"github.com/open-mexico/mcp-mexico/internal/telemetry"
 )
 
 const (
 	// DefaultDataMXBaseURL is the default CKAN portal base URL for Mexico open data.
 	DefaultDataMXBaseURL = "https://datamx.io"
 
-	defaultSearchLimit  = 5
-	maxSearchLimit      = 50
-	defaultMaxResources = 25
-	maxResourcesLimit   = 200
-	maxQueryRunes       = 500
-	maxFilterRunes      = 128
-	maxSortClauses      = 3
-	maxSummaryRunes     = 280
-	maxMarkdownDesc     = 120
+	defaultSearchLimit   = 5
+	maxSearchLimit       = 50
+	defaultMaxResources  = 25
+	maxResourcesLimit    = 200
+	maxQueryRunes        = 500
+	maxQueryWildcards    = 2
+	maxFilterRunes       = 128
+	maxDatasetIDRunes    = 200
+	maxSortClauses       = 3
+	maxSummaryRunes      = 280
+	maxDetailDescRunes   = 4000
+	maxResourceDescRunes = 300
+	maxTitleRunes        = 300
+	maxCKANErrorRunes    = 300
+	maxMarkdownDesc      = 120
 )
 
 var (
 	orgSlugRegex   = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,128}$`)
 	tagFilterRegex = regexp.MustCompile(`^[\p{L}\p{N}._-]{1,128}$`)
+	datasetIDRx    = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,200}$`)
 	resourceIDRx   = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,128}$`)
 
 	allowedSortFields = map[string]struct{}{
@@ -335,6 +343,9 @@ func buildGetSchema(defaultFmt format.Format) (*jsonschema.Schema, error) {
 		return nil, err
 	}
 	setIntConstraints(schema, "max_recursos", floatPtr(1), floatPtr(maxResourcesLimit), defaultMaxResources)
+	if prop, ok := schema.Properties["id"]; ok {
+		prop.MaxLength = intPtr(maxDatasetIDRunes)
+	}
 	return schema, nil
 }
 
@@ -397,6 +408,7 @@ func (p *DataMXProvider) handleSearchDatasets(ctx context.Context, args SearchDa
 
 	var resp ckanResponse[ckanSearchResult]
 	if _, err := p.httpClient.GetJSONConditional(ctx, endpoint, &resp, func() bool { return resp.Success }); err != nil {
+		telemetry.CaptureUpstreamError(ctx, "ckan.package_search", err)
 		p.logger.Error("ckan package_search failed", "url", endpoint, "error", err)
 		return toolError(formatHTTPError("buscar conjuntos de datos en datamx.io", err))
 	}
@@ -445,6 +457,9 @@ func (p *DataMXProvider) handleGetDataset(ctx context.Context, args GetDatasetIn
 	if id == "" {
 		return toolError("el parámetro id es obligatorio (UUID o slug del conjunto de datos)")
 	}
+	if !datasetIDRx.MatchString(id) {
+		return toolError("el parámetro id no es válido; usa solo letras ASCII, números, '.', '_' o '-' (máx. 200 caracteres)")
+	}
 
 	maxRes := defaultMaxResources
 	if args.MaxRecursos != nil {
@@ -464,6 +479,7 @@ func (p *DataMXProvider) handleGetDataset(ctx context.Context, args GetDatasetIn
 		if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
 			return toolError(fmt.Sprintf("no se encontró el conjunto de datos %q en datamx.io", id))
 		}
+		telemetry.CaptureUpstreamError(ctx, "ckan.package_show", err)
 		p.logger.Error("ckan package_show failed", "url", endpoint, "error", err)
 		return toolError(formatHTTPError("obtener conjunto de datos en datamx.io", err))
 	}
@@ -515,13 +531,28 @@ func validateQuery(raw string) (string, error) {
 	if utf8.RuneCountInString(q) > maxQueryRunes {
 		return "", fmt.Errorf("el parámetro consulta excede el máximo de %d caracteres", maxQueryRunes)
 	}
+	wildcards := 0
 	for _, r := range q {
 		if unicode.IsControl(r) && r != ' ' {
 			return "", fmt.Errorf("el parámetro consulta contiene caracteres de control no permitidos")
 		}
+		if r == '*' || r == '?' {
+			wildcards++
+		}
 	}
-	if q == "*:*" || q == "*" {
-		return "", fmt.Errorf("el parámetro consulta no acepta comodines globales como %q; omite consulta para listar resultados", q)
+	if strings.Contains(q, "{!") {
+		return "", fmt.Errorf("el parámetro consulta contiene operadores no permitidos")
+	}
+	if q == "*:*" || q == "*" || strings.Contains(q, "*:*") {
+		return "", fmt.Errorf("el parámetro consulta no acepta comodines globales como %q; omite consulta para listar resultados", "*:*")
+	}
+	if wildcards > maxQueryWildcards {
+		return "", fmt.Errorf("el parámetro consulta permite como máximo %d comodines ('*' o '?')", maxQueryWildcards)
+	}
+	for _, tok := range strings.Fields(q) {
+		if len(tok) >= 2 && strings.HasPrefix(tok, "/") && strings.HasSuffix(tok, "/") {
+			return "", fmt.Errorf("el parámetro consulta no admite expresiones regulares")
+		}
 	}
 	return q, nil
 }
@@ -589,14 +620,14 @@ func validateSort(raw string) (string, error) {
 func (p *DataMXProvider) summarizePackage(pkg ckanPackage) DatasetSummary {
 	org := ""
 	if pkg.Organization != nil {
-		org = firstNonEmpty(pkg.Organization.Title, pkg.Organization.Name)
+		org = truncateText(sanitizeUntrustedText(firstNonEmpty(pkg.Organization.Title, pkg.Organization.Name), false), maxTitleRunes)
 	}
 
 	return DatasetSummary{
-		ID:               pkg.ID,
-		Nombre:           pkg.Name,
-		Titulo:           firstNonEmpty(pkg.Title, pkg.Name),
-		Descripcion:      truncateText(cleanWhitespace(pkg.Notes), maxSummaryRunes),
+		ID:               sanitizeUntrustedText(pkg.ID, false),
+		Nombre:           truncateText(sanitizeUntrustedText(pkg.Name, false), maxTitleRunes),
+		Titulo:           truncateText(sanitizeUntrustedText(firstNonEmpty(pkg.Title, pkg.Name), false), maxTitleRunes),
+		Descripcion:      truncateText(cleanWhitespace(sanitizeUntrustedText(pkg.Notes, false)), maxSummaryRunes),
 		Organizacion:     org,
 		Etiquetas:        extractTagNames(pkg.Tags),
 		NumRecursos:      len(pkg.Resources),
@@ -609,7 +640,7 @@ func (p *DataMXProvider) summarizePackage(pkg ckanPackage) DatasetSummary {
 func (p *DataMXProvider) detailPackage(pkg ckanPackage, maxRes int) DatasetDetailOutput {
 	org := ""
 	if pkg.Organization != nil {
-		org = firstNonEmpty(pkg.Organization.Title, pkg.Organization.Name)
+		org = truncateText(sanitizeUntrustedText(firstNonEmpty(pkg.Organization.Title, pkg.Organization.Name), false), maxTitleRunes)
 	}
 
 	totalRes := len(pkg.Resources)
@@ -623,12 +654,13 @@ func (p *DataMXProvider) detailPackage(pkg ckanPackage, maxRes int) DatasetDetai
 	resources := make([]ResourceDetail, 0, limit)
 	for _, r := range pkg.Resources[:limit] {
 		rawSize := string(r.Size)
+		normFmt := normalizeResourceFormat(r.Format)
 		resources = append(resources, ResourceDetail{
-			ID:            r.ID,
-			Nombre:        firstNonEmpty(r.Name, normalizeResourceFormat(r.Format), r.ID),
-			Formato:       normalizeResourceFormat(r.Format),
-			Descripcion:   cleanWhitespace(r.Description),
-			URL:           strings.TrimSpace(r.URL),
+			ID:            sanitizeUntrustedText(r.ID, false),
+			Nombre:        truncateText(sanitizeUntrustedText(firstNonEmpty(r.Name, normFmt, r.ID), false), maxTitleRunes),
+			Formato:       normFmt,
+			Descripcion:   truncateText(cleanWhitespace(sanitizeUntrustedText(r.Description, false)), maxResourceDescRunes),
+			URL:           sanitizeExternalURL(r.URL),
 			Tamano:        rawSize,
 			TamanoLegible: formatHumanSize(rawSize),
 			Actualizado:   shortDate(firstNonEmpty(r.LastModified, r.MetadataModified)),
@@ -637,12 +669,12 @@ func (p *DataMXProvider) detailPackage(pkg ckanPackage, maxRes int) DatasetDetai
 
 	return DatasetDetailOutput{
 		Fuente:            p.baseURL,
-		ID:                pkg.ID,
-		Nombre:            pkg.Name,
-		Titulo:            firstNonEmpty(pkg.Title, pkg.Name),
-		Descripcion:       strings.TrimSpace(pkg.Notes),
+		ID:                sanitizeUntrustedText(pkg.ID, false),
+		Nombre:            truncateText(sanitizeUntrustedText(pkg.Name, false), maxTitleRunes),
+		Titulo:            truncateText(sanitizeUntrustedText(firstNonEmpty(pkg.Title, pkg.Name), false), maxTitleRunes),
+		Descripcion:       truncateText(strings.TrimSpace(sanitizeUntrustedText(pkg.Notes, true)), maxDetailDescRunes),
 		Organizacion:      org,
-		Licencia:          firstNonEmpty(pkg.LicenseTitle, pkg.LicenseID),
+		Licencia:          truncateText(sanitizeUntrustedText(firstNonEmpty(pkg.LicenseTitle, pkg.LicenseID), false), maxTitleRunes),
 		Creado:            shortDate(pkg.MetadataCreated),
 		Actualizado:       shortDate(pkg.MetadataModified),
 		Etiquetas:         extractTagNames(pkg.Tags),
@@ -894,22 +926,88 @@ func extractCKANError(raw any) string {
 	if raw == nil {
 		return "error desconocido"
 	}
+	var msg string
 	switch v := raw.(type) {
 	case string:
-		return v
+		msg = v
 	case map[string]any:
-		if msg, ok := v["message"].(string); ok && strings.TrimSpace(msg) != "" {
-			return strings.TrimSpace(msg)
+		if m, ok := v["message"].(string); ok && strings.TrimSpace(m) != "" {
+			msg = strings.TrimSpace(m)
+		} else if typ, ok := v["__type"].(string); ok && strings.TrimSpace(typ) != "" {
+			msg = strings.TrimSpace(typ)
+		} else if data, err := json.Marshal(v); err == nil {
+			msg = string(data)
+		} else {
+			msg = fmt.Sprintf("%v", v)
 		}
-		if typ, ok := v["__type"].(string); ok && strings.TrimSpace(typ) != "" {
-			return strings.TrimSpace(typ)
-		}
-		data, err := json.Marshal(v)
-		if err == nil {
-			return string(data)
-		}
+	default:
+		msg = fmt.Sprintf("%v", raw)
 	}
-	return fmt.Sprintf("%v", raw)
+	return truncateText(cleanWhitespace(sanitizeUntrustedText(msg, false)), maxCKANErrorRunes)
+}
+
+// sanitizeUntrustedText removes control characters, BiDi overrides, zero-width invisibles,
+// and Unicode Tag characters (U+E0000-U+E007F) commonly abused for indirect prompt injection.
+func sanitizeUntrustedText(s string, preserveNewlines bool) string {
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if isInvisibleOrBidi(r) {
+			continue
+		}
+		if unicode.IsControl(r) {
+			if preserveNewlines && (r == '\n' || r == '\t') {
+				b.WriteRune(r)
+				continue
+			}
+			if r == '\r' {
+				continue
+			}
+			b.WriteByte(' ')
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func isInvisibleOrBidi(r rune) bool {
+	// Unicode Tags block (U+E0000..U+E007F)
+	if r >= 0xE0000 && r <= 0xE007F {
+		return true
+	}
+	// BiDi isolates, embeddings, overrides
+	if (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069) {
+		return true
+	}
+	switch r {
+	case 0x061C, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0xFEFF:
+		return true
+	}
+	return false
+}
+
+// sanitizeExternalURL permits only well-formed http/https URLs without embedded credentials.
+func sanitizeExternalURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	if strings.TrimSpace(u.Hostname()) == "" || u.User != nil {
+		return ""
+	}
+	return u.String()
 }
 
 func formatHTTPError(action string, err error) string {
@@ -973,7 +1071,7 @@ func extractTagNames(tags []ckanTag) []string {
 	}
 	out := make([]string, 0, len(tags))
 	for _, t := range tags {
-		if name := firstNonEmpty(t.DisplayName, t.Name); name != "" {
+		if name := truncateText(sanitizeUntrustedText(firstNonEmpty(t.DisplayName, t.Name), false), maxTitleRunes); name != "" {
 			out = append(out, name)
 		}
 	}

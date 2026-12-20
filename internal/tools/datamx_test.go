@@ -636,3 +636,132 @@ func TestPreviewHelpersAndTruncateText(t *testing.T) {
 		t.Errorf("truncateText short: %q", got)
 	}
 }
+
+func TestSecuritySanitizationAndInputHardening(t *testing.T) {
+	// BiDi override, Unicode Tag chars (U+E0041), zero-width space must be stripped.
+	dirty := "Hola\u202e\U000E0041\u200b mundo \u0007café 🚇"
+	cleaned := sanitizeUntrustedText(dirty, false)
+	for _, bad := range []string{"\u202e", "\U000E0041", "\u200b", "\u0007"} {
+		if strings.Contains(cleaned, bad) {
+			t.Errorf("sanitizeUntrustedText failed to strip %q: %q", bad, cleaned)
+		}
+	}
+	if !strings.Contains(cleaned, "café") || !strings.Contains(cleaned, "🚇") {
+		t.Errorf("sanitizeUntrustedText damaged valid text: %q", cleaned)
+	}
+
+	// sanitizeExternalURL allows only http/https without credentials.
+	if got := sanitizeExternalURL("https://datamx.io/data.csv"); got != "https://datamx.io/data.csv" {
+		t.Errorf("valid https url rejected: %q", got)
+	}
+	for _, badURL := range []string{
+		"javascript:alert(1)",
+		"file:///etc/passwd",
+		"data:text/html,<script>",
+		"https://user:pass@datamx.io/data.csv",
+	} {
+		if got := sanitizeExternalURL(badURL); got != "" {
+			t.Errorf("expected %q dropped, got %q", badURL, got)
+		}
+	}
+
+	// validateQuery rejects Solr LocalParams, embedded *:*, regex, and >2 wildcards.
+	for _, badQ := range []string{"{!func}foo", "agua OR *:*", "/.*secret.*/", "a*b*c*"} {
+		if _, err := validateQuery(badQ); err == nil {
+			t.Errorf("validateQuery(%q): expected error", badQ)
+		}
+	}
+	for _, okQ := range []string{"calidad del aire 2026", `"transporte público"`, "salud*"} {
+		if _, err := validateQuery(okQ); err != nil {
+			t.Errorf("validateQuery(%q): unexpected error: %v", okQ, err)
+		}
+	}
+
+	// extractCKANError truncates and strips invisible chars.
+	longErr := strings.Repeat("x", 500) + "\u202e"
+	gotErr := extractCKANError(longErr)
+	if len([]rune(gotErr)) > maxCKANErrorRunes+3 || strings.Contains(gotErr, "\u202e") {
+		t.Fatalf("extractCKANError not bounded/sanitized: len=%d", len([]rune(gotErr)))
+	}
+}
+
+func TestDatasetIDNotesCapAndPreviewColumnAndContentTypeLimits(t *testing.T) {
+	var fileServerURL string
+	bigNotes := strings.Repeat("n", 5000)
+
+	// Build CSV with 120 columns.
+	var hdr, row strings.Builder
+	for i := range 120 {
+		if i > 0 {
+			hdr.WriteByte(',')
+			row.WriteByte(',')
+		}
+		fmt.Fprintf(&hdr, "col_%d", i)
+		fmt.Fprintf(&row, "v_%d", i)
+	}
+	wideCSV := hdr.String() + "\n" + row.String() + "\n"
+
+	provider, ts := newTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/3/action/package_show":
+			fmt.Fprintf(w, `{"success":true,"result":{"id":"ds-big","name":"ds-big","title":"Big","notes":"%s","resources":[{"id":"r1","name":"Bad","format":"csv","url":"javascript:alert(1)"}]}}`, bigNotes)
+		case "/api/3/action/resource_show":
+			switch r.URL.Query().Get("id") {
+			case "wide":
+				fmt.Fprintf(w, `{"success":true,"result":{"id":"wide","name":"Wide CSV","format":"csv","url":"%s/wide.csv"}}`, fileServerURL)
+			case "disguised":
+				fmt.Fprintf(w, `{"success":true,"result":{"id":"disguised","name":"Fake CSV","format":"csv","url":"%s/fake.pdf"}}`, fileServerURL)
+			}
+		case "/wide.csv":
+			w.Header().Set("Content-Type", "text/csv")
+			_, _ = w.Write([]byte(wideCSV))
+		case "/fake.pdf":
+			w.Header().Set("Content-Type", "application/pdf")
+			_, _ = w.Write([]byte("%PDF-1.7"))
+		}
+	}, format.FormatJSON)
+	fileServerURL = ts.URL
+
+	// 1. GetDatasetInput.ID rejects traversal/spaces/>200 chars.
+	for _, badID := range []string{"../etc/passwd", "a b", strings.Repeat("a", 201)} {
+		res := provider.handleGetDataset(context.Background(), GetDatasetInput{ID: badID})
+		if !res.IsError {
+			t.Errorf("expected invalid dataset id %q rejected", badID)
+		}
+	}
+
+	// 2. Long Notes truncated to maxDetailDescRunes and javascript: URL stripped.
+	detailRes := provider.handleGetDataset(context.Background(), GetDatasetInput{ID: "ds-big"})
+	if detailRes.IsError {
+		t.Fatalf("unexpected error: %s", firstText(t, detailRes))
+	}
+	var detail DatasetDetailOutput
+	if err := json.Unmarshal([]byte(firstText(t, detailRes)), &detail); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if len([]rune(detail.Descripcion)) > maxDetailDescRunes+3 {
+		t.Fatalf("descripcion exceeded cap: %d runes", len([]rune(detail.Descripcion)))
+	}
+	if detail.Recursos[0].URL != "" {
+		t.Fatalf("expected javascript: resource URL stripped, got %q", detail.Recursos[0].URL)
+	}
+
+	// 3. Wide CSV truncated to 50 columns with aviso.
+	wideRes := provider.handlePreviewResource(context.Background(), PreviewResourceInput{RecursoID: "wide"})
+	if wideRes.IsError {
+		t.Fatalf("wide preview failed: %s", firstText(t, wideRes))
+	}
+	var wideOut PreviewResourceOutput
+	if err := json.Unmarshal([]byte(firstText(t, wideRes)), &wideOut); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if len(wideOut.Columnas) != maxPreviewColumns || !strings.Contains(wideOut.Aviso, "50 de 120") {
+		t.Fatalf("expected 50 cols + notice, got cols=%d aviso=%q", len(wideOut.Columnas), wideOut.Aviso)
+	}
+
+	// 4. PDF disguised as CSV is rejected by Content-Type.
+	pdfRes := provider.handlePreviewResource(context.Background(), PreviewResourceInput{RecursoID: "disguised"})
+	if !pdfRes.IsError || !strings.Contains(firstText(t, pdfRes), "binario") {
+		t.Fatalf("expected binary Content-Type rejection, got %+v", pdfRes)
+	}
+}

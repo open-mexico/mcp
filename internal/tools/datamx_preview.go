@@ -20,11 +20,14 @@ import (
 
 	"github.com/open-mexico/mcp-mexico/internal/client"
 	"github.com/open-mexico/mcp-mexico/internal/format"
+	"github.com/open-mexico/mcp-mexico/internal/telemetry"
 )
 
 const (
 	defaultPreviewLimit  = 10
 	maxPreviewLimit      = 50
+	maxPreviewColumns    = 50
+	maxHeaderRunes       = 80
 	maxPreviewQueryRunes = 200
 	previewMaxBytes      = 256 << 10 // 256 KiB cap for direct file previews
 	maxCellRunes         = 200
@@ -121,6 +124,7 @@ func (p *DataMXProvider) handlePreviewResource(ctx context.Context, args Preview
 		if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
 			return toolError(fmt.Sprintf("no se encontró el recurso %q en datamx.io", resID))
 		}
+		telemetry.CaptureUpstreamError(ctx, "ckan.resource_show", err)
 		p.logger.Error("ckan resource_show failed", "url", showURL, "error", err)
 		return toolError(formatHTTPError("consultar metadatos del recurso en datamx.io", err))
 	}
@@ -129,8 +133,9 @@ func (p *DataMXProvider) handlePreviewResource(ctx context.Context, args Preview
 	}
 
 	res := showResp.Result
+	res.URL = sanitizeExternalURL(res.URL)
 	normFmt := normalizeResourceFormat(res.Format)
-	name := firstNonEmpty(res.Name, normFmt, res.ID)
+	name := truncateText(sanitizeUntrustedText(firstNonEmpty(res.Name, normFmt, res.ID), false), maxTitleRunes)
 
 	// Step 2: Prefer CKAN DataStore when active.
 	if res.DatastoreActive {
@@ -146,8 +151,8 @@ func (p *DataMXProvider) handlePreviewResource(ctx context.Context, args Preview
 	}
 
 	// Step 3: Direct SSRF-safe bounded prefix preview for supported text/tabular formats.
-	if strings.TrimSpace(res.URL) == "" {
-		return toolError(fmt.Sprintf("el recurso %q no tiene DataStore activo ni URL de descarga disponible", resID))
+	if res.URL == "" {
+		return toolError(fmt.Sprintf("el recurso %q no tiene DataStore activo ni URL HTTP/HTTPS válida de descarga", resID))
 	}
 
 	var out PreviewResourceOutput
@@ -161,7 +166,7 @@ func (p *DataMXProvider) handlePreviewResource(ctx context.Context, args Preview
 		if normFmt == "" {
 			normFmt = "desconocido"
 		}
-		return toolError(fmt.Sprintf("el recurso %q (formato %s) no tiene DataStore activo ni soporta vista previa directa; descárgalo en: %s", name, normFmt, strings.TrimSpace(res.URL)))
+		return toolError(fmt.Sprintf("el recurso %q (formato %s) no tiene DataStore activo ni soporta vista previa directa; descárgalo en: %s", name, normFmt, res.URL))
 	}
 	if errMsg != "" {
 		return toolError(errMsg)
@@ -195,6 +200,7 @@ func (p *DataMXProvider) previewFromDatastore(ctx context.Context, res ckanResou
 
 	var resp ckanResponse[ckanDatastoreResult]
 	if _, err := p.httpClient.GetJSONConditional(ctx, endpoint, &resp, func() bool { return resp.Success }); err != nil {
+		telemetry.CaptureUpstreamError(ctx, "ckan.datastore_search", err)
 		p.logger.Error("ckan datastore_search failed", "url", endpoint, "error", err)
 		return PreviewResourceOutput{}, formatHTTPError("consultar el DataStore del recurso", err)
 	}
@@ -214,12 +220,14 @@ func (p *DataMXProvider) previewFromDatastore(ctx context.Context, res ckanResou
 		}
 		slices.Sort(cols)
 	}
+	rawColCount := len(cols)
+	cols, colNotice := capAndSanitizeColumns(cols, rawColCount)
 
 	rows := make([][]string, 0, len(resp.Result.Records))
 	for _, rec := range resp.Result.Records {
 		row := make([]string, len(cols))
 		for i, col := range cols {
-			row[i] = truncateText(cleanWhitespace(stringifyValue(rec[col])), maxCellRunes)
+			row[i] = sanitizeCell(stringifyValue(rec[col]))
 		}
 		rows = append(rows, row)
 	}
@@ -239,7 +247,7 @@ func (p *DataMXProvider) previewFromDatastore(ctx context.Context, res ckanResou
 		Nombre:          name,
 		Formato:         normFmt,
 		Origen:          "datastore",
-		URL:             strings.TrimSpace(res.URL),
+		URL:             res.URL,
 		Columnas:        cols,
 		Filas:           rows,
 		Total:           &total,
@@ -248,14 +256,19 @@ func (p *DataMXProvider) previewFromDatastore(ctx context.Context, res ckanResou
 		Mostradas:       shown,
 		HayMas:          hasMore,
 		SiguienteInicio: nextStart,
+		Aviso:           colNotice,
 	}, ""
 }
 
 func (p *DataMXProvider) previewFromCSV(ctx context.Context, res ckanResource, normFmt, name string, limit, start int) (PreviewResourceOutput, string) {
-	data, truncated, _, err := p.httpClient.FetchPrefix(ctx, res.URL, previewMaxBytes)
+	data, truncated, contentType, err := p.httpClient.FetchPrefix(ctx, res.URL, previewMaxBytes)
 	if err != nil {
+		telemetry.CaptureUpstreamError(ctx, "preview.csv", err)
 		p.logger.Error("direct csv preview failed", "resource_id", res.ID, "url", res.URL, "error", err)
 		return PreviewResourceOutput{}, formatHTTPError("previsualizar el recurso CSV/TSV", err)
+	}
+	if isIncompatibleBinaryContentType(contentType) {
+		return PreviewResourceOutput{}, fmt.Sprintf("el servidor devolvió contenido binario no tabular (%s) para un recurso declarado como %s", cleanContentType(contentType), normFmt)
 	}
 
 	// Strip UTF-8 BOM if present.
@@ -294,10 +307,8 @@ func (p *DataMXProvider) previewFromCSV(ctx context.Context, res ckanResource, n
 		return PreviewResourceOutput{}, "no fue posible interpretar el contenido CSV/TSV del recurso"
 	}
 
-	cols := make([]string, len(header))
-	for i, h := range header {
-		cols[i] = strings.TrimSpace(h)
-	}
+	rawCols := len(header)
+	cols, colNotice := capAndSanitizeColumns(header, rawCols)
 
 	rows := make([][]string, 0, limit)
 	rowIdx := 0
@@ -321,7 +332,7 @@ func (p *DataMXProvider) previewFromCSV(ctx context.Context, res ckanResource, n
 		row := make([]string, len(cols))
 		for i := range cols {
 			if i < len(rec) {
-				row[i] = truncateText(cleanWhitespace(rec[i]), maxCellRunes)
+				row[i] = sanitizeCell(rec[i])
 			}
 		}
 		rows = append(rows, row)
@@ -340,6 +351,13 @@ func (p *DataMXProvider) previewFromCSV(ctx context.Context, res ckanResource, n
 	if truncated {
 		aviso = "Vista previa generada a partir de los primeros 256 KiB del archivo."
 	}
+	if colNotice != "" {
+		if aviso != "" {
+			aviso = aviso + " " + colNotice
+		} else {
+			aviso = colNotice
+		}
+	}
 
 	return PreviewResourceOutput{
 		Fuente:          p.baseURL,
@@ -347,7 +365,7 @@ func (p *DataMXProvider) previewFromCSV(ctx context.Context, res ckanResource, n
 		Nombre:          name,
 		Formato:         normFmt,
 		Origen:          "descarga_acotada",
-		URL:             strings.TrimSpace(res.URL),
+		URL:             res.URL,
 		Columnas:        cols,
 		Filas:           rows,
 		Inicio:          start,
@@ -361,16 +379,20 @@ func (p *DataMXProvider) previewFromCSV(ctx context.Context, res ckanResource, n
 }
 
 func (p *DataMXProvider) previewFromJSON(ctx context.Context, res ckanResource, normFmt, name string, limit, start int) (PreviewResourceOutput, string) {
-	data, truncated, _, err := p.httpClient.FetchPrefix(ctx, res.URL, previewMaxBytes)
+	data, truncated, contentType, err := p.httpClient.FetchPrefix(ctx, res.URL, previewMaxBytes)
 	if err != nil {
+		telemetry.CaptureUpstreamError(ctx, "preview.json", err)
 		p.logger.Error("direct json preview failed", "resource_id", res.ID, "url", res.URL, "error", err)
 		return PreviewResourceOutput{}, formatHTTPError("previsualizar el recurso JSON/GeoJSON", err)
+	}
+	if isIncompatibleBinaryContentType(contentType) {
+		return PreviewResourceOutput{}, fmt.Sprintf("el servidor devolvió contenido binario no tabular (%s) para un recurso declarado como %s", cleanContentType(contentType), normFmt)
 	}
 
 	var parsed any
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		if truncated {
-			return PreviewResourceOutput{}, fmt.Sprintf("el archivo %s supera el límite de vista previa directa (256 KiB) y no pudo parsearse parcialmente; descárgalo en: %s", normFmt, strings.TrimSpace(res.URL))
+			return PreviewResourceOutput{}, fmt.Sprintf("el archivo %s supera el límite de vista previa directa (256 KiB) y no pudo parsearse parcialmente; descárgalo en: %s", normFmt, res.URL)
 		}
 		return PreviewResourceOutput{}, "la respuesta del recurso no contiene JSON válido"
 	}
@@ -432,12 +454,14 @@ func (p *DataMXProvider) previewFromJSON(ctx context.Context, res ckanResource, 
 		cols = append(cols, k)
 	}
 	slices.Sort(cols)
+	rawColCount := len(cols)
+	cols, colNotice := capAndSanitizeColumns(cols, rawColCount)
 
 	rows := make([][]string, 0, len(slice))
 	for _, rec := range slice {
 		row := make([]string, len(cols))
 		for i, col := range cols {
-			row[i] = truncateText(cleanWhitespace(stringifyValue(rec[col])), maxCellRunes)
+			row[i] = sanitizeCell(stringifyValue(rec[col]))
 		}
 		rows = append(rows, row)
 	}
@@ -454,7 +478,7 @@ func (p *DataMXProvider) previewFromJSON(ctx context.Context, res ckanResource, 
 		Nombre:          name,
 		Formato:         normFmt,
 		Origen:          "descarga_acotada",
-		URL:             strings.TrimSpace(res.URL),
+		URL:             res.URL,
 		Columnas:        cols,
 		Filas:           rows,
 		Total:           &total,
@@ -463,7 +487,48 @@ func (p *DataMXProvider) previewFromJSON(ctx context.Context, res ckanResource, 
 		Mostradas:       len(rows),
 		HayMas:          hasMore,
 		SiguienteInicio: nextStart,
+		Aviso:           colNotice,
 	}, ""
+}
+
+func capAndSanitizeColumns(raw []string, total int) ([]string, string) {
+	limit := min(len(raw), maxPreviewColumns)
+	cols := make([]string, limit)
+	for i := range limit {
+		cols[i] = truncateText(cleanWhitespace(sanitizeUntrustedText(raw[i], false)), maxHeaderRunes)
+	}
+	var notice string
+	if total > maxPreviewColumns {
+		notice = fmt.Sprintf("Se mostraron %d de %d columnas.", maxPreviewColumns, total)
+	}
+	return cols, notice
+}
+
+func sanitizeCell(s string) string {
+	return truncateText(cleanWhitespace(sanitizeUntrustedText(s, false)), maxCellRunes)
+}
+
+func cleanContentType(ct string) string {
+	ct = strings.ToLower(strings.TrimSpace(ct))
+	if idx := strings.IndexByte(ct, ';'); idx >= 0 {
+		ct = strings.TrimSpace(ct[:idx])
+	}
+	return sanitizeUntrustedText(ct, false)
+}
+
+func isIncompatibleBinaryContentType(ct string) bool {
+	base := cleanContentType(ct)
+	if base == "" {
+		return false
+	}
+	if strings.HasPrefix(base, "image/") || strings.HasPrefix(base, "video/") || strings.HasPrefix(base, "audio/") {
+		return true
+	}
+	switch base {
+	case "application/pdf", "application/zip", "application/x-zip-compressed", "application/gzip", "application/x-tar", "application/x-7z-compressed", "application/octet-stream":
+		return true
+	}
+	return false
 }
 
 func extractObjectSlice(items []any) []map[string]any {
