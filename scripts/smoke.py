@@ -82,6 +82,7 @@ def assert_tools_payload(tools: list[dict[str, object]], context: str) -> None:
     for name in sorted(EXPECTED_TOOLS):
         tool = by_name[name]
         assert tool.get("title"), f"{context}: tool {name} missing title"
+        assert tool.get("outputSchema"), f"{context}: tool {name} missing outputSchema"
         ann = tool.get("annotations") or {}
         assert ann.get("readOnlyHint") is True, f"{context}: tool {name} readOnlyHint != True"
         assert ann.get("idempotentHint") is True, f"{context}: tool {name} idempotentHint != True"
@@ -121,6 +122,8 @@ def check_stdio(binary: str, mock_url: str) -> None:
             "method": "tools/call",
             "params": {"name": "listar_portales", "arguments": {}},
         },
+        {"jsonrpc": "2.0", "id": 4, "method": "resources/list"},
+        {"jsonrpc": "2.0", "id": 5, "method": "prompts/list"},
     ]
     payload = "\n".join(json.dumps(r) for r in reqs) + "\n"
     proc = subprocess.Popen(
@@ -134,20 +137,28 @@ def check_stdio(binary: str, mock_url: str) -> None:
     assert proc.returncode == 0, f"stdio exited {proc.returncode}; stderr={err}"
 
     lines = [line for line in out.splitlines() if line.strip()]
-    assert len(lines) == 3, f"stdio expected 3 JSON-RPC lines, got {len(lines)}: {out!r}"
+    assert len(lines) == 5, f"stdio expected 5 JSON-RPC lines, got {len(lines)}: {out!r}"
     frames = [json.loads(line) for line in lines]
     by_id = {f["id"]: f for f in frames}
-    assert set(by_id) == {1, 2, 3}, f"unexpected stdio IDs: {frames}"
+    assert set(by_id) == {1, 2, 3, 4, 5}, f"unexpected stdio IDs: {frames}"
 
     caps = by_id[1]["result"].get("capabilities", {})
     assert "logging" not in caps, f"deprecated logging capability present: {caps}"
     tools_cap = caps.get("tools", {})
     assert not tools_cap.get("listChanged"), f"unexpected tools.listChanged=true: {caps}"
+    for cap_name in ("resources", "prompts", "completions"):
+        assert cap_name in caps, f"missing capability {cap_name}: {caps}"
 
     assert_tools_payload(by_id[2]["result"]["tools"], "stdio")
     list_text = by_id[3]["result"]["content"][0]["text"]
     assert "total: 15" in list_text, f"stdio listar_portales expected 15 portals, got: {list_text!r}"
-    print(f"stdio smoke OK: 3 JSON-RPC frames, {len(EXPECTED_TOOLS)} tools + listar_portales (15) verified; stderr bytes={len(err)}")
+    list_sc = by_id[3]["result"].get("structuredContent") or {}
+    assert list_sc.get("total") == 15, f"stdio listar_portales missing structuredContent.total=15: {list_sc!r}"
+    resources = by_id[4]["result"].get("resources") or []
+    assert any(r.get("uri") == "mexico://portales" for r in resources), f"stdio missing mexico://portales: {resources}"
+    prompts = by_id[5]["result"].get("prompts") or []
+    assert len(prompts) >= 2, f"stdio expected >=2 prompts: {prompts}"
+    print(f"stdio smoke OK: 5 JSON-RPC frames, {len(EXPECTED_TOOLS)} tools (outputSchema + structuredContent), resources, prompts verified; stderr bytes={len(err)}")
 
 
 def http_request(
@@ -290,6 +301,50 @@ def check_http(binary: str, mock_url: str) -> None:
         )
         assert status == 200, f"2026-07-28 sessionless tools/call failed: {status} {body}"
         assert "calidad-aire" in body, f"expected calidad-aire in 2026-07-28 tools/call: {body}"
+        call_frame = parse_mcp_body(body, headers.get("content-type", ""))
+        assert call_frame["result"].get("structuredContent", {}).get("total") == 1, f"missing structuredContent on 2026-07-28 tools/call: {call_frame}"
+
+        v2026_res_headers = dict(mcp_headers)
+        v2026_res_headers["MCP-Protocol-Version"] = "2026-07-28"
+        v2026_res_headers["Mcp-Method"] = "resources/list"
+        status, headers, body = http_request(
+            f"{base}/mcp",
+            method="POST",
+            data={
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "resources/list",
+                "params": {
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientCapabilities": {},
+                    }
+                },
+            },
+            headers=v2026_res_headers,
+        )
+        assert status == 200 and "mexico://portales" in body, f"2026-07-28 resources/list failed: {status} {body}"
+
+        v2026_prompt_headers = dict(mcp_headers)
+        v2026_prompt_headers["MCP-Protocol-Version"] = "2026-07-28"
+        v2026_prompt_headers["Mcp-Method"] = "prompts/list"
+        status, headers, body = http_request(
+            f"{base}/mcp",
+            method="POST",
+            data={
+                "jsonrpc": "2.0",
+                "id": 13,
+                "method": "prompts/list",
+                "params": {
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientCapabilities": {},
+                    }
+                },
+            },
+            headers=v2026_prompt_headers,
+        )
+        assert status == 200 and "explorar_tema_datos_abiertos" in body, f"2026-07-28 prompts/list failed: {status} {body}"
 
         evil_headers = dict(mcp_headers)
         evil_headers["Origin"] = "https://evil.example"

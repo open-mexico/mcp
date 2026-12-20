@@ -197,7 +197,7 @@ func (p *DataMXProvider) handlePreviewResource(ctx context.Context, args Preview
 		if err != nil {
 			return toolError("error interno formateando la vista previa")
 		}
-		return textResult(rendered)
+		return structuredTextResult(rendered, out)
 	}
 
 	// Step 3: Direct SSRF-safe bounded prefix preview for supported text/tabular formats.
@@ -235,7 +235,7 @@ func (p *DataMXProvider) handlePreviewResource(ctx context.Context, args Preview
 	if err != nil {
 		return toolError("error interno formateando la vista previa")
 	}
-	return textResult(rendered)
+	return structuredTextResult(rendered, out)
 }
 
 func (p *DataMXProvider) previewFromDatastore(ctx context.Context, portal CKANPortal, res ckanResource, normFmt, name string, limit, start int, q string) (PreviewResourceOutput, string) {

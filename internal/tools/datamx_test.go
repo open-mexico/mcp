@@ -1269,3 +1269,258 @@ func TestCheckHealthSonoraUsesPackageSearch(t *testing.T) {
 		t.Fatalf("expected sonora health check on package_search?rows=0, got %s?%s", gotPath, gotQuery)
 	}
 }
+
+func TestOutputSchemaStructuredContentAndPatterns(t *testing.T) {
+	var fileServerURL string
+	provider, ts := newTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/3/action/package_search":
+			_, _ = w.Write([]byte(`{"success":true,"result":{"count":1,"results":[{"id":"ds-1","name":"aire","title":"Aire","notes":"Desc","resources":[]}]}}`))
+		case "/api/3/action/package_show":
+			_, _ = w.Write([]byte(`{"success":true,"result":{"id":"ds-1","name":"aire","title":"Aire","notes":"Detalle","resources":[]}}`))
+		case "/api/3/action/resource_show":
+			fmt.Fprintf(w, `{"success":true,"result":{"id":"r-1","name":"Data","format":"csv","url":"%s/data.csv"}}`, fileServerURL)
+		case "/data.csv":
+			w.Header().Set("Content-Type", "text/csv")
+			_, _ = w.Write([]byte("estado,valor\nCDMX,10\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}, format.FormatTOON)
+	fileServerURL = ts.URL
+
+	srv := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	if err := provider.Register(srv); err != nil {
+		t.Fatalf("Register failed: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	st, ct := mcp.NewInMemoryTransports()
+	go func() { _ = srv.Run(ctx, st) }()
+
+	c := mcp.NewClient(&mcp.Implementation{Name: "c", Version: "1"}, nil)
+	sess, err := c.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatalf("Connect failed: %v", err)
+	}
+	defer sess.Close()
+
+	toolsRes, err := sess.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTools failed: %v", err)
+	}
+	byName := make(map[string]*mcp.Tool, len(toolsRes.Tools))
+	for _, tl := range toolsRes.Tools {
+		byName[tl.Name] = tl
+		if tl.OutputSchema == nil {
+			t.Errorf("tool %s missing OutputSchema", tl.Name)
+		}
+	}
+
+	// Verify ECMA-262 / RE2 portable patterns on identifier/slug inputs.
+	for name, field := range map[string]string{
+		"buscar_conjuntos_datos": "organizacion",
+		"obtener_conjunto_datos": "id",
+		"previsualizar_recurso":  "recurso_id",
+	} {
+		raw, _ := json.Marshal(byName[name].InputSchema)
+		if !strings.Contains(string(raw), `"pattern"`) || !strings.Contains(string(raw), `"`+field+`"`) {
+			t.Errorf("tool %s field %s expected pattern constraint in schema: %s", name, field, raw)
+		}
+	}
+
+	// All 4 tools return StructuredContent on success while keeping TOON in TextContent.
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+		key  string
+	}{
+		{"listar_portales", map[string]any{}, "portales"},
+		{"buscar_conjuntos_datos", map[string]any{"consulta": "aire"}, "conjuntos"},
+		{"obtener_conjunto_datos", map[string]any{"id": "aire"}, "recursos"},
+		{"previsualizar_recurso", map[string]any{"recurso_id": "r-1"}, "filas"},
+	} {
+		res, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: tc.name, Arguments: tc.args})
+		if err != nil || res.IsError {
+			t.Fatalf("%s failed: err=%v res=%+v", tc.name, err, res)
+		}
+		if res.StructuredContent == nil {
+			t.Fatalf("%s missing StructuredContent", tc.name)
+		}
+		rawSC, err := json.Marshal(res.StructuredContent)
+		if err != nil {
+			t.Fatalf("%s marshal StructuredContent: %v", tc.name, err)
+		}
+		if !strings.Contains(string(rawSC), `"`+tc.key+`"`) {
+			t.Fatalf("%s StructuredContent missing %q: %s", tc.name, tc.key, rawSC)
+		}
+	}
+
+	// Error results must omit StructuredContent.
+	errRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "buscar_conjuntos_datos",
+		Arguments: map[string]any{"formato": "xml"},
+	})
+	if err != nil || !errRes.IsError {
+		t.Fatalf("expected IsError for invalid format, err=%v res=%+v", err, errRes)
+	}
+	if errRes.StructuredContent != nil {
+		t.Fatalf("expected nil StructuredContent on IsError result, got %+v", errRes.StructuredContent)
+	}
+}
+
+func TestFederatedSearchProgressNotificationsAndNativePrimitives(t *testing.T) {
+	p1 := newTestMultiServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/3/action/package_search":
+			_, _ = w.Write([]byte(`{"success":true,"result":{"count":1,"results":[{"id":"p1-1","name":"aire-p1","title":"Aire P1","resources":[]}]}}`))
+		case "/api/3/action/package_show":
+			if r.URL.Query().Get("id") == "aire-p1" {
+				_, _ = w.Write([]byte(`{"success":true,"result":{"id":"p1-1","name":"aire-p1","title":"Aire P1","notes":"Desc","resources":[]}}`))
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	p2 := newTestMultiServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"success":true,"result":{"count":0,"results":[]}}`))
+	})
+
+	portals := []CKANPortal{
+		{ID: "datamx", Nombre: "Datamx", Ambito: "nacional", Entidad: "Nacional", BaseURL: p1.URL},
+		{ID: "cdmx", Nombre: "CDMX", Ambito: "estatal", Entidad: "CDMX", BaseURL: p2.URL},
+	}
+	hc := client.New(client.Options{Timeout: 2 * time.Second, MaxAttempts: 1, AllowPrivatePreviewHosts: true})
+	provider := NewCKANProvider(hc, portals, CKANOptions{DefaultFormat: format.FormatTOON, FederatedTimeout: 2 * time.Second})
+
+	srv := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, &mcp.ServerOptions{
+		CompletionHandler: provider.Complete,
+	})
+	if err := provider.Register(srv); err != nil {
+		t.Fatalf("Register failed: %v", err)
+	}
+
+	var mu sync.Mutex
+	var progressEvents []*mcp.ProgressNotificationParams
+	cli := mcp.NewClient(&mcp.Implementation{Name: "client", Version: "1"}, &mcp.ClientOptions{
+		ProgressNotificationHandler: func(_ context.Context, req *mcp.ProgressNotificationClientRequest) {
+			if req != nil && req.Params != nil {
+				mu.Lock()
+				progressEvents = append(progressEvents, req.Params)
+				mu.Unlock()
+			}
+		},
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	st, ct := mcp.NewInMemoryTransports()
+	go func() { _ = srv.Run(ctx, st) }()
+
+	sess, err := cli.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatalf("Connect failed: %v", err)
+	}
+	defer sess.Close()
+
+	// 1. Federated search emits progress notifications when progressToken is provided.
+	callParams := &mcp.CallToolParams{
+		Name:      "buscar_conjuntos_datos",
+		Arguments: map[string]any{"consulta": "aire"},
+	}
+	callParams.SetProgressToken("tok-fed-1")
+	res, err := sess.CallTool(ctx, callParams)
+	if err != nil || res.IsError {
+		t.Fatalf("federated CallTool failed: err=%v res=%+v", err, res)
+	}
+	// Give async notification delivery a brief moment on in-memory transport.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(progressEvents)
+		mu.Unlock()
+		if n >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	gotProgress := len(progressEvents)
+	mu.Unlock()
+	if gotProgress != 2 {
+		t.Fatalf("expected 2 progress notifications (one per portal), got %d", gotProgress)
+	}
+
+	// 2. Resources & Resource Templates.
+	resList, err := sess.ListResources(ctx, nil)
+	if err != nil || len(resList.Resources) != 1 || resList.Resources[0].URI != PortalsCatalogResourceURI {
+		t.Fatalf("unexpected ListResources: err=%v list=%+v", err, resList)
+	}
+	tmplList, err := sess.ListResourceTemplates(ctx, nil)
+	if err != nil || len(tmplList.ResourceTemplates) != 2 {
+		t.Fatalf("unexpected ListResourceTemplates: err=%v list=%+v", err, tmplList)
+	}
+
+	portalsRead, err := sess.ReadResource(ctx, &mcp.ReadResourceParams{URI: PortalsCatalogResourceURI})
+	if err != nil || len(portalsRead.Contents) != 1 || !strings.Contains(portalsRead.Contents[0].Text, `"datamx"`) {
+		t.Fatalf("unexpected ReadResource portales: err=%v res=%+v", err, portalsRead)
+	}
+	portalRead, err := sess.ReadResource(ctx, &mcp.ReadResourceParams{URI: "mexico://portal/cdmx"})
+	if err != nil || !strings.Contains(portalRead.Contents[0].Text, `"CDMX"`) {
+		t.Fatalf("unexpected ReadResource portal/cdmx: err=%v res=%+v", err, portalRead)
+	}
+	dsRead, err := sess.ReadResource(ctx, &mcp.ReadResourceParams{URI: "mexico://conjunto/datamx/aire-p1"})
+	if err != nil || !strings.Contains(dsRead.Contents[0].Text, `"Aire P1"`) {
+		t.Fatalf("unexpected ReadResource conjunto: err=%v res=%+v", err, dsRead)
+	}
+	if _, err := sess.ReadResource(ctx, &mcp.ReadResourceParams{URI: "mexico://conjunto/datamx/no-existe"}); err == nil {
+		t.Fatal("expected not-found error reading nonexistent dataset resource")
+	}
+	if _, err := sess.ReadResource(ctx, &mcp.ReadResourceParams{URI: "mexico://portal/desconocido"}); err == nil {
+		t.Fatal("expected not-found error reading unknown portal resource")
+	}
+
+	// 3. Prompts & Completions.
+	promptsList, err := sess.ListPrompts(ctx, nil)
+	if err != nil || len(promptsList.Prompts) != 2 {
+		t.Fatalf("unexpected ListPrompts: err=%v list=%+v", err, promptsList)
+	}
+	promptRes, err := sess.GetPrompt(ctx, &mcp.GetPromptParams{
+		Name:      "explorar_tema_datos_abiertos",
+		Arguments: map[string]string{"tema": "calidad del aire", "portal": "cdmx", "formato": "json"},
+	})
+	if err != nil || len(promptRes.Messages) != 1 {
+		t.Fatalf("unexpected GetPrompt explorar_tema_datos_abiertos: err=%v res=%+v", err, promptRes)
+	}
+	auditPrompt, err := sess.GetPrompt(ctx, &mcp.GetPromptParams{
+		Name:      "auditar_conjunto_datos",
+		Arguments: map[string]string{"id": "aire-p1"},
+	})
+	if err != nil || len(auditPrompt.Messages) != 1 {
+		t.Fatalf("unexpected GetPrompt auditar_conjunto_datos: err=%v res=%+v", err, auditPrompt)
+	}
+
+	compPortal, err := sess.Complete(ctx, &mcp.CompleteParams{
+		Ref:      &mcp.CompleteReference{Type: "ref/prompt", Name: "explorar_tema_datos_abiertos"},
+		Argument: mcp.CompleteParamsArgument{Name: "portal", Value: "cd"},
+	})
+	if err != nil || len(compPortal.Completion.Values) != 1 || compPortal.Completion.Values[0] != "cdmx" {
+		t.Fatalf("unexpected portal completion: err=%v res=%+v", err, compPortal)
+	}
+	compFmt, err := sess.Complete(ctx, &mcp.CompleteParams{
+		Ref:      &mcp.CompleteReference{Type: "ref/prompt", Name: "explorar_tema_datos_abiertos"},
+		Argument: mcp.CompleteParamsArgument{Name: "formato", Value: "ma"},
+	})
+	if err != nil || len(compFmt.Completion.Values) != 1 || compFmt.Completion.Values[0] != "markdown" {
+		t.Fatalf("unexpected formato completion: err=%v res=%+v", err, compFmt)
+	}
+	compUnknown, err := sess.Complete(ctx, &mcp.CompleteParams{
+		Ref:      &mcp.CompleteReference{Type: "ref/prompt", Name: "explorar_tema_datos_abiertos"},
+		Argument: mcp.CompleteParamsArgument{Name: "otro", Value: "x"},
+	})
+	if err != nil || len(compUnknown.Completion.Values) != 0 {
+		t.Fatalf("expected empty completion for unknown arg, err=%v res=%+v", err, compUnknown)
+	}
+}

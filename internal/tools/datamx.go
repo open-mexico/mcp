@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -340,60 +341,84 @@ func (p *DataMXProvider) Register(s *mcp.Server) error {
 		return fmt.Errorf("build schema for listar_portales: %w", err)
 	}
 	const listTitle = "Listar portales CKAN disponibles"
-	registerTool(s, &mcp.Tool{
+	if err := registerTool[ListPortalsInput, ListPortalsOutput](s, &mcp.Tool{
 		Name:        "listar_portales",
 		Title:       listTitle,
 		Description: "Lista el catálogo de portales de datos abiertos CKAN v3 de México habilitados en el servidor (id, nombre, ámbito, entidad, URL y descripción). Úsala para conocer los identificadores válidos del parámetro opcional portal.",
 		InputSchema: listSchema,
 		Annotations: readOnlyLocalAnnotations(listTitle),
-	}, p.handleListPortals)
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, args ListPortalsInput) *mcp.CallToolResult {
+		return p.handleListPortals(ctx, args)
+	}); err != nil {
+		return err
+	}
 
 	searchSchema, err := buildSearchSchema(p.defaultFormat, p.portals)
 	if err != nil {
 		return fmt.Errorf("build schema for buscar_conjuntos_datos: %w", err)
 	}
 	const searchTitle = "Buscar conjuntos de datos abiertos de México"
-	registerTool(s, &mcp.Tool{
+	if err := registerTool[SearchDatasetsInput, SearchDatasetsOutput](s, &mcp.Tool{
 		Name:        "buscar_conjuntos_datos",
 		Title:       searchTitle,
 		Description: "Busca conjuntos de datos abiertos en todos los portales CKAN v3 de México habilitados (API package_search en paralelo, best-effort). Devuelve resultados intercalados junto con el conteo por portal y errores parciales si algún portal no responde. Pasa el parámetro opcional portal para enfocar y paginar un portal específico (consulta listar_portales para ver los IDs).",
 		InputSchema: searchSchema,
 		Annotations: readOnlyOpenWorldAnnotations(searchTitle),
-	}, p.handleSearchDatasets)
+	}, p.handleSearchDatasetsWithReq); err != nil {
+		return err
+	}
 
 	getSchema, err := buildGetSchema(p.defaultFormat, p.portals)
 	if err != nil {
 		return fmt.Errorf("build schema for obtener_conjunto_datos: %w", err)
 	}
 	const getTitle = "Obtener detalle de conjunto de datos"
-	registerTool(s, &mcp.Tool{
+	if err := registerTool[GetDatasetInput, DatasetDetailOutput](s, &mcp.Tool{
 		Name:        "obtener_conjunto_datos",
 		Title:       getTitle,
 		Description: "Obtiene los metadatos completos y la lista acotada de recursos descargables (CSV, JSON, GeoJSON, PDF, etc.) de un conjunto de datos usando su UUID o nombre corto (slug). Si se omite el parámetro opcional portal, localiza automáticamente el conjunto en paralelo en todos los portales activos.",
 		InputSchema: getSchema,
 		Annotations: readOnlyOpenWorldAnnotations(getTitle),
-	}, p.handleGetDataset)
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, args GetDatasetInput) *mcp.CallToolResult {
+		return p.handleGetDataset(ctx, args)
+	}); err != nil {
+		return err
+	}
 
 	previewSchema, err := buildPreviewSchema(p.defaultFormat, p.portals)
 	if err != nil {
 		return fmt.Errorf("build schema for previsualizar_recurso: %w", err)
 	}
 	const previewTitle = "Previsualizar datos de un recurso"
-	registerTool(s, &mcp.Tool{
+	if err := registerTool[PreviewResourceInput, PreviewResourceOutput](s, &mcp.Tool{
 		Name:        "previsualizar_recurso",
 		Title:       previewTitle,
 		Description: "Muestra una vista previa acotada de filas y columnas de un recurso usando su recurso_id (CKAN DataStore cuando está activo o lectura directa segura de los primeros 256 KiB para CSV, TSV, JSON y GeoJSON). Si se omite el parámetro opcional portal, localiza automáticamente el recurso en paralelo en todos los portales activos.",
 		InputSchema: previewSchema,
 		Annotations: readOnlyOpenWorldAnnotations(previewTitle),
-	}, p.handlePreviewResource)
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, args PreviewResourceInput) *mcp.CallToolResult {
+		return p.handlePreviewResource(ctx, args)
+	}); err != nil {
+		return err
+	}
+
+	p.registerResourcesAndPrompts(s)
 
 	return nil
 }
 
-// registerTool uses the low-level Server.AddTool API so the full JSON Schema is
-// advertised in tools/list while all argument validation errors are returned
-// in Spanish as CallToolResult{IsError: true} instead of English protocol errors.
-func registerTool[In any](s *mcp.Server, tool *mcp.Tool, fn func(context.Context, In) *mcp.CallToolResult) {
+// registerTool uses the low-level Server.AddTool API so the full InputSchema and
+// OutputSchema (SEP-2106) are advertised in tools/list while all argument validation
+// errors are returned in Spanish as CallToolResult{IsError: true} instead of English
+// protocol errors.
+func registerTool[In, Out any](s *mcp.Server, tool *mcp.Tool, fn func(context.Context, *mcp.CallToolRequest, In) *mcp.CallToolResult) error {
+	if tool.OutputSchema == nil {
+		outSchema, err := jsonschema.For[Out](&jsonschema.ForOptions{})
+		if err != nil {
+			return fmt.Errorf("build output schema for %s: %w", tool.Name, err)
+		}
+		tool.OutputSchema = outSchema
+	}
 	s.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var args In
 		var raw []byte
@@ -411,8 +436,9 @@ func registerTool[In any](s *mcp.Server, tool *mcp.Tool, fn func(context.Context
 				return toolError("los argumentos deben ser un único objeto JSON válido"), nil
 			}
 		}
-		return fn(ctx, args), nil
+		return fn(ctx, req, args), nil
 	})
+	return nil
 }
 
 func translateDecodeError(err error) string {
@@ -502,6 +528,7 @@ func buildSearchSchema(defaultFmt format.Format, portals []CKANPortal) (*jsonsch
 	}
 	if prop, ok := schema.Properties["organizacion"]; ok {
 		prop.MaxLength = intPtr(maxFilterRunes)
+		prop.Pattern = orgSlugRegex.String()
 	}
 	if prop, ok := schema.Properties["etiqueta"]; ok {
 		prop.MaxLength = intPtr(maxFilterRunes)
@@ -521,6 +548,7 @@ func buildGetSchema(defaultFmt format.Format, portals []CKANPortal) (*jsonschema
 	setIntConstraints(schema, "max_recursos", floatPtr(1), floatPtr(maxResourcesLimit), defaultMaxResources)
 	if prop, ok := schema.Properties["id"]; ok {
 		prop.MaxLength = intPtr(maxDatasetIDRunes)
+		prop.Pattern = datasetIDRx.String()
 	}
 	return schema, nil
 }
@@ -535,6 +563,7 @@ func buildPreviewSchema(defaultFmt format.Format, portals []CKANPortal) (*jsonsc
 	setIntConstraints(schema, "inicio", floatPtr(0), nil, 0)
 	if prop, ok := schema.Properties["recurso_id"]; ok {
 		prop.MaxLength = intPtr(maxFilterRunes)
+		prop.Pattern = resourceIDRx.String()
 	}
 	if prop, ok := schema.Properties["consulta"]; ok {
 		prop.MaxLength = intPtr(maxPreviewQueryRunes)
@@ -564,17 +593,22 @@ func (p *DataMXProvider) handleListPortals(_ context.Context, args ListPortalsIn
 	}
 	portals := make([]CKANPortal, len(p.portals))
 	copy(portals, p.portals)
-	rendered, err := renderPortalsOutput(ListPortalsOutput{
+	out := ListPortalsOutput{
 		Total:    len(portals),
 		Portales: portals,
-	}, outFmt)
+	}
+	rendered, err := renderPortalsOutput(out, outFmt)
 	if err != nil {
 		return toolError("error interno formateando la lista de portales")
 	}
-	return textResult(rendered)
+	return structuredTextResult(rendered, out)
 }
 
 func (p *DataMXProvider) handleSearchDatasets(ctx context.Context, args SearchDatasetsInput) *mcp.CallToolResult {
+	return p.handleSearchDatasetsWithReq(ctx, nil, args)
+}
+
+func (p *DataMXProvider) handleSearchDatasetsWithReq(ctx context.Context, req *mcp.CallToolRequest, args SearchDatasetsInput) *mcp.CallToolResult {
 	outFmt, err := format.Parse(args.Formato, p.defaultFormat)
 	if err != nil {
 		return toolError(err.Error())
@@ -625,7 +659,7 @@ func (p *DataMXProvider) handleSearchDatasets(ctx context.Context, args SearchDa
 		return p.searchSinglePortal(ctx, targetPortal, query, org, tag, limit, start, sortExpr, outFmt)
 	}
 
-	return p.searchFederated(ctx, query, org, tag, limit, start, sortExpr, outFmt)
+	return p.searchFederated(ctx, req, query, org, tag, limit, start, sortExpr, outFmt)
 }
 
 func (p *DataMXProvider) searchSinglePortal(ctx context.Context, portal CKANPortal, query, org, tag string, limit, start int, sortExpr string, outFmt format.Format) *mcp.CallToolResult {
@@ -670,7 +704,7 @@ func (p *DataMXProvider) searchSinglePortal(ctx context.Context, portal CKANPort
 	if err != nil {
 		return toolError("error interno formateando la respuesta")
 	}
-	return textResult(rendered)
+	return structuredTextResult(rendered, out)
 }
 
 type portalSearchOutcome struct {
@@ -682,18 +716,26 @@ type portalSearchOutcome struct {
 	rawErr    error
 }
 
-func (p *DataMXProvider) searchFederated(ctx context.Context, query, org, tag string, limit, start int, sortExpr string, outFmt format.Format) *mcp.CallToolResult {
+func (p *DataMXProvider) searchFederated(ctx context.Context, req *mcp.CallToolRequest, query, org, tag string, limit, start int, sortExpr string, outFmt format.Format) *mcp.CallToolResult {
 	fedCtx, cancel := context.WithTimeout(ctx, p.federatedTimeout)
 	defer cancel()
 
 	outcomes := make([]portalSearchOutcome, len(p.portals))
 	sem := make(chan struct{}, p.federatedConcurrency)
-	var wg sync.WaitGroup
+	var (
+		wg        sync.WaitGroup
+		completed atomic.Int32
+	)
+	totalPortals := float64(len(p.portals))
 
 	for i, portal := range p.portals {
 		wg.Add(1)
 		go func(idx int, pt CKANPortal) {
 			defer wg.Done()
+			defer func() {
+				done := completed.Add(1)
+				notifyToolProgress(fedCtx, req, float64(done), totalPortals, fmt.Sprintf("Consultado portal %s (%d/%d)", pt.ID, done, len(p.portals)))
+			}()
 			select {
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
@@ -826,7 +868,7 @@ func (p *DataMXProvider) searchFederated(ctx context.Context, query, org, tag st
 	if err != nil {
 		return toolError("error interno formateando la respuesta")
 	}
-	return textResult(rendered)
+	return structuredTextResult(rendered, out)
 }
 
 type portalResolveOutcome struct {
@@ -1004,7 +1046,7 @@ func (p *DataMXProvider) handleGetDataset(ctx context.Context, args GetDatasetIn
 		if err != nil {
 			return toolError("error interno formateando la respuesta")
 		}
-		return textResult(rendered)
+		return structuredTextResult(rendered, out)
 	}
 
 	resolved := resolveAcrossPortals(ctx, p.portals, p.federatedTimeout, p.federatedConcurrency, func(rCtx context.Context, pt CKANPortal) (ckanPackage, bool, error) {
@@ -1029,7 +1071,7 @@ func (p *DataMXProvider) handleGetDataset(ctx context.Context, args GetDatasetIn
 	if err != nil {
 		return toolError("error interno formateando la respuesta")
 	}
-	return textResult(rendered)
+	return structuredTextResult(rendered, out)
 }
 
 func buildSearchURL(baseURL, query, org, tag string, limit, start int, sortExpr string) string {
@@ -1726,12 +1768,34 @@ func shortDate(ts string) string {
 	return ts
 }
 
-func textResult(text string) *mcp.CallToolResult {
-	return &mcp.CallToolResult{
+func structuredTextResult(text string, structured any) *mcp.CallToolResult {
+	res := &mcp.CallToolResult{
 		Content: []mcp.Content{
 			&mcp.TextContent{Text: text},
 		},
 	}
+	if structured != nil {
+		if raw, err := json.Marshal(structured); err == nil {
+			res.StructuredContent = json.RawMessage(raw)
+		}
+	}
+	return res
+}
+
+func notifyToolProgress(ctx context.Context, req *mcp.CallToolRequest, progress, total float64, message string) {
+	if req == nil || req.Params == nil || req.Session == nil {
+		return
+	}
+	token := req.Params.GetProgressToken()
+	if token == nil {
+		return
+	}
+	_ = req.Session.NotifyProgress(ctx, &mcp.ProgressNotificationParams{
+		ProgressToken: token,
+		Progress:      progress,
+		Total:         total,
+		Message:       message,
+	})
 }
 
 func toolError(msg string) *mcp.CallToolResult {

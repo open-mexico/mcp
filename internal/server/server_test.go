@@ -1035,3 +1035,86 @@ func TestQueryLogHookAndUpstreamCorrelation(t *testing.T) {
 		t.Fatalf("expected package_search URL in upstream event, got %q", upstreamEvents[0].URL)
 	}
 }
+
+func TestCapabilitiesAndSecondaryMethodPanicRecovery(t *testing.T) {
+	tr := initTestSentry(t)
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+
+	ckan := newMockCKANServer(t)
+	hc := client.New(client.Options{Timeout: 2 * time.Second, MaxAttempts: 1, AllowPrivatePreviewHosts: true})
+	provider := tools.NewDataMXProvider(hc, ckan.URL, format.FormatTOON, logger)
+
+	srv, err := New(Config{
+		Name:      "mcp-mexico",
+		Version:   "test",
+		Logger:    logger,
+		Providers: []ToolProvider{provider},
+	})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	srv.MCPServer().AddResource(&mcp.Resource{
+		URI:      "mexico://panico",
+		Name:     "panico",
+		MIMEType: "text/plain",
+	}, func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		panic("boom resource panic")
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	st, ct := mcp.NewInMemoryTransports()
+	go func() { _ = srv.MCPServer().Run(ctx, st) }()
+
+	cli := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	sess, err := cli.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatalf("Connect failed: %v", err)
+	}
+	defer sess.Close()
+
+	// Assert advertised capabilities via JSON (avoid deprecated SEP-2577 Go fields).
+	rawCaps, err := json.Marshal(sess.InitializeResult().Capabilities)
+	if err != nil {
+		t.Fatalf("marshal capabilities: %v", err)
+	}
+	var caps map[string]any
+	if err := json.Unmarshal(rawCaps, &caps); err != nil {
+		t.Fatalf("unmarshal capabilities: %v", err)
+	}
+	if _, hasLogging := caps["logging"]; hasLogging {
+		t.Fatalf("unexpected deprecated logging capability: %s", rawCaps)
+	}
+	for _, want := range []string{"tools", "resources", "prompts", "completions"} {
+		if _, ok := caps[want]; !ok {
+			t.Errorf("expected capability %q in %s", want, rawCaps)
+		}
+	}
+
+	// Valid resource read + prompt get + completion succeed and emit structured logs.
+	if _, err := sess.ReadResource(ctx, &mcp.ReadResourceParams{URI: tools.PortalsCatalogResourceURI}); err != nil {
+		t.Fatalf("ReadResource portales failed: %v", err)
+	}
+	if _, err := sess.GetPrompt(ctx, &mcp.GetPromptParams{Name: "explorar_tema_datos_abiertos", Arguments: map[string]string{"tema": "salud"}}); err != nil {
+		t.Fatalf("GetPrompt failed: %v", err)
+	}
+	comp, err := sess.Complete(ctx, &mcp.CompleteParams{
+		Ref:      &mcp.CompleteReference{Type: "ref/prompt", Name: "explorar_tema_datos_abiertos"},
+		Argument: mcp.CompleteParamsArgument{Name: "formato", Value: "to"},
+	})
+	if err != nil || len(comp.Completion.Values) != 1 || comp.Completion.Values[0] != "toon" {
+		t.Fatalf("Complete failed: err=%v comp=%+v", err, comp)
+	}
+
+	// Panicking resource handler is recovered safely and reported to Sentry.
+	if _, err := sess.ReadResource(ctx, &mcp.ReadResourceParams{URI: "mexico://panico"}); err == nil {
+		t.Fatal("expected error from panicking resource handler")
+	}
+	if tr.count() != 1 {
+		t.Fatalf("expected 1 Sentry panic event for resource panic, got %d", tr.count())
+	}
+	if !strings.Contains(logBuf.String(), "method=resources/read") || !strings.Contains(logBuf.String(), "method=prompts/get") {
+		t.Fatalf("expected structured logs for secondary MCP methods, got:\n%s", logBuf.String())
+	}
+}
