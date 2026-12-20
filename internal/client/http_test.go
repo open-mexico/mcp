@@ -33,12 +33,13 @@ func TestClientGetJSONCachesAndSendsHeaders(t *testing.T) {
 	defer srv.Close()
 
 	c := New(Options{
-		Timeout:         2 * time.Second,
-		MaxAttempts:     3,
-		BaseBackoff:     5 * time.Millisecond,
-		UserAgent:       "mcp-mexico/test",
-		CacheTTL:        time.Minute,
-		CacheMaxEntries: 10,
+		Timeout:                  2 * time.Second,
+		MaxAttempts:              3,
+		BaseBackoff:              5 * time.Millisecond,
+		UserAgent:                "mcp-mexico/test",
+		CacheTTL:                 time.Minute,
+		CacheMaxEntries:          10,
+		AllowPrivatePreviewHosts: true,
 	})
 
 	var first, second samplePayload
@@ -78,10 +79,11 @@ func TestClientRetriesOn503AndRecovers(t *testing.T) {
 	defer srv.Close()
 
 	c := New(Options{
-		MaxAttempts:     3,
-		BaseBackoff:     5 * time.Millisecond,
-		CacheTTL:        time.Minute,
-		CacheMaxEntries: 10,
+		MaxAttempts:              3,
+		BaseBackoff:              5 * time.Millisecond,
+		CacheTTL:                 time.Minute,
+		CacheMaxEntries:          10,
+		AllowPrivatePreviewHosts: true,
 	})
 
 	var out samplePayload
@@ -113,8 +115,9 @@ func TestClientRetriesOn429WithRetryAfter(t *testing.T) {
 	defer srv.Close()
 
 	c := New(Options{
-		MaxAttempts: 2,
-		BaseBackoff: 5 * time.Millisecond,
+		MaxAttempts:              2,
+		BaseBackoff:              5 * time.Millisecond,
+		AllowPrivatePreviewHosts: true,
 	})
 
 	var out samplePayload
@@ -140,8 +143,9 @@ func TestClientDoesNotRetryOn404(t *testing.T) {
 	defer srv.Close()
 
 	c := New(Options{
-		MaxAttempts: 3,
-		BaseBackoff: 5 * time.Millisecond,
+		MaxAttempts:              3,
+		BaseBackoff:              5 * time.Millisecond,
+		AllowPrivatePreviewHosts: true,
 	})
 
 	var out samplePayload
@@ -174,9 +178,10 @@ func TestClientInvalidJSONNotCached(t *testing.T) {
 	defer srv.Close()
 
 	c := New(Options{
-		MaxAttempts:     1,
-		CacheTTL:        time.Minute,
-		CacheMaxEntries: 10,
+		MaxAttempts:              1,
+		CacheTTL:                 time.Minute,
+		CacheMaxEntries:          10,
+		AllowPrivatePreviewHosts: true,
 	})
 
 	var out samplePayload
@@ -205,8 +210,9 @@ func TestClientRespectsTimeoutAndContextCancellation(t *testing.T) {
 	defer srv.Close()
 
 	c := New(Options{
-		Timeout:     50 * time.Millisecond,
-		MaxAttempts: 1,
+		Timeout:                  50 * time.Millisecond,
+		MaxAttempts:              1,
+		AllowPrivatePreviewHosts: true,
 	})
 
 	var out samplePayload
@@ -237,9 +243,10 @@ func TestClientBodyTooLargeDoesNotRetry(t *testing.T) {
 	defer srv.Close()
 
 	c := New(Options{
-		Timeout:     5 * time.Second,
-		MaxAttempts: 3,
-		BaseBackoff: 5 * time.Millisecond,
+		Timeout:                  5 * time.Second,
+		MaxAttempts:              3,
+		BaseBackoff:              5 * time.Millisecond,
+		AllowPrivatePreviewHosts: true,
 	})
 
 	var out samplePayload
@@ -266,9 +273,10 @@ func TestClientTimeoutDoesNotRetry(t *testing.T) {
 	defer srv.Close()
 
 	c := New(Options{
-		Timeout:     50 * time.Millisecond,
-		MaxAttempts: 3,
-		BaseBackoff: 5 * time.Millisecond,
+		Timeout:                  50 * time.Millisecond,
+		MaxAttempts:              3,
+		BaseBackoff:              5 * time.Millisecond,
+		AllowPrivatePreviewHosts: true,
 	})
 
 	var out samplePayload
@@ -323,10 +331,11 @@ func TestClientGetJSONConditionalAndTelemetry(t *testing.T) {
 	defer srv.Close()
 
 	c := New(Options{
-		Timeout:         2 * time.Second,
-		MaxAttempts:     1,
-		CacheTTL:        time.Minute,
-		CacheMaxEntries: 10,
+		Timeout:                  2 * time.Second,
+		MaxAttempts:              1,
+		CacheTTL:                 time.Minute,
+		CacheMaxEntries:          10,
+		AllowPrivatePreviewHosts: true,
 	})
 
 	// When shouldCache returns false, response must not be cached.
@@ -374,7 +383,7 @@ func TestHTTPErrorAndInvalidJSONSentinel(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := New(Options{MaxAttempts: 1})
+	c := New(Options{MaxAttempts: 1, AllowPrivatePreviewHosts: true})
 	var p samplePayload
 	if err := c.GetJSON(context.Background(), srv.URL, &p); !errors.Is(err, ErrInvalidJSON) {
 		t.Fatalf("expected ErrInvalidJSON, got %v", err)
@@ -516,12 +525,13 @@ func TestCacheDisabledOptionOverridesDefaultBytes(t *testing.T) {
 	defer srv.Close()
 
 	c := New(Options{
-		Timeout:         2 * time.Second,
-		MaxAttempts:     1,
-		CacheTTL:        time.Minute,
-		CacheMaxEntries: 10,
-		CacheMaxBytes:   0,
-		CacheDisabled:   true,
+		Timeout:                  2 * time.Second,
+		MaxAttempts:              1,
+		CacheTTL:                 time.Minute,
+		CacheMaxEntries:          10,
+		CacheMaxBytes:            0,
+		CacheDisabled:            true,
+		AllowPrivatePreviewHosts: true,
 	})
 
 	var p samplePayload
@@ -593,7 +603,7 @@ func TestRedactURLAndErrorRedaction(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := New(Options{Timeout: 50 * time.Millisecond, MaxAttempts: 1})
+	c := New(Options{Timeout: 50 * time.Millisecond, MaxAttempts: 1, AllowPrivatePreviewHosts: true})
 	var p samplePayload
 
 	err := c.GetJSON(context.Background(), srv.URL+"/err?q=datos_privados", &p)
@@ -625,5 +635,73 @@ func TestResolvePublicIPs(t *testing.T) {
 		if _, err := resolvePublicIPs(context.Background(), blocked); !errors.Is(err, ErrUnsafeURL) {
 			t.Errorf("resolvePublicIPs(%q): expected ErrUnsafeURL, got %v", blocked, err)
 		}
+	}
+}
+
+func TestMainHTTPClientBlocksSSRFByDefaultAndAllowsExplicitLoopback(t *testing.T) {
+	var allowedHits atomic.Int32
+	allowedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		allowedHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"value":"loopback-ok"}`))
+	}))
+	defer allowedSrv.Close()
+
+	var otherHits atomic.Int32
+	otherSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		otherHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"value":"should-block"}`))
+	}))
+	defer otherSrv.Close()
+
+	// Default client blocks loopback, private, metadata, file://, and userinfo URLs without retrying.
+	defaultClient := New(Options{Timeout: 2 * time.Second, MaxAttempts: 3, BaseBackoff: 5 * time.Millisecond})
+	for _, blockedURL := range []string{
+		allowedSrv.URL,
+		"http://127.0.0.1:80/secret",
+		"http://[::1]:80/secret",
+		"http://10.0.0.1/secret",
+		"http://169.254.169.254/latest/meta-data/",
+		"file:///etc/passwd",
+		"http://user:pass@example.com/api",
+	} {
+		var out samplePayload
+		if err := defaultClient.GetJSON(context.Background(), blockedURL, &out); !errors.Is(err, ErrUnsafeURL) {
+			t.Errorf("GetJSON(%q): expected ErrUnsafeURL, got %v", blockedURL, err)
+		}
+		if err := defaultClient.CheckEndpoint(context.Background(), blockedURL); !errors.Is(err, ErrUnsafeURL) {
+			t.Errorf("CheckEndpoint(%q): expected ErrUnsafeURL, got %v", blockedURL, err)
+		}
+	}
+	if allowedHits.Load() != 0 {
+		t.Fatalf("expected 0 hits on blocked loopback server, got %d", allowedHits.Load())
+	}
+
+	// Explicit AllowedLoopbackHosts permits ONLY that exact loopback host:port on the main client
+	// and never relaxes FetchPrefix or private non-loopback entries like 169.254.169.254.
+	scopedClient := New(Options{
+		Timeout:              2 * time.Second,
+		MaxAttempts:          1,
+		AllowedLoopbackHosts: []string{allowedSrv.Listener.Addr().String(), "169.254.169.254:80", "10.0.0.1:80"},
+	})
+	var out samplePayload
+	if err := scopedClient.GetJSON(context.Background(), allowedSrv.URL+"/ok", &out); err != nil {
+		t.Fatalf("expected explicitly allowed loopback server to succeed, got %v", err)
+	}
+	if !out.OK || out.Value != "loopback-ok" {
+		t.Fatalf("unexpected payload: %+v", out)
+	}
+	if err := scopedClient.GetJSON(context.Background(), otherSrv.URL+"/blocked", &out); !errors.Is(err, ErrUnsafeURL) {
+		t.Fatalf("expected other loopback port to stay blocked, got %v", err)
+	}
+	if err := scopedClient.GetJSON(context.Background(), "http://169.254.169.254:80/latest/meta-data/", &out); !errors.Is(err, ErrUnsafeURL) {
+		t.Fatalf("expected non-loopback metadata IP ignored in AllowedLoopbackHosts, got %v", err)
+	}
+	if _, _, _, err := scopedClient.FetchPrefix(context.Background(), allowedSrv.URL+"/data.csv", 1024); !errors.Is(err, ErrUnsafeURL) {
+		t.Fatalf("expected FetchPrefix to stay strictly SSRF-blocked even with AllowedLoopbackHosts, got %v", err)
+	}
+	if otherHits.Load() != 0 {
+		t.Fatalf("expected 0 hits on non-allowlisted loopback server, got %d", otherHits.Load())
 	}
 }

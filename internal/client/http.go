@@ -84,6 +84,7 @@ type Options struct {
 	Logger                   *slog.Logger
 	HTTPClient               *http.Client
 	AllowPrivatePreviewHosts bool
+	AllowedLoopbackHosts     []string
 }
 
 // HTTPError represents a non-2xx HTTP response returned by an upstream API.
@@ -154,7 +155,7 @@ func New(opts Options) *Client {
 
 	httpClient := opts.HTTPClient
 	if httpClient == nil {
-		httpClient = newMainHTTPClient(timeout, opts.AllowPrivatePreviewHosts)
+		httpClient = newMainHTTPClient(timeout, opts.AllowPrivatePreviewHosts, opts.AllowedLoopbackHosts)
 	}
 
 	previewClient := newPreviewHTTPClient(timeout, opts.AllowPrivatePreviewHosts)
@@ -173,7 +174,13 @@ func New(opts Options) *Client {
 	}
 }
 
-func newMainHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client {
+func newMainHTTPClient(timeout time.Duration, allowPrivate bool, allowedLoopbackHosts []string) *http.Client {
+	dialer := &net.Dialer{
+		Timeout:   timeout,
+		KeepAlive: 30 * time.Second,
+	}
+	allowedLoopback := normalizeLoopbackAllowlist(allowedLoopbackHosts)
+
 	transport := &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		ForceAttemptHTTP2:     true,
@@ -184,6 +191,19 @@ func newMainHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client {
 		TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
 		},
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if allowPrivate {
+				return dialer.DialContext(ctx, network, addr)
+			}
+			host, _, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, fmt.Errorf("%w: invalid address %q", ErrUnsafeURL, addr)
+			}
+			if isAllowedLoopbackAddr(addr, host, allowedLoopback) {
+				return dialer.DialContext(ctx, network, addr)
+			}
+			return dialPublicIPs(ctx, dialer, network, addr)
+		},
 	}
 
 	return &http.Client{
@@ -193,22 +213,7 @@ func newMainHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client {
 			if len(via) >= maxPreviewRedirects {
 				return fmt.Errorf("%w: too many redirects (max %d)", ErrUnsafeURL, maxPreviewRedirects)
 			}
-			if req.URL == nil {
-				return fmt.Errorf("%w: empty redirect url", ErrUnsafeURL)
-			}
-			scheme := strings.ToLower(req.URL.Scheme)
-			if scheme != "http" && scheme != "https" {
-				return fmt.Errorf("%w: unsupported redirect scheme %q", ErrUnsafeURL, req.URL.Scheme)
-			}
-			if req.URL.User != nil {
-				return fmt.Errorf("%w: redirect url must not contain credentials", ErrUnsafeURL)
-			}
-			if !allowPrivate && len(via) > 0 && !strings.EqualFold(req.URL.Hostname(), via[0].URL.Hostname()) {
-				if _, err := resolvePublicIPs(req.Context(), req.URL.Hostname()); err != nil {
-					return err
-				}
-			}
-			return nil
+			return validateJSONTargetURL(req.URL)
 		},
 	}
 }
@@ -233,26 +238,7 @@ func newPreviewHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client
 			if allowPrivate {
 				return dialer.DialContext(ctx, network, addr)
 			}
-			host, port, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, fmt.Errorf("%w: invalid address %q", ErrUnsafeURL, addr)
-			}
-			ipAddrs, err := resolvePublicIPs(ctx, host)
-			if err != nil {
-				return nil, err
-			}
-			var lastErr error
-			for _, ipAddr := range ipAddrs {
-				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ipAddr.String(), port))
-				if err == nil {
-					return conn, nil
-				}
-				lastErr = err
-				if ctx.Err() != nil {
-					break
-				}
-			}
-			return nil, lastErr
+			return dialPublicIPs(ctx, dialer, network, addr)
 		},
 	}
 
@@ -266,6 +252,95 @@ func newPreviewHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client
 			return validatePreviewURL(req.URL, allowPrivate)
 		},
 	}
+}
+
+func dialPublicIPs(ctx context.Context, dialer *net.Dialer, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid address %q", ErrUnsafeURL, addr)
+	}
+	ipAddrs, err := resolvePublicIPs(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	var lastErr error
+	for _, ipAddr := range ipAddrs {
+		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ipAddr.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, lastErr
+}
+
+func normalizeLoopbackAllowlist(hosts []string) map[string]struct{} {
+	if len(hosts) == 0 {
+		return nil
+	}
+	allowed := make(map[string]struct{}, len(hosts))
+	for _, raw := range hosts {
+		entry := strings.ToLower(strings.TrimSpace(raw))
+		if entry == "" {
+			continue
+		}
+		host := entry
+		if h, _, err := net.SplitHostPort(entry); err == nil {
+			host = h
+		}
+		host = strings.Trim(host, "[]")
+		if !isLoopbackHostLiteral(host) {
+			continue
+		}
+		allowed[entry] = struct{}{}
+	}
+	if len(allowed) == 0 {
+		return nil
+	}
+	return allowed
+}
+
+func isAllowedLoopbackAddr(addr, host string, allowed map[string]struct{}) bool {
+	if len(allowed) == 0 {
+		return false
+	}
+	cleanHost := strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
+	if !isLoopbackHostLiteral(cleanHost) {
+		return false
+	}
+	if _, ok := allowed[strings.ToLower(strings.TrimSpace(addr))]; ok {
+		return true
+	}
+	_, ok := allowed[cleanHost]
+	return ok
+}
+
+func isLoopbackHostLiteral(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	addr, err := netip.ParseAddr(host)
+	return err == nil && addr.Unmap().IsLoopback()
+}
+
+func validateJSONTargetURL(u *url.URL) error {
+	if u == nil {
+		return fmt.Errorf("%w: empty url", ErrUnsafeURL)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("%w: unsupported scheme %q", ErrUnsafeURL, u.Scheme)
+	}
+	if strings.TrimSpace(u.Hostname()) == "" {
+		return fmt.Errorf("%w: missing host", ErrUnsafeURL)
+	}
+	if u.User != nil {
+		return fmt.Errorf("%w: url must not contain credentials", ErrUnsafeURL)
+	}
+	return nil
 }
 
 func validatePreviewURL(u *url.URL, allowPrivate bool) error {
@@ -518,12 +593,20 @@ func (c *Client) fetchWithRetry(ctx context.Context, rawURL string) ([]byte, err
 
 func (c *Client) doOnce(ctx context.Context, rawURL string) ([]byte, bool, time.Duration, error) {
 	safeURL := RedactURL(rawURL)
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return nil, false, 0, fmt.Errorf("%w: invalid url %s", ErrUnsafeURL, safeURL)
+	}
+	if err := validateJSONTargetURL(parsed); err != nil {
+		return nil, false, 0, err
+	}
+
 	span := sentry.StartSpan(ctx, "http.client")
 	span.Description = "GET " + safeURL
 	defer span.Finish()
 	ctx = span.Context()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
 		return nil, false, 0, fmt.Errorf("build request for %s: %w", safeURL, err)
 	}

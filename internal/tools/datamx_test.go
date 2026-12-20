@@ -652,16 +652,29 @@ func TestPreviewHelpersAndTruncateText(t *testing.T) {
 }
 
 func TestSecuritySanitizationAndInputHardening(t *testing.T) {
-	// BiDi override, Unicode Tag chars (U+E0041), zero-width space must be stripped.
-	dirty := "Hola\u202e\U000E0041\u200b mundo \u0007café 🚇"
+	// BiDi override, Unicode Tag chars (U+E0041), zero-width space, soft hyphen,
+	// Mongolian vowel separator, word joiner, invisible operator, variation selectors,
+	// and interlinear annotation controls must all be stripped.
+	dirty := "Hola\u00ad\u180e\u202e\u2060\u2063\ufe0f\ufff9\U000E0041\U000E0100\u200b mundo \u0007café 🚇"
 	cleaned := sanitizeUntrustedText(dirty, false)
-	for _, bad := range []string{"\u202e", "\U000E0041", "\u200b", "\u0007"} {
+	for _, bad := range []string{"\u00ad", "\u180e", "\u202e", "\u2060", "\u2063", "\ufe0f", "\ufff9", "\U000E0041", "\U000E0100", "\u200b", "\u0007"} {
 		if strings.Contains(cleaned, bad) {
 			t.Errorf("sanitizeUntrustedText failed to strip %q: %q", bad, cleaned)
 		}
 	}
 	if !strings.Contains(cleaned, "café") || !strings.Contains(cleaned, "🚇") {
 		t.Errorf("sanitizeUntrustedText damaged valid text: %q", cleaned)
+	}
+
+	// NewCKANProvider drops unsafe portal BaseURLs (non-http(s) or embedded credentials).
+	hc := client.New(client.Options{Timeout: time.Second, MaxAttempts: 1, AllowPrivatePreviewHosts: true})
+	prov := NewCKANProvider(hc, []CKANPortal{
+		{ID: "evil1", Nombre: "Evil", BaseURL: "javascript:alert(1)"},
+		{ID: "evil2", Nombre: "EvilCreds", BaseURL: "https://user:pass@datamx.io"},
+		{ID: "valid", Nombre: "Valid", BaseURL: "https://datamx.io/"},
+	}, CKANOptions{})
+	if len(prov.portals) != 1 || prov.portals[0].ID != "valid" || prov.portals[0].BaseURL != "https://datamx.io" {
+		t.Fatalf("expected only sanitized valid portal, got %+v", prov.portals)
 	}
 
 	// sanitizeExternalURL allows only http/https without credentials.

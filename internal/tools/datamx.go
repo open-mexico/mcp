@@ -125,7 +125,7 @@ func NewCKANProvider(httpClient *client.Client, portals []CKANPortal, opts CKANO
 	byID := make(map[string]CKANPortal, len(raw))
 	for _, portal := range raw {
 		id := strings.ToLower(strings.TrimSpace(portal.ID))
-		baseURL := strings.TrimRight(strings.TrimSpace(portal.BaseURL), "/")
+		baseURL := strings.TrimRight(sanitizeExternalURL(portal.BaseURL), "/")
 		if id == "" || baseURL == "" {
 			continue
 		}
@@ -1540,7 +1540,8 @@ func extractCKANError(raw any) string {
 }
 
 // sanitizeUntrustedText removes control characters, BiDi overrides, zero-width invisibles,
-// and Unicode Tag characters (U+E0000-U+E007F) commonly abused for indirect prompt injection.
+// variation selectors, interlinear annotations, and Unicode Tag characters (U+E0000-U+E007F)
+// commonly abused for indirect prompt injection.
 func sanitizeUntrustedText(s string, preserveNewlines bool) string {
 	if s == "" {
 		return ""
@@ -1568,16 +1569,24 @@ func sanitizeUntrustedText(s string, preserveNewlines bool) string {
 }
 
 func isInvisibleOrBidi(r rune) bool {
-	// Unicode Tags block (U+E0000..U+E007F)
-	if r >= 0xE0000 && r <= 0xE007F {
+	// Unicode Tags block (U+E0000..U+E007F) and Variation Selectors Supplement (U+E0100..U+E01EF)
+	if (r >= 0xE0000 && r <= 0xE007F) || (r >= 0xE0100 && r <= 0xE01EF) {
 		return true
 	}
 	// BiDi isolates, embeddings, overrides
 	if (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069) {
 		return true
 	}
+	// Word Joiner & Invisible Operators (U+2060..U+2064)
+	if r >= 0x2060 && r <= 0x2064 {
+		return true
+	}
+	// Variation Selectors (U+FE00..U+FE0F) and Interlinear Annotation controls (U+FFF9..U+FFFB)
+	if (r >= 0xFE00 && r <= 0xFE0F) || (r >= 0xFFF9 && r <= 0xFFFB) {
+		return true
+	}
 	switch r {
-	case 0x061C, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0xFEFF:
+	case 0x00AD, 0x061C, 0x180E, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0xFEFF:
 		return true
 	}
 	return false
