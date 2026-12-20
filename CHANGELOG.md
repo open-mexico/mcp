@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Federated multi-portal CKAN v3 catalog (`internal/tools/portals.go`) integrating 15 verified Mexican open-data portals (`datamx`, `imss`, `cdmx`, `ciudadanos_cdmx`, `infocdmx`, `coahuila`, `jalisco` subpath `/datos-abiertos`, `nl`, `qroo`, `slp`, `sonora` with `package_search?rows=0` health path, `veracruz_mun`, `xalapa`, `observatoriogeo`, and `unison`).
+- New `listar_portales` MCP tool (`openWorldHint: false`) supporting `toon`, `json`, and `markdown`.
+- Optional `portal` parameter (with dynamic JSON Schema `enum`) on `buscar_conjuntos_datos`, `obtener_conjunto_datos`, and `previsualizar_recurso`.
+- New CLI flags `--portals` (env `MCP_PORTALS`) and `--federated-timeout` (default `8s`) with fail-fast validation.
 - Streamable HTTP `Origin`/CSRF protection via `http.CrossOriginProtection` rejecting disallowed `Origin` headers and cross-site `Sec-Fetch-Site` requests with `403 Forbidden`.
 - Explicit MCP `ServerCapabilities` (removing deprecated `logging` per SEP-2577 and misleading `tools.listChanged: true`), enriched `Implementation` metadata, and `SetCacheable` hints for discovery caching (`5m`).
 - `Title` and `ToolAnnotations` (`readOnlyHint`, `idempotentHint`, `destructiveHint: false`, `openWorldHint: true`) on all MCP tools.
@@ -18,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - International open-source governance and CI/CD: `.github/workflows/ci.yml`, `.github/dependabot.yml`, `.golangci.yml`, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, and `CHANGELOG.md`.
 
 ### Changed
+- `buscar_conjuntos_datos` now searches all enabled CKAN portals in parallel by default (bounded best-effort fan-out, round-robin interleaving, `conteo_por_portal`, and sanitized `errores_portales`), keeping exact pagination when `portal` is specified.
+- `obtener_conjunto_datos` and `previsualizar_recurso` automatically resolve datasets/resources across all enabled portals in parallel (canceling remaining requests on first match) when `portal` is omitted.
+- Partial federated search failures log via `slog.Warn` instead of emitting Sentry events, preserving Sentry quota; single-portal and total-outage failures still capture upstream errors.
 - Reordered HTTP `/mcp` middleware so `rateLimit` and `Origin`/CSRF validation execute before Sentry tracing to protect Tracing quota.
 - Exported `client.RedactURL` and redacted query strings across HTTP errors, logs, Sentry `Message`/`Exception`, and dropped `OPTIONS`/`403`/`413`/`429` Sentry transactions.
 - Escaped TOON table headers with `QuoteTOON` to preserve syntax integrity on untrusted external CSV/JSON headers.

@@ -2,7 +2,7 @@
 
 Servidor **MCP (Model Context Protocol)** open-source escrito en Go para consultar y exponer datos abiertos de México hacia LLMs y agentes de IA (Claude Desktop, Cursor, VS Code y clientes HTTP remotos).
 
-En esta **Fase 1** se conecta a la API pública CKAN v3 de [`https://datamx.io`](https://datamx.io) (y cualquier otra instancia compatible con CKAN mediante `--datamx-url`), manteniendo dependencias externas al mínimo usando el SDK oficial [`github.com/modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk) y observabilidad opcional con [`github.com/getsentry/sentry-go`](https://github.com/getsentry/sentry-go).
+En esta **Fase 1** se conecta de forma **federada** a **15 portales públicos CKAN v3 de México** (nacional, federal, estatales, municipales y académicos, incluyendo [`https://datamx.io`](https://datamx.io), IMSS, CDMX, Nuevo León, Jalisco, San Luis Potosí, Sonora, Veracruz, Xalapa, Coahuila, Quintana Roo, CentroGeo y UNISON), manteniendo dependencias externas al mínimo usando el SDK oficial [`github.com/modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk) y observabilidad opcional con [`github.com/getsentry/sentry-go`](https://github.com/getsentry/sentry-go).
 
 ## Características
 
@@ -43,8 +43,9 @@ En esta **Fase 1** se conecta a la API pública CKAN v3 de [`https://datamx.io`]
 │   │   ├── sentry.go           # Inicialización Sentry, scrubbing de PII y filtrado de errores
 │   │   └── sentry_test.go      # Pruebas con transporte Sentry mock
 │   └── tools/
-│       ├── datamx.go           # Búsqueda/detalle CKAN, validación estricta y sanitización anti-injection
-│       └── datamx_preview.go   # Vista previa acotada (DataStore / CSV / TSV / JSON / GeoJSON, máx. 50 cols)
+│       ├── portals.go          # Catálogo de los 15 portales CKAN v3 y renderizado de listar_portales
+│       ├── datamx.go           # Búsqueda/detalle CKAN federado y single-portal, validación y sanitización
+│       └── datamx_preview.go   # Vista previa acotada con auto-resolución multi-portal (DataStore / CSV / TSV / JSON / GeoJSON)
 ├── .dockerignore
 ├── Dockerfile                  # Build multi-stage (distroless non-root + go mod verify)
 ├── LICENSE                     # Licencia MIT
@@ -82,7 +83,9 @@ make dev-inspect
 | `--host` | `""` | Host/interfaz de escucha en modo `http` (vacío = todas). |
 | `--port` | `8080` | Env: `PORT`. Puerto de escucha en modo `http`. |
 | `--format` | `toon` | Formato de salida por defecto: `toon`, `json` o `markdown`. |
-| `--datamx-url` | `https://datamx.io` | Env: `DATAMX_BASE_URL`. Validada fail-fast (`http`/`https`, sin credenciales). |
+| `--datamx-url` | `https://datamx.io` | Env: `DATAMX_BASE_URL`. Sobrescribe la URL base del portal `datamx` (validada fail-fast, `http`/`https`, sin credenciales). |
+| `--portals` | `""` | Env: `MCP_PORTALS`. IDs de portales CKAN a habilitar separados por coma (vacío = los 15 portales; validados fail-fast). |
+| `--federated-timeout` | `8s` | Timeout máximo para búsquedas y resoluciones federadas en múltiples portales. |
 | `--http-timeout` | `15s` | Timeout por petición HTTP hacia APIs públicas (no se reintenta). |
 | `--http-retries` | `3` | Número máximo de intentos HTTP ante errores transitorios. |
 | `--cache-ttl` | `5m` | Tiempo de vida de las respuestas cacheadas (`0` desactiva). |
@@ -155,7 +158,7 @@ En modo `http`, el servidor expone únicamente:
 
 - `POST /mcp` (y `OPTIONS /mcp` si CORS está configurado): **Streamable HTTP stateless**.
 - `GET /healthz`: **liveness** ligero sin dependencias externas.
-- `GET /readyz`: **readiness** verificando `/api/3/action/status_show` del upstream (resultado cacheado y deduplicado durante `5 s`).
+- `GET /readyz`: **readiness** verificando el portal principal (`datamx`, o el primero habilitado; resultado cacheado y deduplicado durante `5 s`).
 
 ```bash
 SENTRY_DSN="https://tu-dsn@sentry.io/proyecto" \
@@ -181,17 +184,50 @@ make docker-build
 docker run --rm -p 8080:8080 -e SENTRY_DSN="" mcp-mexico:dev
 ```
 
+## Portales CKAN Soportados (15 activos)
+
+| ID (`portal`) | Nombre | Ámbito | Entidad | URL base CKAN |
+| :--- | :--- | :--- | :--- | :--- |
+| `datamx` | Datamx.io | Nacional | Nacional | `https://datamx.io` |
+| `imss` | IMSS — Portal de Datos Abiertos | Federal | Nacional | `https://datos.imss.gob.mx` |
+| `cdmx` | Portal de Datos Abiertos CDMX | Estatal | Ciudad de México | `https://datos.cdmx.gob.mx` |
+| `ciudadanos_cdmx` | Datos Ciudadanos CDMX | Estatal | Ciudad de México | `https://datos.ciudadanos.cdmx.gob.mx` |
+| `infocdmx` | INFO CDMX — Datos Abiertos de Transparencia | Estatal | Ciudad de México | `https://datosabiertos.infocdmx.org.mx` |
+| `coahuila` | Datos Abiertos Coahuila (SEFIR) | Estatal | Coahuila | `https://datosabiertos.sefircoahuila.gob.mx` |
+| `jalisco` | IIEG Jalisco — Plataforma de Datos Abiertos | Estatal | Jalisco | `https://iieg.jalisco.gob.mx/datos-abiertos` |
+| `nl` | Catálogo de Datos Abiertos de Nuevo León | Estatal | Nuevo León | `https://catalogodatos.nl.gob.mx` |
+| `qroo` | Datos Abiertos Quintana Roo | Estatal | Quintana Roo | `http://datos.qroo.gob.mx` |
+| `slp` | Datos Abiertos San Luis Potosí | Estatal | San Luis Potosí | `https://datos.slp.gob.mx` |
+| `sonora` | Datos Abiertos Sonora | Estatal | Sonora | `https://datos.sonora.gob.mx` (`package_search?rows=0` como health check; `status_show` devuelve `403`) |
+| `veracruz_mun` | Datos Abiertos Municipio de Veracruz | Municipal | Veracruz (Municipio) | `https://datos.veracruzmunicipio.gob.mx` |
+| `xalapa` | Datos Abiertos Ayuntamiento de Xalapa | Municipal | Xalapa, Veracruz | `https://datosabiertos.xalapa.gob.mx` |
+| `observatoriogeo` | Repositorio del Observatorio Metropolitano CentroGeo | Académico | Nacional (CentroGeo) | `https://repositorio.observatoriogeo.mx` |
+| `unison` | Observatorio Tecnológico Mar de Cortés (UNISON) | Académico | Sonora (UNISON) | `https://ot-fmc.unison.mx` |
+
+> **URLs evaluadas y excluidas del catálogo:**
+> - `https://transformaciondigital.sonora.gob.mx/direcciones/analisis-de-datos-y-estadistica`: no es un servidor CKAN independiente; incrusta un `<iframe src="https://datos.sonora.gob.mx/">` (ya cubierto por `sonora`).
+> - `https://indicadores.cdmx.gob.mx/`: el servidor omite el certificado TLS intermedio (*GoDaddy Secure Certificate Authority - G2*), por lo que clientes con validación TLS estricta lo rechazan; se omite hasta que el upstream corrija su cadena TLS.
+
 ## Herramientas Disponibles
 
 Todas las herramientas devuelven los errores de validación y del servicio en español como `IsError: true` (sin filtrar URLs internas) y soportan `formato` (`toon` | `json` | `markdown`).
 
-### 1. `buscar_conjuntos_datos`
+### 1. `listar_portales`
 
-Consulta `GET /api/3/action/package_search` en `datamx.io`.
+Lista el catálogo local de portales CKAN v3 habilitados en el servidor (`openWorldHint: false`).
+
+| Parámetro | Tipo | Requerido | Descripción |
+| :--- | :--- | :--- | :--- |
+| `formato` | `string` | No | `toon`, `json` o `markdown`. |
+
+### 2. `buscar_conjuntos_datos`
+
+Consulta `GET /api/3/action/package_search` en **todos los portales activos en paralelo** (modo federado *best-effort*, con intercalado round-robin, `conteo_por_portal` y `errores_portales` sanitizados si alguno falla), o en un único portal si se especifica `portal` (paginación exacta).
 
 | Parámetro | Tipo | Requerido | Descripción |
 | :--- | :--- | :--- | :--- |
 | `consulta` | `string` | No | Texto libre (máx. 500 caracteres; bloquea `{!`, `*:*`, regex `/.../` y >2 comodines). |
+| `portal` | `string` | No | ID opcional del portal CKAN (ver `listar_portales`) para enfocar y paginar un solo portal. |
 | `organizacion` | `string` | No | Slug exacto (`^[a-zA-Z0-9._-]{1,128}$`). |
 | `etiqueta` | `string` | No | Etiqueta exacta (`^[\p{L}\p{N}._-]{1,128}$`, permite acentos). |
 | `limite` | `int` | No | Resultados por página (default `5`, entre `1` y `50`; `0` explícito se rechaza). |
@@ -199,28 +235,30 @@ Consulta `GET /api/3/action/package_search` en `datamx.io`.
 | `orden` | `string` | No | Hasta 3 cláusulas `<campo> <asc|desc>` (`score`, `metadata_modified`, `metadata_created`, `name`, `title`, `views_recent`). |
 | `formato` | `string` | No | `toon`, `json` o `markdown`. |
 
-### 2. `obtener_conjunto_datos`
+### 3. `obtener_conjunto_datos`
 
-Consulta `GET /api/3/action/package_show?id=<id>` en `datamx.io`.
+Consulta `GET /api/3/action/package_show?id=<id>` en el portal indicado o **resuelve automáticamente en paralelo** en todos los portales activos si se omite `portal` (cancelando el resto al primer acierto).
 
 | Parámetro | Tipo | Requerido | Descripción |
 | :--- | :--- | :--- | :--- |
 | `id` | `string` | Sí | UUID o slug válido (`^[a-zA-Z0-9._-]{1,200}$`). |
+| `portal` | `string` | No | ID opcional del portal CKAN para consulta directa o desambiguación. |
 | `max_recursos` | `int` | No | Límite de recursos devueltos (default `25`, entre `1` y `200`). |
 | `formato` | `string` | No | `toon`, `json` o `markdown`. |
 
-Devuelve metadatos sanitizados y acotados (`descripcion` máx. 4000 runes, URLs `http`/`https` únicamente), `tamano_legible` y metadatos de truncado.
+Devuelve metadatos sanitizados y acotados (`descripcion` máx. 4000 runes, URLs `http`/`https` únicamente), `portal`, `tamano_legible` y metadatos de truncado.
 
-### 3. `previsualizar_recurso`
+### 4. `previsualizar_recurso`
 
-Consulta `GET /api/3/action/resource_show?id=<recurso_id>` y devuelve una vista previa tabular acotada (máx. `50` columnas y `50` filas):
+Consulta `GET /api/3/action/resource_show?id=<recurso_id>` (con auto-resolución paralela entre todos los portales si se omite `portal`) y devuelve una vista previa tabular acotada (máx. `50` columnas y `50` filas):
 
-- Si `datastore_active: true`, consulta `datastore_search` en CKAN.
+- Si `datastore_active: true`, consulta `datastore_search` en el CKAN del portal dueño.
 - Si no tiene DataStore y el formato es `CSV`, `TSV`, `JSON` o `GEOJSON`, descarga como máximo **256 KiB** usando protección **SSRF** estricta (puertos `80`/`443`, sin `userinfo`, bloqueo completo de IPs no globales/NAT64/6to4/Teredo, máx. 3 redirecciones) y rechaza respuestas con `Content-Type` binario incompatible.
 
 | Parámetro | Tipo | Requerido | Descripción |
 | :--- | :--- | :--- | :--- |
 | `recurso_id` | `string` | Sí | UUID del recurso (`^[a-zA-Z0-9._-]{1,128}$`). |
+| `portal` | `string` | No | ID opcional del portal CKAN para consulta directa o desambiguación. |
 | `limite` | `int` | No | Filas a devolver (default `10`, entre `1` y `50`). |
 | `inicio` | `int` | No | Fila inicial para paginación (default `0`, mínimo `0`). |
 | `consulta` | `string` | No | Filtro de texto opcional (solo DataStore; máx. 200 caracteres). |

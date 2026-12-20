@@ -4,7 +4,7 @@ Open-source instructions for AI coding agents working on **`mcp-mexico`**. Keep 
 
 ## Project Overview & Tech Stack
 
-- **Purpose:** Go MCP (Model Context Protocol) server exposing Mexican open-data REST APIs (starting with [`https://datamx.io`](https://datamx.io) CKAN v3) to LLMs and AI agents.
+- **Purpose:** Go MCP (Model Context Protocol) server exposing 15 verified Mexican CKAN v3 open-data portals (`datamx.io`, IMSS, CDMX, Nuevo León, Jalisco, SLP, Sonora, Veracruz, Xalapa, Coahuila, Quintana Roo, CentroGeo, UNISON, etc.) via federated search and automatic multi-portal resolution to LLMs and AI agents.
 - **Module:** `github.com/open-mexico/mcp-mexico`
 - **Language:** Go `1.27` (MIT license)
 - **Direct Dependencies (minimal, zero web frameworks):**
@@ -54,7 +54,7 @@ internal/server/         MCP server setup, Sentry HTTP/tool tracing & panic reco
 internal/telemetry/      Optional Sentry SDK init, PII/header/query scrubbing, quota-safe upstream error classifier (sentry.go)
 internal/client/         Reusable HTTP GET client (TLS 1.2+, retries, timeouts, redirect limits, SSRF-safe FetchPrefix, Sentry spans), entry+byte-bounded LRU+TTL cache (cache.go), cache telemetry (telemetry.go)
 internal/format/         Zero-dependency output formatters: toon (default), json, markdown
-internal/tools/          Open-data providers (datamx.go, datamx_preview.go) with Unicode/URL sanitization and strict validation
+internal/tools/          Open-data providers (portals.go catalog, datamx.go federated/single CKAN search & detail, datamx_preview.go multi-portal preview) with Unicode/URL sanitization and strict validation
 ```
 
 Package DAG: `internal/format` → none; `internal/client` → `sentry-go`; `internal/telemetry` → `internal/client`, `sentry-go`; `internal/tools` → `internal/client`, `internal/format`, `internal/telemetry`, `go-sdk`, `jsonschema-go`; `internal/server` → `internal/client`, `internal/telemetry`, `go-sdk`, `sentry-go`; `cmd/mcp-mexico` → `internal/client`, `internal/format`, `internal/server`, `internal/telemetry`, `internal/tools`.
@@ -70,7 +70,7 @@ Package DAG: `internal/format` → none; `internal/client` → `sentry-go`; `int
 - Sentry is strictly opt-in via `SENTRY_DSN` / `--sentry-dsn` (no-op when empty).
 - Always scrub PII using `DataCollection: &sentry.DataCollection{UserInfo: sentry.Set(false), HTTPBodies: []sentry.BodyType{}}` (avoid the deprecated `SendDefaultPII` field in `sentry-go v0.50+` so `staticcheck` stays clean) plus `BeforeSend`/`BeforeSendTransaction` stripping credentials, cookies, IPs, request bodies, and URL query strings (including inline URLs inside `event.Message` and `event.Exception`).
 - Always pass `client.RedactURL(rawURL)` into `HTTPError.URL`, wrapped error messages, and error logs so query strings never leak into Sentry or external log aggregators.
-- Never send client validation errors, `4xx` responses, `413`/`429` rejections, `context.Canceled`, or `client.ErrUnsafeURL` to Sentry (quota-DoS protection). Drop `OPTIONS`, `403`, `413`, and `429` Performance Tracing transactions in `BeforeSendTransaction`. Only capture panics, internal faults, and upstream faults (`5xx`, timeout, invalid JSON, body too large, network errors).
+- Never send client validation errors, `4xx` responses, `413`/`429` rejections, `context.Canceled`, or `client.ErrUnsafeURL` to Sentry (quota-DoS protection). Drop `OPTIONS`, `403`, `413`, and `429` Performance Tracing transactions in `BeforeSendTransaction`. On partial federated failures (some portals succeed while others fail), log via `slog.Warn` and report sanitized `errores_portales` without firing Sentry events; only call `telemetry.CaptureUpstreamError` on single-portal failures or when **all** portals fail. Only capture panics, internal faults, and upstream faults (`5xx`, timeout, invalid JSON, body too large, network errors).
 - Collapse unknown MCP tool names to `"_unknown"` and cap logged tool names to 64 runes to avoid cardinality attacks.
 
 ### 3. Stateless Streamable HTTP & Hardening
