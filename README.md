@@ -13,7 +13,8 @@ En esta **Fase 1** se conecta a la API pública CKAN v3 de [`https://datamx.io`]
 - **Defensa en profundidad:**
   - **SSRF endurecido:** bloqueo de todos los rangos especiales IPv4/IPv6 (`0.0.0.0/8`, privadas, loopback, link-local/metadata, CGNAT, NAT64, 6to4, Teredo, documentación/benchmarking), sin credenciales embebidas (`userinfo`) y únicamente puertos estándar `80`/`443` en descargas directas.
   - **Anti-Prompt Injection indirecto:** directiva explícita en `Instructions`, eliminación de caracteres de control/BiDi/Unicode Tags (`U+E0000–U+E007F`), sanitización de URLs (`http`/`https` únicamente) y topes de longitud en descripciones, títulos, errores y columnas (`máx. 50`).
-  - **Protección HTTP DoS:** `ReadHeaderTimeout: 10s`, `ReadTimeout: 15s`, `WriteTimeout`, `IdleTimeout: 60s`, `MaxHeaderBytes: 64 KiB`, `MaxRequestBodyBytes` (`413`), semáforo de concurrencia (`--max-concurrent-requests`, `503`), rate limiting por IP con evicción LRU y bucketing IPv6 `/64`, soporte seguro de `X-Forwarded-For` (`--trusted-proxies`), headers de seguridad (`nosniff`, `DENY`, `no-referrer`, `no-store`) y `Vary: Origin` en CORS.
+  - **Protección HTTP DoS y CSRF/Origin:** `ReadHeaderTimeout: 10s`, `ReadTimeout: 15s`, `WriteTimeout`, `IdleTimeout: 60s`, `MaxHeaderBytes: 64 KiB`, `MaxRequestBodyBytes` (`413`), semáforo de concurrencia (`--max-concurrent-requests`, `503`), rate limiting por IP con evicción LRU y bucketing IPv6 `/64`, soporte seguro de `X-Forwarded-For` (`--trusted-proxies`), validación estricta de `Origin` / `Sec-Fetch-Site` con `http.CrossOriginProtection` (`403 Forbidden` para orígenes no permitidos), headers de seguridad (`nosniff`, `DENY`, `no-referrer`, `CSP`, `no-store`) y `Vary: Origin` en CORS.
+- **Protocolo MCP listo para 2026+:** `Tool.Title` y `ToolAnnotations` (`readOnlyHint`, `idempotentHint`, `destructiveHint: false`, `openWorldHint: true`), `ServerCapabilities` explícitas sin `logging` deprecado (SEP-2577) ni `tools.listChanged` inexacto, y `SetCacheable` para caché de discovery.
 - **Validación estricta en español:** errores de parámetros devueltos como `IsError: true` para `organizacion`, `etiqueta`, `id`, `recurso_id`, `orden`, `consulta` (incluye bloqueo de Solr LocalParams `{!...}`, `*:*`, regex `/.../` y exceso de comodines), `limite` y `formato`.
 - **Tres formatos de salida:** `toon` (por defecto, compacto), `json` y `markdown`.
 
@@ -56,21 +57,30 @@ En esta **Fase 1** se conecta a la API pública CKAN v3 de [`https://datamx.io`]
 - **Go 1.27+**
 
 ```bash
+# Iniciar servidor local en modo desarrollo (127.0.0.1:8080, race detector, debug logs, CORS para MCP Inspector)
+make dev
+
+# Smoke test determinista offline (stdio + http + validación Origin 403)
+make smoke
+
+# Gate completo de calidad (gofmt, go vet, go mod verify, staticcheck si está instalado, go test -race)
+make check
+
 # Compilar binario en ./bin/mcp-mexico
 make build
 
-# Ejecutar análisis estático y pruebas con race detector
-make vet
-make test
+# Opcional: abrir MCP Inspector interactivo (requiere Node.js / npx)
+make dev-inspect
 ```
 
 ## Flags CLI
 
 | Flag | Default | Env / Descripción |
 | :--- | :--- | :--- |
+| `--version` | `false` | Imprime la versión del servidor y termina. |
 | `--transport` | `stdio` | Transporte MCP: `stdio` o `http`. |
 | `--host` | `""` | Host/interfaz de escucha en modo `http` (vacío = todas). |
-| `--port` | `8080` | Puerto de escucha en modo `http`. |
+| `--port` | `8080` | Env: `PORT`. Puerto de escucha en modo `http`. |
 | `--format` | `toon` | Formato de salida por defecto: `toon`, `json` o `markdown`. |
 | `--datamx-url` | `https://datamx.io` | Env: `DATAMX_BASE_URL`. Validada fail-fast (`http`/`https`, sin credenciales). |
 | `--http-timeout` | `15s` | Timeout por petición HTTP hacia APIs públicas (no se reintenta). |
@@ -78,7 +88,7 @@ make test
 | `--cache-ttl` | `5m` | Tiempo de vida de las respuestas cacheadas (`0` desactiva). |
 | `--cache-max-entries` | `500` | Límite de entradas en la caché LRU (`0` desactiva). |
 | `--cache-max-bytes` | `33554432` | Presupuesto máximo de memoria en bytes de la caché (`32 MiB`; `0` desactiva). |
-| `--cors-allowed-origins` | `""` | Orígenes CORS permitidos separados por coma (vacío = desactivado). |
+| `--cors-allowed-origins` | `""` | Orígenes CORS permitidos separados por coma (vacío = solo same-origin y clientes sin `Origin`; otros reciben `403`). |
 | `--rate-limit` | `0` | Peticiones por segundo por IP (o `/64` en IPv6; `0` = desactivado). |
 | `--trusted-proxies` | `""` | CIDRs/IPs de proxies confiables para leer `X-Forwarded-For` de forma segura. |
 | `--max-request-body-bytes` | `1048576` | Tamaño máximo del body HTTP y líneas `stdio` (`1 MiB`). |
@@ -87,6 +97,7 @@ make test
 | `--sentry-environment` | `production` | Env: `SENTRY_ENVIRONMENT`. Entorno reportado a Sentry. |
 | `--sentry-traces-sample-rate` | `0.1` | Env: `SENTRY_TRACES_SAMPLE_RATE`. Tasa de muestreo de traces (`0`–`1`). |
 | `--log-level` | `info` | Nivel de log en `stderr`: `debug`, `info`, `warn`, `error`. |
+| `--log-format` | `text` | Formato de log en `stderr`: `text` o `json`. |
 
 ## Uso Local (`stdio`)
 
@@ -221,6 +232,11 @@ Consulta `GET /api/3/action/resource_show?id=<recurso_id>` y devuelve una vista 
 2. Implementa `server.ToolProvider` (`Register(s *mcp.Server) error`).
 3. Reutiliza `*client.Client` (`GetJSONConditional` / `FetchPrefix`), `internal/format` y `internal/telemetry.CaptureUpstreamError`.
 4. Registra el nuevo provider en `cmd/mcp-mexico/main.go`.
+
+## Contribución y Seguridad
+
+- Consulta [CONTRIBUTING.md](CONTRIBUTING.md) para el flujo de desarrollo local, convenciones y guía de nuevos providers.
+- Consulta [SECURITY.md](SECURITY.md) para divulgar vulnerabilidades de forma responsable y revisar las garantías de seguridad.
 
 ## Licencia
 
