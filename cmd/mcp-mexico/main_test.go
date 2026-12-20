@@ -5,6 +5,10 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -190,5 +194,110 @@ func TestRunInvalidConfigAndVersionAndEnvPort(t *testing.T) {
 	t.Setenv("PORT", "invalid")
 	if _, err := parseFlags(nil, io.Discard); err == nil || !strings.Contains(err.Error(), "PORT") {
 		t.Fatalf("expected invalid PORT env error, got %v", err)
+	}
+}
+
+func TestTwelveFactorEnvVarsAndSampleRateError(t *testing.T) {
+	t.Setenv("MCP_TRANSPORT", "http")
+	t.Setenv("MCP_HOST", "127.0.0.1")
+	t.Setenv("MCP_FORMAT", "json")
+	t.Setenv("MCP_LOG_LEVEL", "warn")
+	t.Setenv("MCP_LOG_FORMAT", "json")
+
+	cfg, err := parseFlags(nil, io.Discard)
+	if err != nil {
+		t.Fatalf("unexpected error with 12-factor env vars: %v", err)
+	}
+	if cfg.transport != "http" || cfg.host != "127.0.0.1" || cfg.defaultFormat != format.FormatJSON || cfg.logLevel != slog.LevelWarn || cfg.logFormat != "json" {
+		t.Fatalf("unexpected 12-factor config: %+v", cfg)
+	}
+
+	// CLI flag overrides env var.
+	cfgOverride, err := parseFlags([]string{"--transport=stdio", "--format=markdown"}, io.Discard)
+	if err != nil {
+		t.Fatalf("unexpected error with CLI overrides: %v", err)
+	}
+	if cfgOverride.transport != "stdio" || cfgOverride.defaultFormat != format.FormatMarkdown {
+		t.Fatalf("CLI flag did not override env: %+v", cfgOverride)
+	}
+
+	t.Setenv("SENTRY_TRACES_SAMPLE_RATE", "not-a-float")
+	if _, err := parseFlags(nil, io.Discard); err == nil || !strings.Contains(err.Error(), "SENTRY_TRACES_SAMPLE_RATE") {
+		t.Fatalf("expected invalid SENTRY_TRACES_SAMPLE_RATE error, got %v", err)
+	}
+}
+
+func TestExtractExplicitLoopbackHosts(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want []string
+	}{
+		{raw: "https://datamx.io", want: nil},
+		{raw: "http://169.254.169.254/latest/meta-data", want: nil},
+		{raw: "http://10.0.0.5:8080", want: nil},
+		{raw: "http://127.0.0.1:54321", want: []string{"127.0.0.1:54321"}},
+		{raw: "http://127.0.0.1", want: []string{"127.0.0.1:80"}},
+		{raw: "https://localhost", want: []string{"localhost:443"}},
+		{raw: "http://[::1]:9000", want: []string{"[::1]:9000"}},
+		{raw: "://invalid", want: nil},
+	}
+	for _, tc := range cases {
+		got := extractExplicitLoopbackHosts(tc.raw)
+		if len(got) != len(tc.want) || (len(got) == 1 && got[0] != tc.want[0]) {
+			t.Errorf("extractExplicitLoopbackHosts(%q) = %#v, want %#v", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestRunHealthcheckAndStdioCanceled(t *testing.T) {
+	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer okSrv.Close()
+
+	u, err := url.Parse(okSrv.URL)
+	if err != nil {
+		t.Fatalf("parse server url: %v", err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatalf("parse port: %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if err := run(context.Background(), []string{"--healthcheck", "--host=127.0.0.1", "--port=" + strconv.Itoa(port)}, &stdout, &stderr); err != nil {
+		t.Fatalf("expected --healthcheck 200 OK to succeed, got %v", err)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("expected empty stdout during --healthcheck, got %q", stdout.String())
+	}
+
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer failSrv.Close()
+	fu, _ := url.Parse(failSrv.URL)
+	fPort := fu.Port()
+	if err := run(context.Background(), []string{"--healthcheck", "--host=127.0.0.1", "--port=" + fPort}, &stdout, &stderr); err == nil || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("expected --healthcheck 503 error, got %v", err)
+	}
+
+	// Canceled stdio run exits cleanly without writing anything to stdout.
+	stdout.Reset()
+	stderr.Reset()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := run(ctx, []string{"--transport=stdio"}, &stdout, &stderr); err != nil {
+		t.Fatalf("expected clean exit on canceled stdio context, got %v", err)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("expected pure empty stdout on canceled stdio run, got %q", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "starting mcp server") {
+		t.Fatalf("expected startup log on stderr, got %q", stderr.String())
 	}
 }

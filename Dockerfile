@@ -33,6 +33,8 @@ COPY --from=builder /out/mcp-mexico /mcp-mexico
 
 EXPOSE 8080
 
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 CMD ["/mcp-mexico", "--healthcheck"]
+
 USER nonroot:nonroot
 
 ENTRYPOINT ["/mcp-mexico"]

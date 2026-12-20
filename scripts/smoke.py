@@ -7,6 +7,7 @@ runs offline without touching live endpoints.
 
 from __future__ import annotations
 
+import argparse
 import http.server
 import json
 import signal
@@ -193,6 +194,16 @@ def check_http(binary: str, mock_url: str) -> None:
         status, _, body = http_request(f"{base}/readyz")
         assert status == 200 and '"ready"' in body, f"/readyz failed: {status} {body}"
 
+        hc_proc = subprocess.run(
+            [binary, "--healthcheck", "--host=127.0.0.1", f"--port={port}"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        assert hc_proc.returncode == 0, f"--healthcheck failed ({hc_proc.returncode}): {hc_proc.stderr}"
+        assert hc_proc.stdout == "", f"--healthcheck polluted stdout: {hc_proc.stdout!r}"
+
         mcp_headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
@@ -227,6 +238,59 @@ def check_http(binary: str, mock_url: str) -> None:
         tools_frame = parse_mcp_body(body, headers.get("content-type", ""))
         assert_tools_payload(tools_frame["result"]["tools"], "http")
 
+        # Verify 2026-07-28 sessionless server/discover + direct tools/call (SEP-2567 / SEP-2577).
+        v2026_disc_headers = dict(mcp_headers)
+        v2026_disc_headers["MCP-Protocol-Version"] = "2026-07-28"
+        v2026_disc_headers["Mcp-Method"] = "server/discover"
+        status, headers, body = http_request(
+            f"{base}/mcp",
+            method="POST",
+            data={
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "server/discover",
+                "params": {
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientCapabilities": {},
+                    }
+                },
+            },
+            headers=v2026_disc_headers,
+        )
+        assert status == 200, f"server/discover failed: {status} {body}"
+        disc_frame = parse_mcp_body(body, headers.get("content-type", ""))
+        disc_result = disc_frame["result"]
+        assert disc_result.get("ttlMs") == 300_000, f"unexpected ttlMs: {disc_result}"
+        assert disc_result.get("cacheScope") == "public", f"unexpected cacheScope: {disc_result}"
+        assert "2026-07-28" in disc_result.get("supportedVersions", []), f"missing 2026-07-28: {disc_result}"
+        assert "logging" not in disc_result.get("capabilities", {}), f"logging present in discover: {disc_result}"
+
+        v2026_call_headers = dict(mcp_headers)
+        v2026_call_headers["MCP-Protocol-Version"] = "2026-07-28"
+        v2026_call_headers["Mcp-Method"] = "tools/call"
+        v2026_call_headers["Mcp-Name"] = "buscar_conjuntos_datos"
+        status, headers, body = http_request(
+            f"{base}/mcp",
+            method="POST",
+            data={
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": {
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientCapabilities": {},
+                    },
+                    "name": "buscar_conjuntos_datos",
+                    "arguments": {"consulta": "aire", "portal": "datamx"},
+                },
+            },
+            headers=v2026_call_headers,
+        )
+        assert status == 200, f"2026-07-28 sessionless tools/call failed: {status} {body}"
+        assert "calidad-aire" in body, f"expected calidad-aire in 2026-07-28 tools/call: {body}"
+
         evil_headers = dict(mcp_headers)
         evil_headers["Origin"] = "https://evil.example"
         status, _, body = http_request(
@@ -240,21 +304,70 @@ def check_http(binary: str, mock_url: str) -> None:
         proc.send_signal(signal.SIGTERM)
         rc = proc.wait(timeout=5)
         assert rc == 0, f"http server did not shut down cleanly on SIGTERM (exit {rc})"
-        print(f"http smoke OK: /healthz, /readyz, /mcp, Origin 403, SIGTERM clean on {base}")
+        print(f"http smoke OK: /healthz, --healthcheck, /readyz, /mcp (2025-11-25 + 2026-07-28), Origin 403, SIGTERM clean on {base}")
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
 
 
+def serve_mock(binary: str, mock_url: str, host: str, port: int) -> int:
+    print(f"Starting offline mock dev environment on http://{host}:{port} ...")
+    print(f"  Mock CKAN    : {mock_url}")
+    print(f"  MCP endpoint : http://{host}:{port}/mcp")
+    print(f"  Liveness     : http://{host}:{port}/healthz")
+    print(f"  Readiness    : http://{host}:{port}/readyz")
+    print("  Press Ctrl+C to stop.")
+    print("")
+    print(f"  curl -s -X POST http://{host}:{port}/mcp -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H 'MCP-Protocol-Version: 2026-07-28' -H 'Mcp-Method: server/discover' -d '{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{{\"_meta\":{{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{{}}}}}}}}'")
+    print(f"  curl -s -X POST http://{host}:{port}/mcp -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H 'MCP-Protocol-Version: 2026-07-28' -H 'Mcp-Method: tools/call' -H 'Mcp-Name: buscar_conjuntos_datos' -d '{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"_meta\":{{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{{}}}},\"name\":\"buscar_conjuntos_datos\",\"arguments\":{{\"consulta\":\"aire\"}}}}}}'")
+    print("", flush=True)
+
+    proc = subprocess.Popen(
+        [
+            binary,
+            "--transport=http",
+            f"--host={host}",
+            f"--port={port}",
+            "--portals=datamx",
+            f"--datamx-url={mock_url}",
+            "--log-level=debug",
+            "--cors-allowed-origins=http://localhost:6274,http://127.0.0.1:6274",
+        ]
+    )
+
+    def _forward_signal(signum: int, _frame: object) -> None:
+        if proc.poll() is None:
+            proc.send_signal(signum)
+
+    signal.signal(signal.SIGINT, _forward_signal)
+    signal.signal(signal.SIGTERM, _forward_signal)
+    try:
+        return proc.wait()
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+
 def main() -> int:
-    binary = sys.argv[1] if len(sys.argv) > 1 else "./bin/mcp-mexico"
+    parser = argparse.ArgumentParser(description="Offline smoke test and mock dev server for mcp-mexico.")
+    parser.add_argument("binary_pos", nargs="?", help="Path to mcp-mexico binary")
+    parser.add_argument("--binary", default="./bin/mcp-mexico", help="Path to mcp-mexico binary")
+    parser.add_argument("--serve", action="store_true", help="Run offline mock CKAN + mcp-mexico until interrupted")
+    parser.add_argument("--host", default="127.0.0.1", help="Host to bind in --serve mode")
+    parser.add_argument("--port", type=int, default=8080, help="Port to bind in --serve mode")
+    args = parser.parse_args()
+    binary = args.binary_pos or args.binary
+
     mock = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockCKANHandler)
     mock_port = mock.server_address[1]
     thread = threading.Thread(target=mock.serve_forever, daemon=True)
     thread.start()
     try:
         mock_url = f"http://127.0.0.1:{mock_port}"
+        if args.serve:
+            return serve_mock(binary, mock_url, args.host, args.port)
         check_stdio(binary, mock_url)
         check_http(binary, mock_url)
     finally:

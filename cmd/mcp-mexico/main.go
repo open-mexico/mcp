@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
@@ -27,12 +28,14 @@ const (
 	defaultMaxRequestBodyBytes   int64   = 1 << 20 // 1 MiB
 	defaultMaxConcurrentRequests int     = 64
 	defaultSentrySampleRate      float64 = 0.1
+	defaultHealthcheckTimeout            = 2 * time.Second
 )
 
 var version = "dev"
 
 type config struct {
 	showVersion           bool
+	healthcheck           bool
 	transport             string
 	host                  string
 	port                  int
@@ -76,6 +79,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		_, err := fmt.Fprintf(stdout, "mcp-mexico %s\n", version)
 		return err
 	}
+	if cfg.healthcheck {
+		return runHealthcheck(ctx, cfg.host, cfg.port)
+	}
 
 	// Strictly route all logs to stderr so stdout remains reserved for JSON-RPC in stdio mode.
 	handlerOpts := &slog.HandlerOptions{Level: cfg.logLevel}
@@ -102,14 +108,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	defer flushSentry()
 
 	httpClient := client.New(client.Options{
-		Timeout:         cfg.httpTimeout,
-		MaxAttempts:     cfg.httpRetries,
-		UserAgent:       "mcp-mexico/" + version,
-		CacheTTL:        cfg.cacheTTL,
-		CacheMaxEntries: cfg.cacheMaxEntries,
-		CacheMaxBytes:   cfg.cacheMaxBytes,
-		CacheDisabled:   cfg.cacheTTL == 0 || cfg.cacheMaxEntries == 0 || cfg.cacheMaxBytes == 0,
-		Logger:          logger,
+		Timeout:              cfg.httpTimeout,
+		MaxAttempts:          cfg.httpRetries,
+		UserAgent:            "mcp-mexico/" + version,
+		CacheTTL:             cfg.cacheTTL,
+		CacheMaxEntries:      cfg.cacheMaxEntries,
+		CacheMaxBytes:        cfg.cacheMaxBytes,
+		CacheDisabled:        cfg.cacheTTL == 0 || cfg.cacheMaxEntries == 0 || cfg.cacheMaxBytes == 0,
+		AllowedLoopbackHosts: extractExplicitLoopbackHosts(cfg.datamxURL),
+		Logger:               logger,
 	})
 
 	portals := tools.OverridePortalURL(tools.DefaultPortals(), "datamx", cfg.datamxURL)
@@ -170,6 +177,12 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 	}
 	fs.SetOutput(output)
 
+	defaultTransport := envOrDefault("MCP_TRANSPORT", "stdio")
+	defaultHost := strings.TrimSpace(os.Getenv("MCP_HOST"))
+	defaultFormat := envOrDefault("MCP_FORMAT", string(format.FormatTOON))
+	defaultLogLevel := envOrDefault("MCP_LOG_LEVEL", "info")
+	defaultLogFormat := envOrDefault("MCP_LOG_FORMAT", "text")
+
 	defaultPort := 8080
 	if rawPort := strings.TrimSpace(os.Getenv("PORT")); rawPort != "" {
 		parsedPort, err := strconv.Atoi(rawPort)
@@ -199,10 +212,11 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 
 	var (
 		showVersion           = fs.Bool("version", false, "Muestra la versión del servidor y termina")
-		transport             = fs.String("transport", "stdio", "Transporte MCP: stdio (default) o http")
-		host                  = fs.String("host", "", "Host de escucha en modo http (default: todas las interfaces)")
+		showHealthcheck       = fs.Bool("healthcheck", false, "Verifica /healthz del servidor HTTP local y termina con código 0 o 1")
+		transport             = fs.String("transport", defaultTransport, "Transporte MCP: stdio (default) o http (env: MCP_TRANSPORT)")
+		host                  = fs.String("host", defaultHost, "Host de escucha en modo http (env: MCP_HOST; default: todas las interfaces)")
 		port                  = fs.Int("port", defaultPort, "Puerto de escucha en modo http (env: PORT)")
-		rawFormat             = fs.String("format", string(format.FormatTOON), "Formato de salida por defecto: toon, json o markdown")
+		rawFormat             = fs.String("format", defaultFormat, "Formato de salida por defecto: toon, json o markdown (env: MCP_FORMAT)")
 		datamxURL             = fs.String("datamx-url", defaultDataMXURL, "URL base de la instancia CKAN principal datamx (env: DATAMX_BASE_URL)")
 		rawPortals            = fs.String("portals", defaultPortalsRaw, "IDs de portales CKAN a habilitar separados por coma (env: MCP_PORTALS; vacío = todos los portales)")
 		federatedTimeout      = fs.Duration("federated-timeout", tools.DefaultFederatedTimeout, "Timeout máximo para búsquedas y resoluciones federadas en múltiples portales")
@@ -219,8 +233,8 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 		sentryDSN             = fs.String("sentry-dsn", defaultSentryDSN, "DSN de Sentry para errores, panics y tracing (env: SENTRY_DSN; vacío = desactivado)")
 		sentryEnv             = fs.String("sentry-environment", defaultSentryEnv, "Entorno reportado a Sentry (env: SENTRY_ENVIRONMENT)")
 		sentrySampleRate      = fs.Float64("sentry-traces-sample-rate", defaultSampleRate, "Tasa de muestreo de traces en Sentry entre 0 y 1 (env: SENTRY_TRACES_SAMPLE_RATE)")
-		rawLogLevel           = fs.String("log-level", "info", "Nivel de logging en stderr: debug, info, warn o error")
-		rawLogFormat          = fs.String("log-format", "text", "Formato de logging en stderr: text o json")
+		rawLogLevel           = fs.String("log-level", defaultLogLevel, "Nivel de logging en stderr: debug, info, warn o error (env: MCP_LOG_LEVEL)")
+		rawLogFormat          = fs.String("log-format", defaultLogFormat, "Formato de logging en stderr: text o json (env: MCP_LOG_FORMAT)")
 	)
 
 	if err := fs.Parse(args); err != nil {
@@ -307,6 +321,7 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 
 	return config{
 		showVersion:           *showVersion,
+		healthcheck:           *showHealthcheck,
 		transport:             t,
 		host:                  strings.TrimSpace(*host),
 		port:                  *port,
@@ -385,4 +400,69 @@ func parseLogLevel(raw string) (slog.Level, error) {
 	default:
 		return 0, fmt.Errorf("valor inválido para --log-level: %q (usa debug, info, warn o error)", raw)
 	}
+}
+
+func envOrDefault(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func runHealthcheck(ctx context.Context, host string, port int) error {
+	targetHost := strings.TrimSpace(host)
+	if targetHost == "" || targetHost == "0.0.0.0" || targetHost == "::" {
+		targetHost = "127.0.0.1"
+	}
+	targetURL := "http://" + net.JoinHostPort(targetHost, strconv.Itoa(port)) + "/healthz"
+
+	checkCtx, cancel := context.WithTimeout(ctx, defaultHealthcheckTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(checkCtx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return fmt.Errorf("healthcheck: solicitud inválida: %w", err)
+	}
+	hc := &http.Client{Timeout: defaultHealthcheckTimeout}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return fmt.Errorf("healthcheck falló en %s: %w", targetURL, err)
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("healthcheck devolvió HTTP %d en %s", resp.StatusCode, targetURL)
+	}
+	return nil
+}
+
+// extractExplicitLoopbackHosts returns the exact host:port when the operator explicitly
+// configures a loopback base URL (e.g. for local mocks or smoke tests), keeping SSRF
+// protection active for all other hosts and ports.
+func extractExplicitLoopbackHosts(rawURL string) []string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return nil
+	}
+	hostname := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	isLoopback := hostname == "localhost"
+	if !isLoopback {
+		if addr, err := netip.ParseAddr(hostname); err == nil {
+			isLoopback = addr.Unmap().IsLoopback()
+		}
+	}
+	if !isLoopback {
+		return nil
+	}
+	port := u.Port()
+	if port == "" {
+		if strings.EqualFold(u.Scheme, "https") {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return []string{net.JoinHostPort(hostname, port)}
 }
