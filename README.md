@@ -73,8 +73,9 @@ A través de una arquitectura modular, el servidor va incorporando progresivamen
 │   │   └── sentry_test.go      # Pruebas con transporte Sentry mock
 │   └── tools/
 │       ├── portals.go          # Catálogo de los 15 portales CKAN v3 y renderizado de listar_portales
-│       ├── datamx.go           # Búsqueda/detalle CKAN federado y single-portal, validación y sanitización
-│       └── datamx_preview.go   # Vista previa acotada con auto-resolución multi-portal (DataStore/CSV/TSV/JSON/GeoJSON)
+│       ├── datamx.go           # Búsqueda/detalle CKAN federado y single-portal, validación, progreso y StructuredContent
+│       ├── datamx_preview.go   # Vista previa acotada con auto-resolución multi-portal (DataStore/CSV/TSV/JSON/GeoJSON)
+│       └── mcp_features.go     # Recursos (mexico://...), plantillas URI, prompts guiados y autocompletado (Complete)
 ├── .dockerignore
 ├── Dockerfile                  # Build multi-stage (distroless non-root + go mod verify)
 ├── LICENSE                     # Licencia MIT
@@ -106,7 +107,7 @@ En concreto, el proyecto busca:
 ### Transporte dual y protocolo MCP 2026+
 - **Modo `stdio` (por defecto):** integración directa con clientes locales, separación estricta `stdout` (solo tramas JSON-RPC) / `stderr` (logs `log/slog`), drenado de respuestas en vuelo al cerrar `stdin` y `MaxLineLength` acotado.
 - **Modo Streamable HTTP stateless:** expone únicamente `POST /mcp`, `GET /healthz` (liveness) y `GET /readyz` (readiness con caché y deduplicación de `5 s`).
-- **Listo para MCP `2026-07-28`:** declara `Tool.Title`, `ToolAnnotations` (`readOnlyHint`, `idempotentHint`, `destructiveHint: false`, `openWorldHint`), `ServerCapabilities` explícitas sin `logging` deprecado (SEP-2577), soporte verificado para `server/discover` sessionless y `SetCacheable` (`5m`, `public`).
+- **Listo para MCP `2026-07-28`:** declara `Tool.Title`, `ToolAnnotations` (`readOnlyHint`, `idempotentHint`, `destructiveHint: false`, `openWorldHint`), `OutputSchema` y `StructuredContent` tipado (`SEP-2106`) en las 4 herramientas, restricciones `pattern` en `InputSchema`, notificaciones `notifications/progress` en búsquedas federadas, recursos y plantillas URI (`mexico://portales`, `mexico://portal/{portal}`, `mexico://conjunto/{portal}/{id}`), prompts guiados (`explorar_tema_datos_abiertos`, `auditar_conjunto_datos`), autocompletado (`completion/complete`), `ServerCapabilities` explícitas sin `logging` deprecado (SEP-2577), soporte verificado para `server/discover` sessionless y `SetCacheable` (`5m` descubrimiento/estáticos, `1m` conjuntos).
 
 ### Seguridad y defensa en profundidad
 - **Protección SSRF en ambos clientes HTTP:** tanto el cliente principal CKAN JSON como las descargas de vista previa validan cada IP resuelta en `DialContext`, bloqueando rangos no globales IPv4/IPv6 (`0.0.0.0/8`, privadas, loopback, link-local/metadata, CGNAT, NAT64, 6to4, Teredo, documentación y benchmarking), rechazando `userinfo` y limitando descargas directas a puertos `80`/`443` y `256 KiB`.
@@ -115,7 +116,7 @@ En concreto, el proyecto busca:
 - **Validación estricta en español:** rechaza parámetros inválidos como `IsError: true` sin filtrar URLs internas y bloquea operadores Solr peligrosos (`{!...}`, `*:*`, regex `/.../` y exceso de comodines).
 
 ### Resiliencia, caché acotada y observabilidad segura
-- **Cliente HTTP resiliente:** TLS 1.2+, máximo 3 redirecciones, backoff exponencial con jitter, respeto a `Retry-After` y caché LRU + TTL acotada tanto por entradas (`500`) como por memoria (`32 MiB`) sin cachear respuestas `success: false`.
+- **Cliente HTTP resiliente:** TLS 1.2+, máximo 3 redirecciones, deduplicación de peticiones idénticas concurrentes en vuelo (*singleflight* con cancelación por conteo de espera), pool HTTP afinado (`MaxIdleConnsPerHost: 16`, `MaxConnsPerHost: 32`), backoff exponencial con jitter, respeto a `Retry-After` y caché LRU + TTL acotada tanto por entradas (`500`) como por memoria (`32 MiB`) sin cachear respuestas `success: false`.
 - **Observabilidad con Sentry opt-in (sin `/metrics` ni `/debug/pprof/`):** al configurar `SENTRY_DSN` / `--sentry-dsn`, reporta panics, fallos internos/upstream y *Performance Tracing* sin PII, con redacción automática de query strings y sin consumir cuota por errores `4xx`, `413`, `429` ni fallos parciales federados.
 
 ### Formatos optimizados para LLMs

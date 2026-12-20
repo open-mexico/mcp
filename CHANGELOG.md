@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Native MCP enhancements (zero new dependencies):
+  - `OutputSchema` and typed `StructuredContent` (SEP-2106) across all 4 tools while preserving compact `toon`/`json`/`markdown` `TextContent` (and omitting `StructuredContent` on `IsError: true`).
+  - Portable JSON Schema `pattern` constraints on `organizacion`, `id`, and `recurso_id`.
+  - Incremental `notifications/progress` events during federated search when the client supplies `_meta.progressToken`.
+  - MCP Resources & RFC 6570 URI Templates (`mexico://portales`, `mexico://portal/{portal}`, `mexico://conjunto/{portal}/{id}`) reusing SSRF-safe caching and sanitization (`internal/tools/mcp_features.go`).
+  - Guided Spanish MCP Prompts (`explorar_tema_datos_abiertos`, `auditar_conjunto_datos`) and `CompletionProvider` autocompletion for `portal` and `formato`.
+  - Low-cardinality panic recovery, Sentry spans, and structured logs for `resources/read`, `prompts/get`, and `completion/complete`.
+- Stdlib ref-counted in-flight request coalescing (`fetchCoalesced` / singleflight) and tuned HTTP connection pools (`MaxIdleConnsPerHost: 16`, `MaxConnsPerHost: 32`) in `internal/client/http.go` to prevent cache stampedes on 1-vCPU deployments.
 - Opt-in local dev JSONL trace logging (`--query-log-file` / `MCP_QUERY_LOG_FILE` and `--upstream-log-file` / `MCP_UPSTREAM_LOG_FILE`, enabled by default in `make dev` under gitignored `logs/mcp-queries.jsonl` and `logs/upstream-api.jsonl`) with shared `request_id` correlation across all MCP methods and upstream API/preview requests (including retries and cache hits, excluding `/readyz` probes).
 - Federated multi-portal CKAN v3 catalog (`internal/tools/portals.go`) integrating 15 verified Mexican open-data portals (`datamx`, `imss`, `cdmx`, `ciudadanos_cdmx`, `infocdmx`, `coahuila`, `jalisco` subpath `/datos-abiertos`, `nl`, `qroo`, `slp`, `sonora` with `package_search?rows=0` health path, `veracruz_mun`, `xalapa`, `observatoriogeo`, and `unison`).
 - New `listar_portales` MCP tool (`openWorldHint: false`) supporting `toon`, `json`, and `markdown`.
