@@ -1,8 +1,13 @@
 .git
 .gitignore
+.github/
 bin/
 coverage.out
 .DS_Store
-REPORTE-PRUEBAS.md
+scripts/
 AGENTS.md
 README.md
+SECURITY.md
+CONTRIBUTING.md
+CODE_OF_CONDUCT.md
+CHANGELOG.md

@@ -14,6 +14,7 @@ import (
 )
 
 func TestParseFlagsDefaultsAndEnv(t *testing.T) {
+	t.Setenv("PORT", "9091")
 	t.Setenv("DATAMX_BASE_URL", "https://ckan.example.mx/")
 	t.Setenv("SENTRY_DSN", "https://key@sentry.example.mx/1")
 	t.Setenv("SENTRY_ENVIRONMENT", "staging")
@@ -23,7 +24,7 @@ func TestParseFlagsDefaultsAndEnv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.transport != "stdio" || cfg.port != 8080 || cfg.defaultFormat != format.FormatTOON {
+	if cfg.transport != "stdio" || cfg.port != 9091 || cfg.defaultFormat != format.FormatTOON || cfg.logFormat != "text" {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 	if cfg.datamxURL != "https://ckan.example.mx" {
@@ -107,6 +108,7 @@ func TestParseFlagsErrors(t *testing.T) {
 		{name: "sample rate too high", args: []string{"--sentry-traces-sample-rate=1.5"}, want: "--sentry-traces-sample-rate"},
 		{name: "bad format", args: []string{"--format=xml"}, want: "formato no soportado"},
 		{name: "bad log level", args: []string{"--log-level=trace"}, want: "--log-level"},
+		{name: "bad log format", args: []string{"--log-format=yaml"}, want: "--log-format"},
 		{name: "removed enable-metrics", args: []string{"--enable-metrics"}, want: "flag provided"},
 		{name: "removed enable-pprof", args: []string{"--enable-pprof"}, want: "flag provided"},
 	}
@@ -147,10 +149,32 @@ func TestParseLogLevel(t *testing.T) {
 	}
 }
 
-func TestRunInvalidConfig(t *testing.T) {
-	var stderr bytes.Buffer
-	err := run(context.Background(), []string{"--transport=invalid"}, &stderr)
+func TestRunInvalidConfigAndVersionAndEnvPort(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if err := run(context.Background(), []string{"--version"}, &stdout, &stderr); err != nil {
+		t.Fatalf("unexpected error for --version: %v", err)
+	}
+	if !strings.HasPrefix(strings.TrimSpace(stdout.String()), "mcp-mexico ") {
+		t.Fatalf("unexpected --version output: %q", stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	err := run(context.Background(), []string{"--transport=invalid"}, &stdout, &stderr)
 	if err == nil || !strings.Contains(err.Error(), "configuración inválida") {
 		t.Fatalf("expected configuration error from run, got %v", err)
+	}
+
+	cfg, err := parseFlags([]string{"--log-format=json", "--cache-max-bytes=0"}, io.Discard)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.logFormat != "json" || cfg.cacheMaxBytes != 0 {
+		t.Fatalf("unexpected overrides: logFormat=%q cacheMaxBytes=%d", cfg.logFormat, cfg.cacheMaxBytes)
+	}
+
+	t.Setenv("PORT", "invalid")
+	if _, err := parseFlags(nil, io.Discard); err == nil || !strings.Contains(err.Error(), "PORT") {
+		t.Fatalf("expected invalid PORT env error, got %v", err)
 	}
 }

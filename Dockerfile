@@ -2,6 +2,8 @@
 FROM golang:1.27-alpine AS builder
 
 ARG VERSION=dev
+ARG TARGETOS=linux
+ARG TARGETARCH
 
 WORKDIR /src
 
@@ -10,7 +12,7 @@ RUN go mod download && go mod verify
 
 COPY . .
 
-RUN CGO_ENABLED=0 GOOS=linux go build \
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
     -trimpath \
     -ldflags="-s -w -X main.version=${VERSION}" \
     -o /out/mcp-mexico \
@@ -18,6 +20,14 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
 
 # Stage 2: minimal non-root runtime with CA certificates
 FROM gcr.io/distroless/static-debian12:nonroot
+
+ARG VERSION=dev
+
+LABEL org.opencontainers.image.title="mcp-mexico" \
+      org.opencontainers.image.description="Go MCP server exposing Mexican open-data APIs (datamx.io / CKAN v3)" \
+      org.opencontainers.image.source="https://github.com/open-mexico/mcp-mexico" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.version="${VERSION}"
 
 COPY --from=builder /out/mcp-mexico /mcp-mexico
 

@@ -32,6 +32,7 @@ const (
 var version = "dev"
 
 type config struct {
+	showVersion           bool
 	transport             string
 	host                  string
 	port                  int
@@ -51,28 +52,38 @@ type config struct {
 	sentryEnvironment     string
 	sentrySampleRate      float64
 	logLevel              slog.Level
+	logFormat             string
 }
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := run(ctx, os.Args[1:], os.Stderr); err != nil {
+	if err := run(ctx, os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, args []string, stderr io.Writer) error {
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	cfg, err := parseFlags(args, stderr)
 	if err != nil {
 		return fmt.Errorf("configuración inválida: %w", err)
 	}
+	if cfg.showVersion {
+		_, err := fmt.Fprintf(stdout, "mcp-mexico %s\n", version)
+		return err
+	}
 
 	// Strictly route all logs to stderr so stdout remains reserved for JSON-RPC in stdio mode.
-	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{
-		Level: cfg.logLevel,
-	}))
+	handlerOpts := &slog.HandlerOptions{Level: cfg.logLevel}
+	var logHandler slog.Handler
+	if cfg.logFormat == "json" {
+		logHandler = slog.NewJSONHandler(stderr, handlerOpts)
+	} else {
+		logHandler = slog.NewTextHandler(stderr, handlerOpts)
+	}
+	logger := slog.New(logHandler)
 	slog.SetDefault(logger)
 
 	flushSentry, err := telemetry.Init(telemetry.Config{
@@ -95,6 +106,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 		CacheTTL:        cfg.cacheTTL,
 		CacheMaxEntries: cfg.cacheMaxEntries,
 		CacheMaxBytes:   cfg.cacheMaxBytes,
+		CacheDisabled:   cfg.cacheTTL == 0 || cfg.cacheMaxEntries == 0 || cfg.cacheMaxBytes == 0,
 		Logger:          logger,
 	})
 
@@ -144,6 +156,14 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 	}
 	fs.SetOutput(output)
 
+	defaultPort := 8080
+	if rawPort := strings.TrimSpace(os.Getenv("PORT")); rawPort != "" {
+		parsedPort, err := strconv.Atoi(rawPort)
+		if err != nil || parsedPort < 1 || parsedPort > 65535 {
+			return config{}, fmt.Errorf("valor inválido para PORT: %q (debe estar entre 1 y 65535)", rawPort)
+		}
+		defaultPort = parsedPort
+	}
 	defaultDataMXURL := strings.TrimSpace(os.Getenv("DATAMX_BASE_URL"))
 	if defaultDataMXURL == "" {
 		defaultDataMXURL = tools.DefaultDataMXBaseURL
@@ -163,9 +183,10 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 	}
 
 	var (
+		showVersion           = fs.Bool("version", false, "Muestra la versión del servidor y termina")
 		transport             = fs.String("transport", "stdio", "Transporte MCP: stdio (default) o http")
 		host                  = fs.String("host", "", "Host de escucha en modo http (default: todas las interfaces)")
-		port                  = fs.Int("port", 8080, "Puerto de escucha en modo http")
+		port                  = fs.Int("port", defaultPort, "Puerto de escucha en modo http (env: PORT)")
 		rawFormat             = fs.String("format", string(format.FormatTOON), "Formato de salida por defecto: toon, json o markdown")
 		datamxURL             = fs.String("datamx-url", defaultDataMXURL, "URL base de la instancia CKAN (env: DATAMX_BASE_URL)")
 		httpTimeout           = fs.Duration("http-timeout", client.DefaultTimeout, "Timeout por petición HTTP hacia APIs externas")
@@ -173,7 +194,7 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 		cacheTTL              = fs.Duration("cache-ttl", client.DefaultCacheTTL, "TTL de la caché en memoria (0 para desactivar)")
 		cacheMaxEntries       = fs.Int("cache-max-entries", client.DefaultCacheMaxEntries, "Máximo de entradas en caché LRU (0 para desactivar)")
 		cacheMaxBytes         = fs.Int64("cache-max-bytes", client.DefaultCacheMaxBytes, "Presupuesto máximo de memoria en bytes para la caché LRU (0 para desactivar)")
-		corsOrigins           = fs.String("cors-allowed-origins", "", "Orígenes CORS permitidos separados por coma en modo http (vacío = desactivado)")
+		corsOrigins           = fs.String("cors-allowed-origins", "", "Orígenes CORS permitidos separados por coma en modo http (vacío = solo same-origin/sin Origin)")
 		rateLimit             = fs.Float64("rate-limit", 0, "Límite de peticiones por segundo por IP en modo http (0 para desactivar)")
 		trustedProxiesRaw     = fs.String("trusted-proxies", "", "CIDRs o IPs de proxies confiables separados por coma para leer X-Forwarded-For")
 		maxRequestBodyBytes   = fs.Int64("max-request-body-bytes", defaultMaxRequestBodyBytes, "Tamaño máximo permitido del body HTTP y líneas stdio en bytes")
@@ -182,6 +203,7 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 		sentryEnv             = fs.String("sentry-environment", defaultSentryEnv, "Entorno reportado a Sentry (env: SENTRY_ENVIRONMENT)")
 		sentrySampleRate      = fs.Float64("sentry-traces-sample-rate", defaultSampleRate, "Tasa de muestreo de traces en Sentry entre 0 y 1 (env: SENTRY_TRACES_SAMPLE_RATE)")
 		rawLogLevel           = fs.String("log-level", "info", "Nivel de logging en stderr: debug, info, warn o error")
+		rawLogFormat          = fs.String("log-format", "text", "Formato de logging en stderr: text o json")
 	)
 
 	if err := fs.Parse(args); err != nil {
@@ -242,6 +264,11 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 		return config{}, err
 	}
 
+	logFmt := strings.ToLower(strings.TrimSpace(*rawLogFormat))
+	if logFmt != "text" && logFmt != "json" {
+		return config{}, fmt.Errorf("valor inválido para --log-format: %q (usa text o json)", *rawLogFormat)
+	}
+
 	var parsedOrigins []string
 	for _, o := range strings.Split(*corsOrigins, ",") {
 		if trimmed := strings.TrimSpace(o); trimmed != "" {
@@ -250,6 +277,7 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 	}
 
 	return config{
+		showVersion:           *showVersion,
 		transport:             t,
 		host:                  strings.TrimSpace(*host),
 		port:                  *port,
@@ -269,6 +297,7 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 		sentryEnvironment:     strings.TrimSpace(*sentryEnv),
 		sentrySampleRate:      *sentrySampleRate,
 		logLevel:              lvl,
+		logFormat:             logFmt,
 	}, nil
 }
 
