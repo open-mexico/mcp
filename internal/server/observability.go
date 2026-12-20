@@ -177,6 +177,8 @@ func securityHeadersMiddleware(next http.Handler) http.Handler {
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
+		h.Set("Permissions-Policy", "interest-cohort=(), browsing-topics=()")
 		next.ServeHTTP(w, r)
 	})
 }
@@ -253,7 +255,7 @@ func originAndCORSMiddleware(allowedOrigins []string, next http.Handler) http.Ha
 			}
 		}
 
-		if r.Method == http.MethodOptions && (origin != "" || allowAll || len(exact) > 0) {
+		if r.Method == http.MethodOptions && origin != "" {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -263,7 +265,7 @@ func originAndCORSMiddleware(allowedOrigins []string, next http.Handler) http.Ha
 
 func setCORSHeaders(w http.ResponseWriter) {
 	w.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID, Mcp-Method, Mcp-Name")
 	w.Header().Set("Access-Control-Expose-Headers", "MCP-Protocol-Version, Mcp-Session-Id")
 	w.Header().Set("Access-Control-Max-Age", "600")
 }
@@ -305,6 +307,14 @@ func (sr *statusRecorder) WriteHeader(code int) {
 	sr.wroteHeader = true
 	sr.status = code
 	sr.ResponseWriter.WriteHeader(code)
+}
+
+func (sr *statusRecorder) Write(b []byte) (int, error) {
+	if !sr.wroteHeader {
+		sr.wroteHeader = true
+		sr.status = http.StatusOK
+	}
+	return sr.ResponseWriter.Write(b)
 }
 
 func (sr *statusRecorder) Flush() {

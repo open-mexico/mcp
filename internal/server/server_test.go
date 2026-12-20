@@ -12,10 +12,12 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/getsentry/sentry-go"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/open-mexico/mcp-mexico/internal/client"
@@ -114,7 +116,12 @@ func TestHealthzReadyzCacheAndRemovedEndpoints(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK for /healthz, got %d", rec.Code)
 	}
-	if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("X-Frame-Options") != "DENY" || rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("Content-Security-Policy") != "default-src 'none'; frame-ancestors 'none'" {
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		rec.Header().Get("X-Frame-Options") != "DENY" ||
+		rec.Header().Get("Cache-Control") != "no-store" ||
+		rec.Header().Get("Content-Security-Policy") != "default-src 'none'; frame-ancestors 'none'" ||
+		rec.Header().Get("Cross-Origin-Resource-Policy") != "same-origin" ||
+		rec.Header().Get("Permissions-Policy") != "interest-cohort=(), browsing-topics=()" {
 		t.Fatalf("missing security headers on /healthz: %+v", rec.Header())
 	}
 
@@ -183,9 +190,20 @@ func TestMCPInMemoryIntegrationAndSchemas(t *testing.T) {
 	if initRes == nil || initRes.Instructions == "" || !strings.Contains(initRes.Instructions, "NO confiables") {
 		t.Fatalf("expected anti-prompt-injection server Instructions, got %+v", initRes)
 	}
-	// Verify explicit SEP-2577 capabilities (no deprecated logging, no false listChanged).
-	if initRes.Capabilities == nil || initRes.Capabilities.Logging != nil {
-		t.Fatalf("expected deprecated logging capability omitted, got %+v", initRes.Capabilities)
+	// Verify explicit SEP-2577 capabilities via serialized JSON (avoid deprecated Go struct field .Logging).
+	if initRes.Capabilities == nil {
+		t.Fatalf("expected non-nil server capabilities")
+	}
+	rawCaps, err := json.Marshal(initRes.Capabilities)
+	if err != nil {
+		t.Fatalf("marshal capabilities failed: %v", err)
+	}
+	var capsMap map[string]any
+	if err := json.Unmarshal(rawCaps, &capsMap); err != nil {
+		t.Fatalf("unmarshal capabilities failed: %v", err)
+	}
+	if _, hasLogging := capsMap["logging"]; hasLogging {
+		t.Fatalf("expected deprecated logging capability omitted, got %s", rawCaps)
 	}
 	if initRes.Capabilities.Tools == nil || initRes.Capabilities.Tools.ListChanged {
 		t.Fatalf("expected tools capability with ListChanged=false, got %+v", initRes.Capabilities.Tools)
@@ -378,9 +396,10 @@ func TestHTTPDisconnectCancelsUpstream(t *testing.T) {
 	defer slowCKAN.Close()
 
 	hc := client.New(client.Options{
-		Timeout:     5 * time.Second,
-		MaxAttempts: 3,
-		BaseBackoff: 50 * time.Millisecond,
+		Timeout:                  5 * time.Second,
+		MaxAttempts:              3,
+		BaseBackoff:              50 * time.Millisecond,
+		AllowPrivatePreviewHosts: true,
 	})
 	provider := tools.NewDataMXProvider(hc, slowCKAN.URL, format.FormatTOON, nil)
 	srv, err := New(Config{
@@ -407,7 +426,8 @@ func TestHTTPDisconnectCancelsUpstream(t *testing.T) {
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	req.Header.Set("MCP-Protocol-Version", "2025-03-26")
 
-	resp, _ := http.DefaultClient.Do(req)
+	httpClient := &http.Client{Timeout: 2 * time.Second}
+	resp, _ := httpClient.Do(req)
 	if resp != nil {
 		_ = resp.Body.Close()
 	}
@@ -607,8 +627,9 @@ func TestRunHTTPAndGracefulShutdown(t *testing.T) {
 	}()
 
 	var resp *http.Response
+	probeClient := &http.Client{Timeout: 2 * time.Second}
 	for range 20 {
-		resp, err = http.Get("http://" + addr + "/healthz")
+		resp, err = probeClient.Get("http://" + addr + "/healthz")
 		if err == nil {
 			break
 		}
@@ -687,5 +708,234 @@ func TestOriginProtectionDefaultEmptyAllowlistAndReadinessChecks(t *testing.T) {
 	handler.ServeHTTP(readyRec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 	if readyRec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 when one ReadinessChecks entry fails, got %d", readyRec.Code)
+	}
+}
+
+type mockSentryTransport struct {
+	mu     sync.Mutex
+	events []*sentry.Event
+}
+
+func (m *mockSentryTransport) Configure(sentry.ClientOptions) {}
+func (m *mockSentryTransport) SendEvent(ev *sentry.Event) {
+	m.mu.Lock()
+	m.events = append(m.events, ev)
+	m.mu.Unlock()
+}
+func (m *mockSentryTransport) Flush(time.Duration) bool              { return true }
+func (m *mockSentryTransport) FlushWithContext(context.Context) bool { return true }
+func (m *mockSentryTransport) Close()                                {}
+func (m *mockSentryTransport) count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.events)
+}
+
+func initTestSentry(t *testing.T) *mockSentryTransport {
+	t.Helper()
+	tr := &mockSentryTransport{}
+	if err := sentry.Init(sentry.ClientOptions{
+		Dsn:       "http://public@example.com/1",
+		Transport: tr,
+	}); err != nil {
+		t.Fatalf("sentry.Init failed: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = sentry.Init(sentry.ClientOptions{})
+	})
+	return tr
+}
+
+func parseMCPResponseBody(t *testing.T, raw, contentType string) map[string]any {
+	t.Helper()
+	payload := raw
+	if strings.Contains(contentType, "text/event-stream") {
+		found := false
+		for _, line := range strings.Split(raw, "\n") {
+			if strings.HasPrefix(line, "data:") {
+				payload = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("no SSE data line found in body: %q", raw)
+		}
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(payload), &decoded); err != nil {
+		t.Fatalf("invalid JSON-RPC response %q: %v", payload, err)
+	}
+	return decoded
+}
+
+func TestMCP20260728SessionlessDiscoverAndCacheable(t *testing.T) {
+	ckan := newMockCKANServer(t)
+	srv := newTestServer(t, ckan.URL)
+	handler := srv.HTTPHandler()
+
+	postMCP := func(body string, extraHeaders map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+		req.Host = "127.0.0.1:8080"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("MCP-Protocol-Version", "2026-07-28")
+		for k, v := range extraHeaders {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. server/discover returns supportedVersions, Cacheable metadata, and no logging capability.
+	discRec := postMCP(
+		`{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`,
+		map[string]string{"Mcp-Method": "server/discover"},
+	)
+	if discRec.Code != http.StatusOK {
+		t.Fatalf("server/discover expected 200, got %d: %s", discRec.Code, discRec.Body.String())
+	}
+	discFrame := parseMCPResponseBody(t, discRec.Body.String(), discRec.Header().Get("Content-Type"))
+	discResult, ok := discFrame["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing result in server/discover response: %+v", discFrame)
+	}
+	if ttl, ok := discResult["ttlMs"].(float64); !ok || int(ttl) != defaultDiscoveryCacheTTLMs {
+		t.Fatalf("expected ttlMs=%d, got %#v", defaultDiscoveryCacheTTLMs, discResult["ttlMs"])
+	}
+	if scope, ok := discResult["cacheScope"].(string); !ok || scope != "public" {
+		t.Fatalf("expected cacheScope=public, got %#v", discResult["cacheScope"])
+	}
+	versions, _ := discResult["supportedVersions"].([]any)
+	found2026 := false
+	for _, v := range versions {
+		if s, ok := v.(string); ok && s == "2026-07-28" {
+			found2026 = true
+		}
+	}
+	if !found2026 {
+		t.Fatalf("expected 2026-07-28 in supportedVersions, got %#v", versions)
+	}
+	caps, _ := discResult["capabilities"].(map[string]any)
+	if _, hasLogging := caps["logging"]; hasLogging {
+		t.Fatalf("expected deprecated logging omitted in server/discover, got %#v", caps)
+	}
+
+	// 2. Sessionless tools/call directly under 2026-07-28 (no prior initialize).
+	callRec := postMCP(
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":"buscar_conjuntos_datos","arguments":{"consulta":"aire"}}}`,
+		map[string]string{"Mcp-Method": "tools/call", "Mcp-Name": "buscar_conjuntos_datos"},
+	)
+	if callRec.Code != http.StatusOK {
+		t.Fatalf("sessionless tools/call expected 200, got %d: %s", callRec.Code, callRec.Body.String())
+	}
+	if !strings.Contains(callRec.Body.String(), "calidad-aire") {
+		t.Fatalf("expected calidad-aire in sessionless tools/call response, got %s", callRec.Body.String())
+	}
+
+	// 3. Non-CORS OPTIONS without Origin falls through cleanly (not fake 204).
+	optSrv, err := New(Config{Name: "mcp-mexico", Version: "test", CORSAllowedOrigins: []string{"https://app.example.mx"}})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	rawOpt := httptest.NewRequest(http.MethodOptions, "/mcp", nil)
+	rawOpt.Host = "127.0.0.1:8080"
+	rawOptRec := httptest.NewRecorder()
+	optSrv.HTTPHandler().ServeHTTP(rawOptRec, rawOpt)
+	if rawOptRec.Code == http.StatusNoContent {
+		t.Fatalf("expected non-CORS OPTIONS without Origin to fall through (not 204), got %d", rawOptRec.Code)
+	}
+}
+
+func TestToolHandlerPanicRecoveryAndUnknownToolCardinality(t *testing.T) {
+	tr := initTestSentry(t)
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+
+	srv, err := New(Config{
+		Name:    "mcp-mexico",
+		Version: "test",
+		Logger:  logger,
+	})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	srv.MCPServer().AddTool(&mcp.Tool{
+		Name:        "herramienta_panico",
+		InputSchema: map[string]any{"type": "object"},
+	}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		panic("boom tool panic")
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	st, ct := mcp.NewInMemoryTransports()
+	go func() { _ = srv.MCPServer().Run(ctx, st) }()
+
+	mcpClient := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1.0.0"}, nil)
+	session, err := mcpClient.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatalf("Connect failed: %v", err)
+	}
+	defer session.Close()
+
+	// 1. Panicking tool returns localized IsError: true and captures fatal panic in Sentry.
+	panicRes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "herramienta_panico"})
+	if err != nil {
+		t.Fatalf("expected nil protocol error when tool panic is recovered, got %v", err)
+	}
+	if !panicRes.IsError || !strings.Contains(panicRes.Content[0].(*mcp.TextContent).Text, "error interno del servidor") {
+		t.Fatalf("expected Spanish IsError after tool panic, got %+v", panicRes)
+	}
+	if tr.count() != 1 {
+		t.Fatalf("expected 1 Sentry event for tool panic, got %d", tr.count())
+	}
+
+	// 2. Unknown tool collapses to _unknown in logs and does NOT consume Sentry quota.
+	_, err = session.CallTool(ctx, &mcp.CallToolParams{Name: "herramienta_inventada_12345"})
+	if err == nil {
+		t.Fatal("expected protocol error for unknown tool")
+	}
+	if tr.count() != 1 {
+		t.Fatalf("expected unknown tool NOT to emit Sentry event, got %d total events", tr.count())
+	}
+	logs := logBuf.String()
+	if !strings.Contains(logs, "tool=_unknown") || strings.Contains(logs, "herramienta_inventada_12345") {
+		t.Fatalf("expected unknown tool collapsed to _unknown in logs, got:\n%s", logs)
+	}
+}
+
+func TestPanicAfterResponseCommitted(t *testing.T) {
+	tr := initTestSentry(t)
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	srv, err := New(Config{
+		Name:    "mcp-mexico",
+		Version: "test",
+		Logger:  logger,
+	})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+
+	handler := srv.panicRecoveryMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("partial-sse-chunk"))
+		panic("late stream panic")
+	}))
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/stream", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected status to remain 200 after committed write, got %d", rec.Code)
+	}
+	if rec.Body.String() != "partial-sse-chunk" {
+		t.Fatalf("expected no JSON error appended after committed write, got %q", rec.Body.String())
+	}
+	if tr.count() != 1 {
+		t.Fatalf("expected 1 Sentry event for late panic, got %d", tr.count())
+	}
+	if !strings.Contains(logBuf.String(), "headers_sent=true") {
+		t.Fatalf("expected headers_sent=true in panic log, got %s", logBuf.String())
 	}
 }

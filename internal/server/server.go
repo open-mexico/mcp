@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -337,19 +338,23 @@ func (s *Server) HTTPHandler() http.Handler {
 
 func (s *Server) panicRecoveryMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		defer func() {
-			if rec := recover(); rec != nil {
-				telemetry.CapturePanic(r.Context(), rec, "http")
-				s.logger.Error("panic recovered in http handler", "path", r.URL.Path, "panic", fmt.Sprint(rec))
-				w.Header().Set("Content-Type", "application/json")
-				w.Header().Set("Cache-Control", "no-store")
-				w.WriteHeader(http.StatusInternalServerError)
-				_ = json.NewEncoder(w).Encode(map[string]string{
+			if recPanic := recover(); recPanic != nil {
+				telemetry.CapturePanic(r.Context(), recPanic, "http")
+				s.logger.Error("panic recovered in http handler", "path", r.URL.Path, "panic", fmt.Sprint(recPanic), "headers_sent", rec.wroteHeader)
+				if rec.wroteHeader {
+					return
+				}
+				rec.Header().Set("Content-Type", "application/json")
+				rec.Header().Set("Cache-Control", "no-store")
+				rec.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(rec).Encode(map[string]string{
 					"error": "error interno del servidor",
 				})
 			}
 		}()
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(rec, r)
 	})
 }
 
@@ -494,6 +499,7 @@ func (s *Server) RunHTTP(ctx context.Context, addr string) error {
 		WriteTimeout:      s.httpWriteTimeout,
 		IdleTimeout:       defaultHTTPIdleTimeout,
 		MaxHeaderBytes:    defaultMaxHeaderBytes,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
 
 	errCh := make(chan error, 1)
