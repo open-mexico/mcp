@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"sync"
 	"time"
@@ -132,7 +133,7 @@ func (s *Server) RunIO(ctx context.Context, r io.ReadCloser, w io.WriteCloser) e
 		reader:        r,
 		writer:        w,
 		drainTimeout:  defaultStdioDrainTimeout,
-		maxLineLength: int(s.maxRequestBodyBytes),
+		maxLineLength: int(min(s.maxRequestBodyBytes, int64(math.MaxInt))),
 	})
 	if errors.Is(err, context.Canceled) {
 		return nil

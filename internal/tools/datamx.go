@@ -37,6 +37,7 @@ const (
 	maxFilterRunes       = 128
 	maxDatasetIDRunes    = 200
 	maxSortClauses       = 3
+	maxSortRunes         = 200
 	maxSummaryRunes      = 280
 	maxDetailDescRunes   = 4000
 	maxResourceDescRunes = 300
@@ -202,36 +203,57 @@ type ResourceDetail struct {
 	Actualizado   string `json:"actualizado"`
 }
 
+func readOnlyOpenWorldAnnotations(title string) *mcp.ToolAnnotations {
+	destructive := false
+	openWorld := true
+	return &mcp.ToolAnnotations{
+		Title:           title,
+		ReadOnlyHint:    true,
+		IdempotentHint:  true,
+		DestructiveHint: &destructive,
+		OpenWorldHint:   &openWorld,
+	}
+}
+
 // Register adds all datamx.io CKAN tools to the provided MCP server.
 func (p *DataMXProvider) Register(s *mcp.Server) error {
 	searchSchema, err := buildSearchSchema(p.defaultFormat)
 	if err != nil {
 		return fmt.Errorf("build schema for buscar_conjuntos_datos: %w", err)
 	}
+	const searchTitle = "Buscar conjuntos de datos en datamx.io"
 	registerTool(s, &mcp.Tool{
 		Name:        "buscar_conjuntos_datos",
+		Title:       searchTitle,
 		Description: "Busca conjuntos de datos abiertos en datamx.io (API CKAN v3 package_search). Úsala para descubrir datasets públicos de México por palabra clave, organización o etiqueta antes de consultar el detalle con obtener_conjunto_datos.",
 		InputSchema: searchSchema,
+		Annotations: readOnlyOpenWorldAnnotations(searchTitle),
 	}, p.handleSearchDatasets)
 
 	getSchema, err := buildGetSchema(p.defaultFormat)
 	if err != nil {
 		return fmt.Errorf("build schema for obtener_conjunto_datos: %w", err)
 	}
+	const getTitle = "Obtener detalle de conjunto de datos"
 	registerTool(s, &mcp.Tool{
 		Name:        "obtener_conjunto_datos",
+		Title:       getTitle,
 		Description: "Obtiene los metadatos completos y la lista acotada de recursos descargables (CSV, JSON, GeoJSON, PDF, etc.) de un conjunto de datos específico de datamx.io usando su UUID o nombre corto (slug).",
 		InputSchema: getSchema,
+		Annotations: readOnlyOpenWorldAnnotations(getTitle),
 	}, p.handleGetDataset)
 
 	previewSchema, err := buildPreviewSchema(p.defaultFormat)
 	if err != nil {
 		return fmt.Errorf("build schema for previsualizar_recurso: %w", err)
 	}
+	const previewTitle = "Previsualizar datos de un recurso"
 	registerTool(s, &mcp.Tool{
 		Name:        "previsualizar_recurso",
+		Title:       previewTitle,
 		Description: "Muestra una vista previa acotada de filas y columnas de un recurso de datamx.io usando su recurso_id (CKAN DataStore cuando está activo o lectura directa segura de los primeros 256 KiB para CSV, TSV, JSON y GeoJSON).",
 		InputSchema: previewSchema,
+		Annotations: readOnlyOpenWorldAnnotations(previewTitle),
 	}, p.handlePreviewResource)
 
 	return nil
@@ -334,6 +356,9 @@ func buildSearchSchema(defaultFmt format.Format) (*jsonschema.Schema, error) {
 	if prop, ok := schema.Properties["etiqueta"]; ok {
 		prop.MaxLength = intPtr(maxFilterRunes)
 	}
+	if prop, ok := schema.Properties["orden"]; ok {
+		prop.MaxLength = intPtr(maxSortRunes)
+	}
 	return schema, nil
 }
 
@@ -356,6 +381,9 @@ func buildPreviewSchema(defaultFmt format.Format) (*jsonschema.Schema, error) {
 	}
 	setIntConstraints(schema, "limite", floatPtr(1), floatPtr(maxPreviewLimit), defaultPreviewLimit)
 	setIntConstraints(schema, "inicio", floatPtr(0), nil, 0)
+	if prop, ok := schema.Properties["recurso_id"]; ok {
+		prop.MaxLength = intPtr(maxFilterRunes)
+	}
 	if prop, ok := schema.Properties["consulta"]; ok {
 		prop.MaxLength = intPtr(maxPreviewQueryRunes)
 	}
@@ -409,7 +437,7 @@ func (p *DataMXProvider) handleSearchDatasets(ctx context.Context, args SearchDa
 	var resp ckanResponse[ckanSearchResult]
 	if _, err := p.httpClient.GetJSONConditional(ctx, endpoint, &resp, func() bool { return resp.Success }); err != nil {
 		telemetry.CaptureUpstreamError(ctx, "ckan.package_search", err)
-		p.logger.Error("ckan package_search failed", "url", endpoint, "error", err)
+		p.logger.Error("ckan package_search failed", "url", client.RedactURL(endpoint), "error", err)
 		return toolError(formatHTTPError("buscar conjuntos de datos en datamx.io", err))
 	}
 	if !resp.Success {
@@ -480,7 +508,7 @@ func (p *DataMXProvider) handleGetDataset(ctx context.Context, args GetDatasetIn
 			return toolError(fmt.Sprintf("no se encontró el conjunto de datos %q en datamx.io", id))
 		}
 		telemetry.CaptureUpstreamError(ctx, "ckan.package_show", err)
-		p.logger.Error("ckan package_show failed", "url", endpoint, "error", err)
+		p.logger.Error("ckan package_show failed", "url", client.RedactURL(endpoint), "error", err)
 		return toolError(formatHTTPError("obtener conjunto de datos en datamx.io", err))
 	}
 	if !resp.Success {
@@ -589,6 +617,9 @@ func validateSort(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", nil
+	}
+	if utf8.RuneCountInString(trimmed) > maxSortRunes {
+		return "", fmt.Errorf("el parámetro orden excede el máximo de %d caracteres", maxSortRunes)
 	}
 	parts := strings.Split(trimmed, ",")
 	if len(parts) > maxSortClauses {

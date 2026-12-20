@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -175,6 +176,7 @@ func securityHeadersMiddleware(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 		next.ServeHTTP(w, r)
 	})
 }
@@ -201,9 +203,13 @@ func concurrencyLimitMiddleware(maxConcurrent int, next http.Handler) http.Handl
 	})
 }
 
-func corsMiddleware(allowedOrigins []string, next http.Handler) http.Handler {
+// originAndCORSMiddleware enforces MCP Streamable HTTP Origin/CSRF validation
+// (rejecting disallowed Origins and cross-site Sec-Fetch-Site requests with 403 Forbidden)
+// and emits CORS headers for explicitly allowed origins.
+func originAndCORSMiddleware(allowedOrigins []string, next http.Handler) http.Handler {
 	allowAll := false
 	exact := make(map[string]struct{}, len(allowedOrigins))
+	cop := http.NewCrossOriginProtection()
 	for _, o := range allowedOrigins {
 		o = strings.TrimSpace(o)
 		if o == "" {
@@ -214,9 +220,7 @@ func corsMiddleware(allowedOrigins []string, next http.Handler) http.Handler {
 			continue
 		}
 		exact[o] = struct{}{}
-	}
-	if !allowAll && len(exact) == 0 {
-		return next
+		_ = cop.AddTrustedOrigin(o)
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -226,23 +230,30 @@ func corsMiddleware(allowedOrigins []string, next http.Handler) http.Handler {
 		}
 
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
-		matched := ""
 		if origin != "" {
+			_, inAllowlist := exact[origin]
+			sameOrigin := isSameOrigin(r, origin)
+			if !allowAll && !inAllowlist && !sameOrigin {
+				writeForbiddenOrigin(w)
+				return
+			}
 			if allowAll {
-				matched = "*"
-			} else if _, ok := exact[origin]; ok {
-				matched = origin
+				w.Header().Set("Access-Control-Allow-Origin", "*")
+				setCORSHeaders(w)
+			} else if inAllowlist {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				setCORSHeaders(w)
 			}
 		}
 
-		if matched != "" {
-			w.Header().Set("Access-Control-Allow-Origin", matched)
-			w.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept, MCP-Protocol-Version")
-			w.Header().Set("Access-Control-Max-Age", "600")
+		if !allowAll && r.Method != http.MethodOptions {
+			if err := cop.Check(r); err != nil {
+				writeForbiddenOrigin(w)
+				return
+			}
 		}
 
-		if r.Method == http.MethodOptions {
+		if r.Method == http.MethodOptions && (origin != "" || allowAll || len(exact) > 0) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -250,12 +261,48 @@ func corsMiddleware(allowedOrigins []string, next http.Handler) http.Handler {
 	})
 }
 
+func setCORSHeaders(w http.ResponseWriter) {
+	w.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID")
+	w.Header().Set("Access-Control-Expose-Headers", "MCP-Protocol-Version, Mcp-Session-Id")
+	w.Header().Set("Access-Control-Max-Age", "600")
+}
+
+func isSameOrigin(r *http.Request, origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return false
+	}
+	return u.Host != "" && r.Host != "" && strings.EqualFold(u.Host, r.Host)
+}
+
+func writeForbiddenOrigin(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusForbidden)
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"error": "origen no permitido",
+	})
+}
+
 type statusRecorder struct {
 	http.ResponseWriter
-	status int
+	status      int
+	wroteHeader bool
 }
 
 func (sr *statusRecorder) WriteHeader(code int) {
+	if sr.wroteHeader {
+		return
+	}
+	sr.wroteHeader = true
 	sr.status = code
 	sr.ResponseWriter.WriteHeader(code)
 }

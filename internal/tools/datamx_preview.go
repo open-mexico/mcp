@@ -125,7 +125,7 @@ func (p *DataMXProvider) handlePreviewResource(ctx context.Context, args Preview
 			return toolError(fmt.Sprintf("no se encontró el recurso %q en datamx.io", resID))
 		}
 		telemetry.CaptureUpstreamError(ctx, "ckan.resource_show", err)
-		p.logger.Error("ckan resource_show failed", "url", showURL, "error", err)
+		p.logger.Error("ckan resource_show failed", "url", client.RedactURL(showURL), "error", err)
 		return toolError(formatHTTPError("consultar metadatos del recurso en datamx.io", err))
 	}
 	if !showResp.Success {
@@ -201,7 +201,7 @@ func (p *DataMXProvider) previewFromDatastore(ctx context.Context, res ckanResou
 	var resp ckanResponse[ckanDatastoreResult]
 	if _, err := p.httpClient.GetJSONConditional(ctx, endpoint, &resp, func() bool { return resp.Success }); err != nil {
 		telemetry.CaptureUpstreamError(ctx, "ckan.datastore_search", err)
-		p.logger.Error("ckan datastore_search failed", "url", endpoint, "error", err)
+		p.logger.Error("ckan datastore_search failed", "url", client.RedactURL(endpoint), "error", err)
 		return PreviewResourceOutput{}, formatHTTPError("consultar el DataStore del recurso", err)
 	}
 	if !resp.Success {
@@ -264,7 +264,7 @@ func (p *DataMXProvider) previewFromCSV(ctx context.Context, res ckanResource, n
 	data, truncated, contentType, err := p.httpClient.FetchPrefix(ctx, res.URL, previewMaxBytes)
 	if err != nil {
 		telemetry.CaptureUpstreamError(ctx, "preview.csv", err)
-		p.logger.Error("direct csv preview failed", "resource_id", res.ID, "url", res.URL, "error", err)
+		p.logger.Error("direct csv preview failed", "resource_id", res.ID, "url", client.RedactURL(res.URL), "error", err)
 		return PreviewResourceOutput{}, formatHTTPError("previsualizar el recurso CSV/TSV", err)
 	}
 	if isIncompatibleBinaryContentType(contentType) {
@@ -382,7 +382,7 @@ func (p *DataMXProvider) previewFromJSON(ctx context.Context, res ckanResource, 
 	data, truncated, contentType, err := p.httpClient.FetchPrefix(ctx, res.URL, previewMaxBytes)
 	if err != nil {
 		telemetry.CaptureUpstreamError(ctx, "preview.json", err)
-		p.logger.Error("direct json preview failed", "resource_id", res.ID, "url", res.URL, "error", err)
+		p.logger.Error("direct json preview failed", "resource_id", res.ID, "url", client.RedactURL(res.URL), "error", err)
 		return PreviewResourceOutput{}, formatHTTPError("previsualizar el recurso JSON/GeoJSON", err)
 	}
 	if isIncompatibleBinaryContentType(contentType) {

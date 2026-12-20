@@ -764,4 +764,35 @@ func TestDatasetIDNotesCapAndPreviewColumnAndContentTypeLimits(t *testing.T) {
 	if !pdfRes.IsError || !strings.Contains(firstText(t, pdfRes), "binario") {
 		t.Fatalf("expected binary Content-Type rejection, got %+v", pdfRes)
 	}
+
+	// 5. orden length cap (runtime and schema) and recurso_id schema MaxLength.
+	if _, err := validateSort(strings.Repeat("a", maxSortRunes+1)); err == nil || !strings.Contains(err.Error(), "200") {
+		t.Fatalf("expected validateSort length error, got %v", err)
+	}
+	searchSchema, err := buildSearchSchema(format.FormatTOON)
+	if err != nil {
+		t.Fatalf("buildSearchSchema failed: %v", err)
+	}
+	if prop := searchSchema.Properties["orden"]; prop == nil || prop.MaxLength == nil || *prop.MaxLength != maxSortRunes {
+		t.Fatalf("expected orden maxLength=%d, got %+v", maxSortRunes, prop)
+	}
+	previewSchema, err := buildPreviewSchema(format.FormatTOON)
+	if err != nil {
+		t.Fatalf("buildPreviewSchema failed: %v", err)
+	}
+	if prop := previewSchema.Properties["recurso_id"]; prop == nil || prop.MaxLength == nil || *prop.MaxLength != maxFilterRunes {
+		t.Fatalf("expected recurso_id maxLength=%d, got %+v", maxFilterRunes, prop)
+	}
+
+	// 6. Verify Title and ToolAnnotations for read-only open-world tools.
+	ann := readOnlyOpenWorldAnnotations("Titulo")
+	if ann.Title != "Titulo" || !ann.ReadOnlyHint || !ann.IdempotentHint {
+		t.Fatalf("unexpected annotations: %+v", ann)
+	}
+	if ann.DestructiveHint == nil || *ann.DestructiveHint {
+		t.Fatalf("expected DestructiveHint=false, got %+v", ann.DestructiveHint)
+	}
+	if ann.OpenWorldHint == nil || !*ann.OpenWorldHint {
+		t.Fatalf("expected OpenWorldHint=true, got %+v", ann.OpenWorldHint)
+	}
 }

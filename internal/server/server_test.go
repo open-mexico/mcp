@@ -114,7 +114,7 @@ func TestHealthzReadyzCacheAndRemovedEndpoints(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK for /healthz, got %d", rec.Code)
 	}
-	if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("X-Frame-Options") != "DENY" || rec.Header().Get("Cache-Control") != "no-store" {
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("X-Frame-Options") != "DENY" || rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("Content-Security-Policy") != "default-src 'none'; frame-ancestors 'none'" {
 		t.Fatalf("missing security headers on /healthz: %+v", rec.Header())
 	}
 
@@ -183,8 +183,15 @@ func TestMCPInMemoryIntegrationAndSchemas(t *testing.T) {
 	if initRes == nil || initRes.Instructions == "" || !strings.Contains(initRes.Instructions, "NO confiables") {
 		t.Fatalf("expected anti-prompt-injection server Instructions, got %+v", initRes)
 	}
+	// Verify explicit SEP-2577 capabilities (no deprecated logging, no false listChanged).
+	if initRes.Capabilities == nil || initRes.Capabilities.Logging != nil {
+		t.Fatalf("expected deprecated logging capability omitted, got %+v", initRes.Capabilities)
+	}
+	if initRes.Capabilities.Tools == nil || initRes.Capabilities.Tools.ListChanged {
+		t.Fatalf("expected tools capability with ListChanged=false, got %+v", initRes.Capabilities.Tools)
+	}
 
-	// Verify tool listing, formato enum, and numeric constraints.
+	// Verify tool listing, Title, ToolAnnotations, formato enum, and numeric constraints.
 	listRes, err := session.ListTools(ctx, nil)
 	if err != nil {
 		t.Fatalf("ListTools failed: %v", err)
@@ -197,6 +204,18 @@ func TestMCPInMemoryIntegrationAndSchemas(t *testing.T) {
 		tool, ok := found[name]
 		if !ok {
 			t.Fatalf("missing expected tool %q", name)
+		}
+		if tool.Title == "" {
+			t.Errorf("tool %s missing Title", name)
+		}
+		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint || !tool.Annotations.IdempotentHint {
+			t.Errorf("tool %s missing read-only/idempotent annotations: %+v", name, tool.Annotations)
+		}
+		if tool.Annotations != nil && (tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint) {
+			t.Errorf("tool %s expected DestructiveHint=false: %+v", name, tool.Annotations)
+		}
+		if tool.Annotations != nil && (tool.Annotations.OpenWorldHint == nil || !*tool.Annotations.OpenWorldHint) {
+			t.Errorf("tool %s expected OpenWorldHint=true: %+v", name, tool.Annotations)
 		}
 		schemaBytes, err := json.Marshal(tool.InputSchema)
 		if err != nil {
@@ -423,12 +442,15 @@ func TestHTTPHardening413CORSVaryAndRateLimit(t *testing.T) {
 
 	handler := srv.HTTPHandler()
 
-	// 1. CORS preflight with disallowed origin still sets Vary: Origin (SEC-05).
+	// 1. CORS preflight with disallowed origin returns 403 and still sets Vary: Origin (MCP-01 / SEC-05).
 	disallowedReq := httptest.NewRequest(http.MethodOptions, "/mcp", nil)
 	disallowedReq.RemoteAddr = "198.51.100.20:1234"
 	disallowedReq.Header.Set("Origin", "https://evil.example")
 	disallowedRec := httptest.NewRecorder()
 	handler.ServeHTTP(disallowedRec, disallowedReq)
+	if disallowedRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for disallowed OPTIONS origin, got %d", disallowedRec.Code)
+	}
 	if disallowedRec.Header().Get("Vary") != "Origin" {
 		t.Fatalf("expected Vary: Origin even on non-matching origin, got %q", disallowedRec.Header().Get("Vary"))
 	}
@@ -447,6 +469,20 @@ func TestHTTPHardening413CORSVaryAndRateLimit(t *testing.T) {
 	}
 	if got := optRec.Header().Get("Access-Control-Allow-Origin"); got != "https://app.example.mx" {
 		t.Fatalf("unexpected CORS header: %q", got)
+	}
+	if got := optRec.Header().Get("Access-Control-Expose-Headers"); !strings.Contains(got, "MCP-Protocol-Version") {
+		t.Fatalf("expected Access-Control-Expose-Headers with MCP-Protocol-Version, got %q", got)
+	}
+
+	// 2b. POST with disallowed Origin returns 403 Forbidden.
+	evilPost := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{}`))
+	evilPost.RemoteAddr = "198.51.100.22:1234"
+	evilPost.Header.Set("Origin", "https://evil.example")
+	evilPost.Header.Set("Content-Type", "application/json")
+	evilPostRec := httptest.NewRecorder()
+	handler.ServeHTTP(evilPostRec, evilPost)
+	if evilPostRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for disallowed POST origin, got %d", evilPostRec.Code)
 	}
 
 	// 3. Body > 64 bytes yields 413 and logs a warning.
@@ -596,5 +632,60 @@ func TestRunHTTPAndGracefulShutdown(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("RunHTTP did not shut down cleanly within timeout")
+	}
+}
+
+func TestOriginProtectionDefaultEmptyAllowlistAndReadinessChecks(t *testing.T) {
+	srv, err := New(Config{
+		Name:    "mcp-mexico",
+		Version: "test",
+		ReadinessChecks: map[string]func(context.Context) error{
+			"datamx": func(context.Context) error { return nil },
+			"inegi":  func(context.Context) error { return fmt.Errorf("down") },
+		},
+	})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	handler := srv.HTTPHandler()
+
+	// Cross-origin POST with empty CORS allowlist must be rejected with 403.
+	evilReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{}`))
+	evilReq.Host = "127.0.0.1:8080"
+	evilReq.Header.Set("Origin", "https://evil.example")
+	evilReq.Header.Set("Content-Type", "application/json")
+	evilRec := httptest.NewRecorder()
+	handler.ServeHTTP(evilRec, evilReq)
+	if evilRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-origin POST with empty allowlist, got %d", evilRec.Code)
+	}
+
+	// Sec-Fetch-Site: cross-site without Origin must also be rejected with 403.
+	fetchReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{}`))
+	fetchReq.Host = "127.0.0.1:8080"
+	fetchReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	fetchReq.Header.Set("Content-Type", "application/json")
+	fetchRec := httptest.NewRecorder()
+	handler.ServeHTTP(fetchRec, fetchReq)
+	if fetchRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for Sec-Fetch-Site: cross-site, got %d", fetchRec.Code)
+	}
+
+	// Same-origin POST is allowed past origin middleware (reaches MCP handler).
+	sameReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{}`))
+	sameReq.Host = "127.0.0.1:8080"
+	sameReq.Header.Set("Origin", "http://127.0.0.1:8080")
+	sameReq.Header.Set("Content-Type", "application/json")
+	sameRec := httptest.NewRecorder()
+	handler.ServeHTTP(sameRec, sameReq)
+	if sameRec.Code == http.StatusForbidden {
+		t.Fatalf("same-origin POST must not be rejected as 403, got body=%s", sameRec.Body.String())
+	}
+
+	// Multi-source ReadinessChecks fails when any source fails.
+	readyRec := httptest.NewRecorder()
+	handler.ServeHTTP(readyRec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if readyRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when one ReadinessChecks entry fails, got %d", readyRec.Code)
 	}
 }
