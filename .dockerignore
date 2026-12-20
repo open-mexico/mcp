@@ -1,0 +1,8 @@
+.git
+.gitignore
+bin/
+coverage.out
+.DS_Store
+REPORTE-PRUEBAS.md
+AGENTS.md
+README.md

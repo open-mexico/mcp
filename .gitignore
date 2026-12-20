@@ -1,6 +1,6 @@
 # Binarios compilados
 bin/
-mcp-mexico
+/mcp-mexico
 
 # Pruebas y cobertura
 *.test
