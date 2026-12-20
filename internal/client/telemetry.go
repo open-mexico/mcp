@@ -6,6 +6,24 @@ import (
 )
 
 type cacheTelemetryKey struct{}
+type requestIDKey struct{}
+
+// WithRequestID attaches a correlation request ID to ctx for local dev logging.
+func WithRequestID(ctx context.Context, id string) context.Context {
+	if ctx == nil || id == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, requestIDKey{}, id)
+}
+
+// RequestIDFromContext retrieves the correlation request ID stored in ctx, if any.
+func RequestIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	id, _ := ctx.Value(requestIDKey{}).(string)
+	return id
+}
 
 // CacheTelemetry records cache hit/miss counts for a single logical request.
 type CacheTelemetry struct {

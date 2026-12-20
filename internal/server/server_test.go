@@ -939,3 +939,99 @@ func TestPanicAfterResponseCommitted(t *testing.T) {
 		t.Fatalf("expected headers_sent=true in panic log, got %s", logBuf.String())
 	}
 }
+
+func TestQueryLogHookAndUpstreamCorrelation(t *testing.T) {
+	ckan := newMockCKANServer(t)
+	defer ckan.Close()
+
+	var (
+		mu             sync.Mutex
+		queryEvents    []QueryLogEvent
+		upstreamEvents []client.UpstreamLogEvent
+	)
+
+	hc := client.New(client.Options{
+		Timeout:                  2 * time.Second,
+		MaxAttempts:              1,
+		CacheTTL:                 time.Minute,
+		AllowPrivatePreviewHosts: true,
+		UpstreamLogHook: func(ev client.UpstreamLogEvent) {
+			mu.Lock()
+			upstreamEvents = append(upstreamEvents, ev)
+			mu.Unlock()
+		},
+	})
+	provider := tools.NewDataMXProvider(hc, ckan.URL, format.FormatJSON, nil)
+
+	srv, err := New(Config{
+		Name:      "mcp-mexico",
+		Version:   "test",
+		Providers: []ToolProvider{provider},
+		QueryLogHook: func(ev QueryLogEvent) {
+			mu.Lock()
+			queryEvents = append(queryEvents, ev)
+			mu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+
+	ctx := context.Background()
+	st, ct := mcp.NewInMemoryTransports()
+	if _, err := srv.MCPServer().Connect(ctx, st, nil); err != nil {
+		t.Fatalf("server connect: %v", err)
+	}
+	cli := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1.0"}, nil)
+	session, err := cli.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatalf("client connect: %v", err)
+	}
+	defer session.Close()
+
+	if _, err := session.ListTools(ctx, &mcp.ListToolsParams{}); err != nil {
+		t.Fatalf("ListTools failed: %v", err)
+	}
+	if _, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "buscar_conjuntos_datos",
+		Arguments: map[string]any{"consulta": "educacion", "limite": 2},
+	}); err != nil {
+		t.Fatalf("CallTool failed: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	var sawListTools bool
+	var toolEvent *QueryLogEvent
+	for i := range queryEvents {
+		ev := &queryEvents[i]
+		if ev.RequestID == "" {
+			t.Fatalf("expected non-empty request_id on query event: %+v", ev)
+		}
+		if ev.Method == "tools/list" {
+			sawListTools = true
+		}
+		if ev.Method == "tools/call" && ev.Tool == "buscar_conjuntos_datos" {
+			toolEvent = ev
+		}
+	}
+	if !sawListTools {
+		t.Fatalf("expected tools/list to be captured in queryEvents, got %+v", queryEvents)
+	}
+	if toolEvent == nil {
+		t.Fatalf("expected buscar_conjuntos_datos tools/call event, got %+v", queryEvents)
+	}
+	if toolEvent.IsError || toolEvent.Output == nil || toolEvent.Input == nil {
+		t.Fatalf("expected non-error toolEvent with input and output, got %+v", toolEvent)
+	}
+	if len(upstreamEvents) == 0 {
+		t.Fatalf("expected at least one upstream event from buscar_conjuntos_datos")
+	}
+	if upstreamEvents[0].RequestID != toolEvent.RequestID {
+		t.Fatalf("expected upstream request_id %q to match MCP query request_id %q", upstreamEvents[0].RequestID, toolEvent.RequestID)
+	}
+	if !strings.Contains(upstreamEvents[0].URL, "package_search") {
+		t.Fatalf("expected package_search URL in upstream event, got %q", upstreamEvents[0].URL)
+	}
+}

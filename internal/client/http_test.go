@@ -3,11 +3,13 @@ package client
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -703,5 +705,124 @@ func TestMainHTTPClientBlocksSSRFByDefaultAndAllowsExplicitLoopback(t *testing.T
 	}
 	if otherHits.Load() != 0 {
 		t.Fatalf("expected 0 hits on non-allowlisted loopback server, got %d", otherHits.Load())
+	}
+}
+
+func TestClientUpstreamLogHook(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/search":
+			if attempts.Add(1) == 1 {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":"busy"}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"value":"presupuesto"}`))
+		case "/api/large":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"value":"` + strings.Repeat("x", 128) + `"}`))
+		case "/preview.csv":
+			w.Header().Set("Content-Type", "text/csv")
+			_, _ = w.Write([]byte("col1,col2\n1,2\n"))
+		case "/health":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	var (
+		mu     sync.Mutex
+		events []UpstreamLogEvent
+	)
+	c := New(Options{
+		Timeout:                  2 * time.Second,
+		MaxAttempts:              2,
+		BaseBackoff:              1 * time.Millisecond,
+		CacheTTL:                 time.Minute,
+		CacheMaxEntries:          10,
+		AllowPrivatePreviewHosts: true,
+		UpstreamLogMaxBodyBytes:  64,
+		UpstreamLogHook: func(ev UpstreamLogEvent) {
+			mu.Lock()
+			events = append(events, ev)
+			mu.Unlock()
+		},
+	})
+
+	ctx := WithRequestID(context.Background(), "req-abc123")
+
+	// 1. Retryable 503 then 200 -> logs attempt 1 (503) and attempt 2 (200) with query string preserved.
+	var out samplePayload
+	searchURL := srv.URL + "/api/search?q=presupuesto&rows=5"
+	if err := c.GetJSON(ctx, searchURL, &out); err != nil {
+		t.Fatalf("GetJSON failed: %v", err)
+	}
+	if !out.OK || out.Value != "presupuesto" {
+		t.Fatalf("unexpected payload: %+v", out)
+	}
+
+	// 2. Second identical call hits cache -> logs cache_hit: true.
+	if err := c.GetJSON(ctx, searchURL, &out); err != nil {
+		t.Fatalf("cached GetJSON failed: %v", err)
+	}
+
+	// 3. Large body exceeds UpstreamLogMaxBodyBytes (64) -> logs response_truncated: true.
+	if err := c.GetJSON(ctx, srv.URL+"/api/large", &out); err != nil {
+		t.Fatalf("large GetJSON failed: %v", err)
+	}
+
+	// 4. FetchPrefix -> logs kind: preview_fetch.
+	if _, _, _, err := c.FetchPrefix(ctx, srv.URL+"/preview.csv?download=1", 1024); err != nil {
+		t.Fatalf("FetchPrefix failed: %v", err)
+	}
+
+	// 5. CheckEndpoint (/readyz probe) -> must NOT emit an upstream log event.
+	if err := c.CheckEndpoint(ctx, srv.URL+"/health"); err != nil {
+		t.Fatalf("CheckEndpoint failed: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) != 5 {
+		t.Fatalf("expected 5 upstream log events (2 attempts + 1 cache hit + 1 large + 1 preview), got %d: %+v", len(events), events)
+	}
+
+	if events[0].RequestID != "req-abc123" || events[0].Kind != "json_api" || events[0].Attempt != 1 || events[0].StatusCode != 503 || events[0].CacheHit {
+		t.Fatalf("unexpected event[0]: %+v", events[0])
+	}
+	if events[0].URL != searchURL {
+		t.Fatalf("expected full URL with query params %q, got %q", searchURL, events[0].URL)
+	}
+
+	if events[1].Attempt != 2 || events[1].StatusCode != 200 || events[1].CacheHit || events[1].Error != "" {
+		t.Fatalf("unexpected event[1]: %+v", events[1])
+	}
+	rawBody, ok := events[1].ResponseBody.(json.RawMessage)
+	if !ok || !strings.Contains(string(rawBody), `"presupuesto"`) {
+		t.Fatalf("expected json.RawMessage response body on event[1], got %T (%v)", events[1].ResponseBody, events[1].ResponseBody)
+	}
+
+	if !events[2].CacheHit || events[2].Kind != "json_api" || events[2].StatusCode != 200 {
+		t.Fatalf("expected cache hit event[2], got %+v", events[2])
+	}
+
+	if !events[3].ResponseTruncated || events[3].ResponseBytes <= 64 {
+		t.Fatalf("expected truncated body on event[3], got %+v", events[3])
+	}
+	if _, ok := events[3].ResponseBody.(string); !ok {
+		t.Fatalf("expected truncated response body stored as string, got %T", events[3].ResponseBody)
+	}
+
+	if events[4].Kind != "preview_fetch" || events[4].StatusCode != 200 || !strings.Contains(events[4].URL, "download=1") {
+		t.Fatalf("unexpected preview event[4]: %+v", events[4])
+	}
+	if s, ok := events[4].ResponseBody.(string); !ok || !strings.Contains(s, "col1,col2") {
+		t.Fatalf("expected CSV preview body string, got %T (%v)", events[4].ResponseBody, events[4].ResponseBody)
 	}
 }

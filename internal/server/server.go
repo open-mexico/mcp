@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,6 +49,22 @@ type ToolProvider interface {
 	Register(s *mcp.Server) error
 }
 
+// QueryLogEvent captures a single MCP request and its response for local dev diagnostics.
+type QueryLogEvent struct {
+	Timestamp   time.Time `json:"timestamp"`
+	RequestID   string    `json:"request_id"`
+	Method      string    `json:"method"`
+	Tool        string    `json:"tool,omitempty"`
+	Input       any       `json:"input,omitempty"`
+	Output      any       `json:"output,omitempty"`
+	IsError     bool      `json:"is_error"`
+	Error       string    `json:"error,omitempty"`
+	DurationMs  int64     `json:"duration_ms"`
+	CacheHits   int       `json:"cache_hits,omitempty"`
+	CacheMisses int       `json:"cache_misses,omitempty"`
+	Canceled    bool      `json:"canceled,omitempty"`
+}
+
 // Config configures the MCP server instance.
 type Config struct {
 	Name                  string
@@ -63,6 +81,7 @@ type Config struct {
 	CORSAllowedOrigins    []string
 	RateLimitPerSec       float64
 	TrustedProxies        []netip.Prefix
+	QueryLogHook          func(QueryLogEvent)
 }
 
 // Server wraps an MCP server with stdio and stateless Streamable HTTP transports.
@@ -80,6 +99,7 @@ type Server struct {
 	corsAllowedOrigins    []string
 	rateLimiter           *ipRateLimiter
 	ips                   ipExtractor
+	queryLogHook          func(QueryLogEvent)
 
 	readyMu      sync.Mutex
 	readyChecked bool
@@ -162,6 +182,7 @@ func New(cfg Config) (*Server, error) {
 		corsAllowedOrigins:    cfg.CORSAllowedOrigins,
 		rateLimiter:           limiter,
 		ips:                   ipExtractor{trustedProxies: cfg.TrustedProxies},
+		queryLogHook:          cfg.QueryLogHook,
 		now:                   time.Now,
 	}
 
@@ -199,13 +220,37 @@ func (s *Server) observabilityAndCancelMiddleware(next mcp.MethodHandler) mcp.Me
 			}()
 		}
 
+		reqID := newRequestID()
+		callCtx = client.WithRequestID(callCtx, reqID)
+
 		if method != "tools/call" {
-			return next(callCtx, method, req)
+			if s.queryLogHook == nil {
+				return next(callCtx, method, req)
+			}
+			start := s.now()
+			res, err = next(callCtx, method, req)
+			s.emitQueryLog(QueryLogEvent{
+				RequestID:  reqID,
+				Method:     method,
+				Input:      extractMCPParams(req),
+				Output:     res,
+				IsError:    err != nil,
+				Error:      errorString(err),
+				DurationMs: s.now().Sub(start).Milliseconds(),
+				Canceled:   callCtx.Err() != nil,
+			})
+			return res, err
 		}
 
 		rawName := "unknown"
-		if ctr, ok := req.(*mcp.CallToolRequest); ok && ctr.Params != nil && ctr.Params.Name != "" {
-			rawName = ctr.Params.Name
+		var toolInput any
+		if ctr, ok := req.(*mcp.CallToolRequest); ok && ctr.Params != nil {
+			if ctr.Params.Name != "" {
+				rawName = ctr.Params.Name
+			}
+			if len(ctr.Params.Arguments) > 0 {
+				toolInput = ctr.Params.Arguments
+			}
 		}
 		safeName := safeToolLabel(rawName)
 
@@ -215,7 +260,7 @@ func (s *Server) observabilityAndCancelMiddleware(next mcp.MethodHandler) mcp.Me
 		span := startToolSpan(callCtx, safeName)
 		callCtx = span.Context()
 
-		start := time.Now()
+		start := s.now()
 		defer func() {
 			if rec := recover(); rec != nil {
 				telemetry.CapturePanic(callCtx, rec, "mcp.tools_call")
@@ -229,11 +274,24 @@ func (s *Server) observabilityAndCancelMiddleware(next mcp.MethodHandler) mcp.Me
 					},
 				}
 				err = nil
+				s.emitQueryLog(QueryLogEvent{
+					RequestID:   reqID,
+					Method:      method,
+					Tool:        safeName,
+					Input:       toolInput,
+					Output:      res,
+					IsError:     true,
+					Error:       fmt.Sprintf("panic: %v", rec),
+					DurationMs:  s.now().Sub(start).Milliseconds(),
+					CacheHits:   tel.Hits(),
+					CacheMisses: tel.Misses(),
+					Canceled:    callCtx.Err() != nil,
+				})
 			}
 		}()
 
 		res, err = next(callCtx, method, req)
-		dur := time.Since(start)
+		dur := s.now().Sub(start)
 
 		isErr := err != nil
 		if ctrRes, ok := res.(*mcp.CallToolResult); ok && ctrRes != nil && ctrRes.IsError {
@@ -272,8 +330,54 @@ func (s *Server) observabilityAndCancelMiddleware(next mcp.MethodHandler) mcp.Me
 			"canceled", callCtx.Err() != nil,
 		)
 
+		s.emitQueryLog(QueryLogEvent{
+			RequestID:   reqID,
+			Method:      method,
+			Tool:        safeName,
+			Input:       toolInput,
+			Output:      res,
+			IsError:     isErr,
+			Error:       errorString(err),
+			DurationMs:  dur.Milliseconds(),
+			CacheHits:   tel.Hits(),
+			CacheMisses: tel.Misses(),
+			Canceled:    callCtx.Err() != nil,
+		})
+
 		return res, err
 	}
+}
+
+func (s *Server) emitQueryLog(ev QueryLogEvent) {
+	if s.queryLogHook == nil {
+		return
+	}
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = s.now().UTC()
+	}
+	s.queryLogHook(ev)
+}
+
+func newRequestID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return strconv.FormatInt(time.Now().UnixNano(), 16)
+	}
+	return hex.EncodeToString(b[:])
+}
+
+func extractMCPParams(req mcp.Request) any {
+	if req == nil {
+		return nil
+	}
+	return req.GetParams()
+}
+
+func errorString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 func startToolSpan(ctx context.Context, toolName string) *sentry.Span {

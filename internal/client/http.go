@@ -34,6 +34,8 @@ const (
 	DefaultCacheMaxEntries = 500
 	// DefaultUserAgent is sent when no custom User-Agent is provided.
 	DefaultUserAgent = "mcp-mexico/dev"
+	// DefaultUpstreamLogMaxBodyBytes is the maximum response body size recorded per upstream dev log entry.
+	DefaultUpstreamLogMaxBodyBytes = 512 << 10 // 512 KiB
 
 	maxBodyBytes          = 10 << 20 // 10 MiB safety cap per response
 	maxSnippetRunes       = 256
@@ -71,6 +73,24 @@ var blockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("2002::/16"),      // 6to4
 }
 
+// UpstreamLogEvent captures a single upstream API request or cache lookup for local dev diagnostics.
+type UpstreamLogEvent struct {
+	Timestamp         time.Time `json:"timestamp"`
+	RequestID         string    `json:"request_id,omitempty"`
+	Kind              string    `json:"kind"`
+	Method            string    `json:"method"`
+	URL               string    `json:"url"`
+	Attempt           int       `json:"attempt,omitempty"`
+	CacheHit          bool      `json:"cache_hit"`
+	StatusCode        int       `json:"status_code,omitempty"`
+	ContentType       string    `json:"content_type,omitempty"`
+	DurationMs        int64     `json:"duration_ms"`
+	ResponseBytes     int       `json:"response_bytes"`
+	ResponseTruncated bool      `json:"response_truncated,omitempty"`
+	ResponseBody      any       `json:"response_body,omitempty"`
+	Error             string    `json:"error,omitempty"`
+}
+
 // Options configures a resilient HTTP Client with retry and in-memory caching.
 type Options struct {
 	Timeout                  time.Duration
@@ -85,6 +105,8 @@ type Options struct {
 	HTTPClient               *http.Client
 	AllowPrivatePreviewHosts bool
 	AllowedLoopbackHosts     []string
+	UpstreamLogHook          func(UpstreamLogEvent)
+	UpstreamLogMaxBodyBytes  int
 }
 
 // HTTPError represents a non-2xx HTTP response returned by an upstream API.
@@ -112,6 +134,8 @@ type Client struct {
 	baseBackoff              time.Duration
 	userAgent                string
 	allowPrivatePreviewHosts bool
+	upstreamLogHook          func(UpstreamLogEvent)
+	upstreamLogMaxBodyBytes  int
 	now                      func() time.Time
 }
 
@@ -160,6 +184,11 @@ func New(opts Options) *Client {
 
 	previewClient := newPreviewHTTPClient(timeout, opts.AllowPrivatePreviewHosts)
 
+	upstreamLogMaxBody := opts.UpstreamLogMaxBodyBytes
+	if upstreamLogMaxBody <= 0 {
+		upstreamLogMaxBody = DefaultUpstreamLogMaxBodyBytes
+	}
+
 	return &Client{
 		httpClient:               httpClient,
 		previewClient:            previewClient,
@@ -170,6 +199,8 @@ func New(opts Options) *Client {
 		baseBackoff:              baseBackoff,
 		userAgent:                userAgent,
 		allowPrivatePreviewHosts: opts.AllowPrivatePreviewHosts,
+		upstreamLogHook:          opts.UpstreamLogHook,
+		upstreamLogMaxBodyBytes:  upstreamLogMaxBody,
 		now:                      time.Now,
 	}
 }
@@ -454,10 +485,27 @@ func (c *Client) GetJSON(ctx context.Context, rawURL string, dst any) error {
 // only when shouldCache is nil or returns true after decoding.
 // It reports whether the response was served from cache and records the lookup in ctx telemetry.
 func (c *Client) GetJSONConditional(ctx context.Context, rawURL string, dst any, shouldCache func() bool) (bool, error) {
+	start := c.now()
 	if cached, ok := c.cache.Get(rawURL); ok {
 		if err := json.Unmarshal(cached, dst); err == nil {
 			RecordCacheStatus(ctx, true)
 			c.logger.Debug("cache hit", "url", RedactURL(rawURL))
+			if c.upstreamLogHook != nil {
+				bodyVal, totalBytes, truncated := formatLogBody(cached, c.upstreamLogMaxBodyBytes)
+				c.emitUpstreamLog(UpstreamLogEvent{
+					RequestID:         RequestIDFromContext(ctx),
+					Kind:              "json_api",
+					Method:            http.MethodGet,
+					URL:               stripURLUserInfo(rawURL),
+					CacheHit:          true,
+					StatusCode:        http.StatusOK,
+					ContentType:       "application/json",
+					DurationMs:        c.now().Sub(start).Milliseconds(),
+					ResponseBytes:     totalBytes,
+					ResponseTruncated: truncated,
+					ResponseBody:      bodyVal,
+				})
+			}
 			return true, nil
 		}
 		// Remove corrupt entry and refetch cleanly.
@@ -485,18 +533,47 @@ func (c *Client) GetJSONConditional(ctx context.Context, rawURL string, dst any,
 
 // CheckEndpoint performs a single uncached GET request and verifies a 2xx status code.
 func (c *Client) CheckEndpoint(ctx context.Context, rawURL string) error {
-	_, _, _, err := c.doOnce(ctx, rawURL)
+	_, _, _, err := c.doOnce(ctx, rawURL, 1, false)
 	return err
 }
 
 // FetchPrefix performs an SSRF-protected GET request reading at most maxBytes from the response body.
 // It returns the bytes read, whether the body exceeded maxBytes (truncated), and the Content-Type header.
-func (c *Client) FetchPrefix(ctx context.Context, rawURL string, maxBytes int64) ([]byte, bool, string, error) {
+func (c *Client) FetchPrefix(ctx context.Context, rawURL string, maxBytes int64) (data []byte, truncated bool, contentType string, err error) {
+	start := c.now()
+	var (
+		logStatus int
+		logBody   []byte
+	)
+	if c.upstreamLogHook != nil {
+		defer func() {
+			bodyVal, totalBytes, bodyTruncated := formatLogBody(logBody, c.upstreamLogMaxBodyBytes)
+			ev := UpstreamLogEvent{
+				RequestID:         RequestIDFromContext(ctx),
+				Kind:              "preview_fetch",
+				Method:            http.MethodGet,
+				URL:               stripURLUserInfo(rawURL),
+				Attempt:           1,
+				CacheHit:          false,
+				StatusCode:        logStatus,
+				ContentType:       contentType,
+				DurationMs:        c.now().Sub(start).Milliseconds(),
+				ResponseBytes:     totalBytes,
+				ResponseTruncated: truncated || bodyTruncated,
+				ResponseBody:      bodyVal,
+			}
+			if err != nil {
+				ev.Error = err.Error()
+			}
+			c.emitUpstreamLog(ev)
+		}()
+	}
+
 	if maxBytes <= 0 {
 		return nil, false, "", fmt.Errorf("maxBytes must be greater than 0")
 	}
-	parsed, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
+	parsed, parseErr := url.Parse(strings.TrimSpace(rawURL))
+	if parseErr != nil {
 		return nil, false, "", fmt.Errorf("%w: invalid url", ErrUnsafeURL)
 	}
 	if err := validatePreviewURL(parsed, c.allowPrivatePreviewHosts); err != nil {
@@ -508,57 +585,61 @@ func (c *Client) FetchPrefix(ctx context.Context, rawURL string, maxBytes int64)
 	defer span.Finish()
 	ctx = span.Context()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return nil, false, "", fmt.Errorf("build preview request: %w", err)
+	req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if reqErr != nil {
+		return nil, false, "", fmt.Errorf("build preview request: %w", reqErr)
 	}
 	req.Header.Set("User-Agent", c.userAgent)
 
-	resp, err := c.previewClient.Do(req)
-	if err != nil {
-		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+	resp, doErr := c.previewClient.Do(req)
+	if doErr != nil {
+		if ctx.Err() != nil || errors.Is(doErr, context.Canceled) {
 			return nil, false, "", ctx.Err()
 		}
-		if errors.Is(err, ErrUnsafeURL) {
-			return nil, false, "", err
+		if errors.Is(doErr, ErrUnsafeURL) {
+			return nil, false, "", doErr
 		}
-		if isTimeoutError(err) {
-			return nil, false, "", fmt.Errorf("%w: %v", ErrTimeout, redactNetErr(err))
+		if isTimeoutError(doErr) {
+			return nil, false, "", fmt.Errorf("%w: %v", ErrTimeout, redactNetErr(doErr))
 		}
-		return nil, false, "", fmt.Errorf("preview request failed: %w", redactNetErr(err))
+		return nil, false, "", fmt.Errorf("preview request failed: %w", redactNetErr(doErr))
 	}
 	defer resp.Body.Close()
+	logStatus = resp.StatusCode
+	contentType = resp.Header.Get("Content-Type")
 	span.SetData("http.status_code", resp.StatusCode)
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, false, resp.Header.Get("Content-Type"), &HTTPError{
+		logBody = body
+		return nil, false, contentType, &HTTPError{
 			StatusCode:  resp.StatusCode,
 			URL:         RedactURL(parsed.String()),
 			BodySnippet: snippet(body, maxSnippetRunes),
 		}
 	}
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
-	if err != nil && len(data) == 0 {
-		if isTimeoutError(err) {
-			return nil, false, resp.Header.Get("Content-Type"), fmt.Errorf("%w: %v", ErrTimeout, err)
+	data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if readErr != nil && len(data) == 0 {
+		if isTimeoutError(readErr) {
+			return nil, false, contentType, fmt.Errorf("%w: %v", ErrTimeout, readErr)
 		}
-		return nil, false, resp.Header.Get("Content-Type"), fmt.Errorf("read preview body: %w", err)
+		return nil, false, contentType, fmt.Errorf("read preview body: %w", readErr)
 	}
 
-	truncated := int64(len(data)) > maxBytes
+	truncated = int64(len(data)) > maxBytes
 	if truncated {
 		data = data[:maxBytes]
 	}
-	return data, truncated, resp.Header.Get("Content-Type"), nil
+	logBody = data
+	return data, truncated, contentType, nil
 }
 
 func (c *Client) fetchWithRetry(ctx context.Context, rawURL string) ([]byte, error) {
 	var lastErr error
 
 	for attempt := 1; attempt <= c.maxAttempts; attempt++ {
-		body, retryable, retryAfter, err := c.doOnce(ctx, rawURL)
+		body, retryable, retryAfter, err := c.doOnce(ctx, rawURL, attempt, true)
 		if err == nil {
 			return body, nil
 		}
@@ -591,10 +672,40 @@ func (c *Client) fetchWithRetry(ctx context.Context, rawURL string) ([]byte, err
 	return nil, lastErr
 }
 
-func (c *Client) doOnce(ctx context.Context, rawURL string) ([]byte, bool, time.Duration, error) {
+func (c *Client) doOnce(ctx context.Context, rawURL string, attempt int, logUpstream bool) (body []byte, retryable bool, retryAfter time.Duration, err error) {
+	start := c.now()
+	var (
+		logStatus      int
+		logContentType string
+		logBody        []byte
+	)
+	if logUpstream && c.upstreamLogHook != nil {
+		defer func() {
+			bodyVal, totalBytes, truncated := formatLogBody(logBody, c.upstreamLogMaxBodyBytes)
+			ev := UpstreamLogEvent{
+				RequestID:         RequestIDFromContext(ctx),
+				Kind:              "json_api",
+				Method:            http.MethodGet,
+				URL:               stripURLUserInfo(rawURL),
+				Attempt:           attempt,
+				CacheHit:          false,
+				StatusCode:        logStatus,
+				ContentType:       logContentType,
+				DurationMs:        c.now().Sub(start).Milliseconds(),
+				ResponseBytes:     totalBytes,
+				ResponseTruncated: truncated,
+				ResponseBody:      bodyVal,
+			}
+			if err != nil {
+				ev.Error = err.Error()
+			}
+			c.emitUpstreamLog(ev)
+		}()
+	}
+
 	safeURL := RedactURL(rawURL)
-	parsed, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
+	parsed, parseErr := url.Parse(strings.TrimSpace(rawURL))
+	if parseErr != nil {
 		return nil, false, 0, fmt.Errorf("%w: invalid url %s", ErrUnsafeURL, safeURL)
 	}
 	if err := validateJSONTargetURL(parsed); err != nil {
@@ -606,42 +717,45 @@ func (c *Client) doOnce(ctx context.Context, rawURL string) ([]byte, bool, time.
 	defer span.Finish()
 	ctx = span.Context()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return nil, false, 0, fmt.Errorf("build request for %s: %w", safeURL, err)
+	req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if reqErr != nil {
+		return nil, false, 0, fmt.Errorf("build request for %s: %w", safeURL, reqErr)
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", c.userAgent)
 
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
-			return nil, false, 0, redactNetErr(err)
+	resp, doErr := c.httpClient.Do(req)
+	if doErr != nil {
+		if ctx.Err() != nil || errors.Is(doErr, context.Canceled) {
+			return nil, false, 0, redactNetErr(doErr)
 		}
-		if errors.Is(err, ErrUnsafeURL) {
-			return nil, false, 0, redactNetErr(err)
+		if errors.Is(doErr, ErrUnsafeURL) {
+			return nil, false, 0, redactNetErr(doErr)
 		}
-		if isTimeoutError(err) {
-			return nil, false, 0, fmt.Errorf("%w: request %s: %v", ErrTimeout, safeURL, redactNetErr(err))
+		if isTimeoutError(doErr) {
+			return nil, false, 0, fmt.Errorf("%w: request %s: %v", ErrTimeout, safeURL, redactNetErr(doErr))
 		}
-		return nil, true, 0, fmt.Errorf("request %s: %w", safeURL, redactNetErr(err))
+		return nil, true, 0, fmt.Errorf("request %s: %w", safeURL, redactNetErr(doErr))
 	}
 	defer resp.Body.Close()
+	logStatus = resp.StatusCode
+	logContentType = resp.Header.Get("Content-Type")
 	span.SetData("http.status_code", resp.StatusCode)
 
-	body, err := readBodyLimited(resp.Body, maxBodyBytes)
-	if err != nil {
-		if errors.Is(err, ErrBodyTooLarge) {
-			return nil, false, 0, fmt.Errorf("read body from %s: %w", safeURL, err)
+	body, readErr := readBodyLimited(resp.Body, maxBodyBytes)
+	if readErr != nil {
+		if errors.Is(readErr, ErrBodyTooLarge) {
+			return nil, false, 0, fmt.Errorf("read body from %s: %w", safeURL, readErr)
 		}
-		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
-			return nil, false, 0, err
+		if ctx.Err() != nil || errors.Is(readErr, context.Canceled) {
+			return nil, false, 0, readErr
 		}
-		if isTimeoutError(err) {
-			return nil, false, 0, fmt.Errorf("%w: read body from %s: %v", ErrTimeout, safeURL, err)
+		if isTimeoutError(readErr) {
+			return nil, false, 0, fmt.Errorf("%w: read body from %s: %v", ErrTimeout, safeURL, readErr)
 		}
-		return nil, true, 0, fmt.Errorf("read body from %s: %w", safeURL, err)
+		return nil, true, 0, fmt.Errorf("read body from %s: %w", safeURL, readErr)
 	}
+	logBody = body
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return body, false, 0, nil
@@ -658,6 +772,48 @@ func (c *Client) doOnce(ctx context.Context, rawURL string) ([]byte, bool, time.
 	}
 
 	return nil, false, 0, httpErr
+}
+
+func (c *Client) emitUpstreamLog(ev UpstreamLogEvent) {
+	if c.upstreamLogHook == nil {
+		return
+	}
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = c.now().UTC()
+	}
+	c.upstreamLogHook(ev)
+}
+
+func formatLogBody(body []byte, maxBytes int) (any, int, bool) {
+	total := len(body)
+	if total == 0 {
+		return nil, 0, false
+	}
+	truncated := false
+	payload := body
+	if maxBytes > 0 && len(payload) > maxBytes {
+		payload = payload[:maxBytes]
+		truncated = true
+	}
+	if !truncated && json.Valid(payload) {
+		raw := make(json.RawMessage, len(payload))
+		copy(raw, payload)
+		return raw, total, false
+	}
+	return strings.ToValidUTF8(string(payload), "\uFFFD"), total, truncated
+}
+
+func stripURLUserInfo(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return RedactURL(trimmed)
+	}
+	u.User = nil
+	return u.String()
 }
 
 func redactNetErr(err error) error {
