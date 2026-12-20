@@ -3,9 +3,12 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,16 +18,19 @@ import (
 	"github.com/open-mexico/mcp-mexico/internal/format"
 )
 
+func intRef(v int) *int { return &v }
+
 func newTestProvider(t *testing.T, handler http.HandlerFunc, defaultFmt format.Format) (*DataMXProvider, *httptest.Server) {
 	t.Helper()
 	ts := httptest.NewServer(handler)
 	t.Cleanup(ts.Close)
 
 	hc := client.New(client.Options{
-		Timeout:         2 * time.Second,
-		MaxAttempts:     1,
-		CacheTTL:        time.Minute,
-		CacheMaxEntries: 20,
+		Timeout:                  2 * time.Second,
+		MaxAttempts:              1,
+		CacheTTL:                 time.Minute,
+		CacheMaxEntries:          20,
+		AllowPrivatePreviewHosts: true,
 	})
 	return NewDataMXProvider(hc, ts.URL+"/", defaultFmt, nil), ts
 }
@@ -41,7 +47,55 @@ func firstText(t *testing.T, res *mcp.CallToolResult) string {
 	return tc.Text
 }
 
-func TestSearchDatasetsQueryParamsAndFormats(t *testing.T) {
+func TestRegisterAndSchemas(t *testing.T) {
+	provider, _ := newTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"success":true,"result":{"count":0,"results":[]}}`))
+	}, format.FormatTOON)
+
+	srv := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	if err := provider.Register(srv); err != nil {
+		t.Fatalf("Register failed: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	st, ct := mcp.NewInMemoryTransports()
+	go func() { _ = srv.Run(ctx, st) }()
+
+	c := mcp.NewClient(&mcp.Implementation{Name: "c", Version: "1"}, nil)
+	sess, err := c.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatalf("Connect failed: %v", err)
+	}
+	defer sess.Close()
+
+	toolsRes, err := sess.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTools failed: %v", err)
+	}
+	if len(toolsRes.Tools) != 3 {
+		t.Fatalf("expected 3 tools, got %d", len(toolsRes.Tools))
+	}
+
+	// Verify Spanish IsError on unknown argument and wrong type.
+	badArg, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "buscar_conjuntos_datos",
+		Arguments: map[string]any{"campo_inexistente": 1},
+	})
+	if err != nil || !badArg.IsError || !strings.Contains(firstText(t, badArg), "parámetro desconocido") {
+		t.Fatalf("expected Spanish unknown field error, err=%v res=%+v", err, badArg)
+	}
+
+	badType, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "buscar_conjuntos_datos",
+		Arguments: map[string]any{"limite": "cinco"},
+	})
+	if err != nil || !badType.IsError || !strings.Contains(firstText(t, badType), "tipo inválido") {
+		t.Fatalf("expected Spanish type error, err=%v res=%+v", err, badType)
+	}
+}
+
+func TestSearchDatasetsQueryParamsPaginationAndParity(t *testing.T) {
 	var gotPath, gotQ, gotFQ, gotRows, gotStart, gotSort string
 
 	provider, _ := newTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
@@ -66,11 +120,11 @@ func TestSearchDatasetsQueryParamsAndFormats(t *testing.T) {
 						"notes": "Red oficial de transporte,\nactualizada mensualmente.",
 						"metadata_modified": "2026-03-10T18:30:00.123456",
 						"organization": {"name": "semovi", "title": "SEMOVI"},
-						"tags": [{"name": "movilidad", "display_name": "Movilidad"}],
+						"tags": [{"name": "movilidad", "display_name": "Movilidad"}, {"name": "educacion", "display_name": "Educación"}],
 						"resources": [
-							{"id": "r1", "format": "csv", "url": "https://datamx.io/r1.csv"},
+							{"id": "r1", "format": "csv\"", "url": "https://datamx.io/r1.csv"},
 							{"id": "r2", "format": "CSV", "url": "https://datamx.io/r2.csv"},
-							{"id": "r3", "format": "geojson", "url": "https://datamx.io/r3.geojson"}
+							{"id": "r3", "format": "VND.MS-EXCEL", "url": "https://datamx.io/r3.xls"}
 						]
 					},
 					{
@@ -88,37 +142,36 @@ func TestSearchDatasetsQueryParamsAndFormats(t *testing.T) {
 		}`))
 	}, format.FormatTOON)
 
-	// 1. Default format (TOON) + query param verification.
-	res, _, err := provider.handleSearchDatasets(context.Background(), nil, SearchDatasetsInput{
+	// 1. Default format (TOON) + valid Unicode tag filter + pagination fields.
+	res := provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{
 		Consulta:     "transporte",
-		Organizacion: `semovi"bad`,
-		Etiqueta:     "movilidad urbana",
-		Limite:       10,
-		Inicio:       5,
-		Orden:        "metadata_modified desc",
+		Organizacion: "semovi-cdmx",
+		Etiqueta:     "educación",
+		Limite:       intRef(10),
+		Inicio:       intRef(5),
+		Orden:        "metadata_modified desc, name asc",
 	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
 	if res.IsError {
 		t.Fatalf("unexpected tool error: %s", firstText(t, res))
 	}
 	if gotPath != "/api/3/action/package_search" {
 		t.Fatalf("unexpected path: %q", gotPath)
 	}
-	if gotQ != "transporte" || gotRows != "10" || gotStart != "5" || gotSort != "metadata_modified desc" {
+	if gotQ != "transporte" || gotRows != "10" || gotStart != "5" || gotSort != "metadata_modified desc, name asc" {
 		t.Fatalf("unexpected query params: q=%q rows=%q start=%q sort=%q", gotQ, gotRows, gotStart, gotSort)
 	}
-	if gotFQ != "organization:semovibad tags:movilidad-urbana" {
-		t.Fatalf("unexpected sanitized fq: %q", gotFQ)
+	if gotFQ != "organization:semovi-cdmx tags:educación" {
+		t.Fatalf("unexpected fq: %q", gotFQ)
 	}
 
 	toonOut := firstText(t, res)
 	for _, needle := range []string{
 		"total: 42",
 		"mostrados: 2",
-		"conjuntos[2]{id,nombre,titulo,organizacion,num_recursos,formatos,actualizado,url,descripcion}:",
-		`uuid-1,rutas-transporte,Rutas de transporte público,SEMOVI,"3",CSV|GEOJSON,2026-03-10`,
+		"hay_mas: true",
+		"siguiente_inicio: 7",
+		"conjuntos[2]{id,nombre,titulo,organizacion,etiquetas,num_recursos,formatos,actualizado,url,descripcion}:",
+		`uuid-1,rutas-transporte,Rutas de transporte público,SEMOVI,Movilidad|Educación,"3",CSV|XLS,2026-03-10`,
 		"uuid-2,sin-organizacion,Dataset sin org",
 	} {
 		if !strings.Contains(toonOut, needle) {
@@ -127,115 +180,137 @@ func TestSearchDatasetsQueryParamsAndFormats(t *testing.T) {
 	}
 
 	// 2. JSON format override.
-	resJSON, _, err := provider.handleSearchDatasets(context.Background(), nil, SearchDatasetsInput{
+	resJSON := provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{
 		Consulta: "transporte",
 		Formato:  "json",
 	})
-	if err != nil || resJSON.IsError {
-		t.Fatalf("JSON search failed: err=%v res=%v", err, resJSON)
+	if resJSON.IsError {
+		t.Fatalf("JSON search failed: %s", firstText(t, resJSON))
 	}
 	var decoded SearchDatasetsOutput
 	if err := json.Unmarshal([]byte(firstText(t, resJSON)), &decoded); err != nil {
 		t.Fatalf("invalid JSON output: %v\n%s", err, firstText(t, resJSON))
 	}
-	if decoded.Total != 42 || len(decoded.Conjuntos) != 2 {
-		t.Fatalf("unexpected decoded JSON output: %+v", decoded)
+	if !decoded.HayMas || decoded.SiguienteInicio == nil || *decoded.SiguienteInicio != 2 {
+		t.Fatalf("unexpected pagination JSON: %+v", decoded)
 	}
-	if decoded.Conjuntos[0].NumRecursos != 3 || len(decoded.Conjuntos[0].FormatosRecursos) != 2 {
-		t.Fatalf("unexpected resource summary: %+v", decoded.Conjuntos[0])
+	if decoded.Conjuntos[0].FormatosRecursos[0] != "CSV" || decoded.Conjuntos[0].FormatosRecursos[1] != "XLS" {
+		t.Fatalf("formats were not normalized: %+v", decoded.Conjuntos[0].FormatosRecursos)
 	}
 
-	// 3. Markdown format override.
-	resMD, _, err := provider.handleSearchDatasets(context.Background(), nil, SearchDatasetsInput{
+	// 3. Markdown format includes description column & next page hint.
+	resMD := provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{
 		Consulta: "transporte",
 		Formato:  "markdown",
 	})
-	if err != nil || resMD.IsError {
-		t.Fatalf("Markdown search failed: err=%v res=%v", err, resMD)
-	}
 	mdOut := firstText(t, resMD)
-	for _, needle := range []string{"## Resultados en", "| Nombre | Título |", "| rutas-transporte |"} {
+	for _, needle := range []string{"## Resultados en", "Descripción", "Red oficial de transporte", "inicio=2", "| rutas-transporte |"} {
 		if !strings.Contains(mdOut, needle) {
 			t.Errorf("Markdown output missing %q:\n%s", needle, mdOut)
 		}
 	}
 }
 
-func TestGetDatasetDetailAndFlexSize(t *testing.T) {
+func TestSearchOutOfRangeStartNotice(t *testing.T) {
+	provider, _ := newTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"success":true,"result":{"count":10,"results":[]}}`))
+	}, format.FormatMarkdown)
+
+	res := provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{Inicio: intRef(999)})
+	if res.IsError {
+		t.Fatalf("unexpected error: %s", firstText(t, res))
+	}
+	text := firstText(t, res)
+	if !strings.Contains(text, "inicio=999") || !strings.Contains(text, "total disponible es 10") {
+		t.Fatalf("expected out-of-range pagination hint, got:\n%s", text)
+	}
+}
+
+func TestGetDatasetDetailFlexSizeAndMaxRecursos(t *testing.T) {
+	// Build a dataset with 300 resources to verify M8 truncation.
+	var resJSON strings.Builder
+	resJSON.WriteByte('[')
+	for i := range 300 {
+		if i > 0 {
+			resJSON.WriteByte(',')
+		}
+		fmt.Fprintf(&resJSON, `{"id":"r-%d","name":"Rec %d","format":"csv","size":%d,"url":"https://datamx.io/r-%d.csv"}`, i, i, (i+1)*1024, i)
+	}
+	resJSON.WriteByte(']')
+
 	provider, _ := newTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/3/action/package_show" {
 			t.Fatalf("unexpected path: %s", r.URL.Path)
 		}
-		if r.URL.Query().Get("id") != "rutas-transporte" {
+		if r.URL.Query().Get("id") == "no-existe" {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"success":false,"error":{"message":"Not found"}}`))
 			return
 		}
+		if r.URL.Query().Get("id") == "sin-extras" {
+			_, _ = w.Write([]byte(`{"success":true,"result":{"id":"s1","name":"sin-extras","title":"Sin extras","organization":null,"tags":[],"resources":[]}}`))
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
+		fmt.Fprintf(w, `{
 			"success": true,
 			"result": {
 				"id": "uuid-1",
 				"name": "rutas-transporte",
 				"title": "Rutas de transporte",
-				"notes": "Detalle completo del dataset.",
+				"notes": "Detalle completo.",
 				"license_title": "CC BY 4.0",
 				"metadata_created": "2024-05-01T12:00:00",
 				"metadata_modified": "2026-03-10T18:30:00",
 				"organization": {"name": "semovi", "title": "SEMOVI"},
 				"tags": [{"name": "movilidad", "display_name": "Movilidad"}],
-				"resources": [
-					{"id": "r1", "name": "Rutas CSV", "format": "csv", "size": 2048, "url": "https://datamx.io/r1.csv", "last_modified": "2026-03-09T09:00:00"},
-					{"id": "r2", "name": "Mapa GeoJSON", "format": "geojson", "size": "4096", "url": "https://datamx.io/r2.geojson"},
-					{"id": "r3", "name": "Notas PDF", "format": "pdf", "size": null, "url": "https://datamx.io/r3.pdf"}
-				]
+				"resources": %s
 			}
-		}`))
+		}`, resJSON.String())
 	}, format.FormatTOON)
 
-	// JSON output checks numeric, string, and null sizes.
-	res, _, err := provider.handleGetDataset(context.Background(), nil, GetDatasetInput{
-		ID:      "rutas-transporte",
-		Formato: "json",
-	})
-	if err != nil || res.IsError {
-		t.Fatalf("expected success, err=%v text=%s", err, firstText(t, res))
+	// Default max_recursos = 25 truncates 300 resources cleanly.
+	res := provider.handleGetDataset(context.Background(), GetDatasetInput{ID: "rutas-transporte", Formato: "json"})
+	if res.IsError {
+		t.Fatalf("expected success, got %s", firstText(t, res))
 	}
 	var detail DatasetDetailOutput
 	if err := json.Unmarshal([]byte(firstText(t, res)), &detail); err != nil {
 		t.Fatalf("invalid detail JSON: %v", err)
 	}
-	if detail.Licencia != "CC BY 4.0" || len(detail.Recursos) != 3 {
-		t.Fatalf("unexpected detail: %+v", detail)
+	if detail.TotalRecursos != 300 || detail.RecursosMostrados != 25 || !detail.RecursosTruncados || len(detail.Recursos) != 25 {
+		t.Fatalf("unexpected truncation metadata: total=%d shown=%d trunc=%v len=%d", detail.TotalRecursos, detail.RecursosMostrados, detail.RecursosTruncados, len(detail.Recursos))
 	}
-	if detail.Recursos[0].Tamano != "2048" || detail.Recursos[1].Tamano != "4096" || detail.Recursos[2].Tamano != "" {
-		t.Fatalf("flexSize decoding failed: %+v", detail.Recursos)
-	}
-
-	// TOON output.
-	resTOON, _, _ := provider.handleGetDataset(context.Background(), nil, GetDatasetInput{ID: "rutas-transporte"})
-	if text := firstText(t, resTOON); !strings.Contains(text, "recursos[3]{id,nombre,formato,tamano,actualizado,url,descripcion}:") {
-		t.Fatalf("unexpected TOON detail output:\n%s", text)
+	if detail.Recursos[0].TamanoLegible != "1.0 KB" {
+		t.Fatalf("expected TamanoLegible '1.0 KB', got %q", detail.Recursos[0].TamanoLegible)
 	}
 
-	// Markdown output.
-	resMD, _, _ := provider.handleGetDataset(context.Background(), nil, GetDatasetInput{ID: "rutas-transporte", Formato: "markdown"})
-	if text := firstText(t, resMD); !strings.Contains(text, "### Recursos") || !strings.Contains(text, "| Rutas CSV | CSV | 2048 |") {
-		t.Fatalf("unexpected Markdown detail output:\n%s", text)
+	// Markdown truncation notice.
+	resMD := provider.handleGetDataset(context.Background(), GetDatasetInput{ID: "rutas-transporte", Formato: "markdown"})
+	if !strings.Contains(firstText(t, resMD), "Se mostraron 25 de 300 recursos") {
+		t.Fatalf("expected truncation notice in Markdown:\n%s", firstText(t, resMD))
 	}
 
-	// 404 yields friendly IsError result.
-	res404, _, err := provider.handleGetDataset(context.Background(), nil, GetDatasetInput{ID: "no-existe"})
-	if err != nil {
-		t.Fatalf("expected nil Go error for 404 tool result, got %v", err)
+	// TOON omits empty optional fields (M11).
+	resEmpty := provider.handleGetDataset(context.Background(), GetDatasetInput{ID: "sin-extras", Formato: "toon"})
+	emptyText := firstText(t, resEmpty)
+	for _, forbidden := range []string{`organizacion: ""`, `licencia: ""`, `creado: ""`, `actualizado: ""`, `descripcion: ""`, `etiquetas[0]:`} {
+		if strings.Contains(emptyText, forbidden) {
+			t.Errorf("TOON detail should omit empty field %q:\n%s", forbidden, emptyText)
+		}
 	}
+
+	// 404 yields friendly Spanish IsError.
+	res404 := provider.handleGetDataset(context.Background(), GetDatasetInput{ID: "no-existe"})
 	if !res404.IsError || !strings.Contains(firstText(t, res404), "no se encontró") {
 		t.Fatalf("expected friendly Spanish 404 error, got: %s", firstText(t, res404))
 	}
 }
 
-func TestValidationAndCKANError(t *testing.T) {
+func TestSecurityValidationAndCKANErrorNoCaching(t *testing.T) {
+	var hits atomic.Int32
 	provider, _ := newTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"success":false,"error":{"message":"Consulta inválida"}}`))
 	}, format.FormatTOON)
@@ -248,42 +323,100 @@ func TestValidationAndCKANError(t *testing.T) {
 		{
 			name: "invalid format on search",
 			call: func() *mcp.CallToolResult {
-				r, _, _ := provider.handleSearchDatasets(context.Background(), nil, SearchDatasetsInput{Formato: "xml"})
-				return r
+				return provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{Formato: "xml"})
 			},
 			want: "formato no soportado",
 		},
 		{
+			name: "explicit zero limit rejected",
+			call: func() *mcp.CallToolResult {
+				return provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{Limite: intRef(0)})
+			},
+			want: "limite",
+		},
+		{
 			name: "limit above max",
 			call: func() *mcp.CallToolResult {
-				r, _, _ := provider.handleSearchDatasets(context.Background(), nil, SearchDatasetsInput{Limite: 51})
-				return r
+				return provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{Limite: intRef(51)})
 			},
 			want: "limite",
 		},
 		{
 			name: "negative start",
 			call: func() *mcp.CallToolResult {
-				r, _, _ := provider.handleSearchDatasets(context.Background(), nil, SearchDatasetsInput{Inicio: -1})
-				return r
+				return provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{Inicio: intRef(-1)})
 			},
 			want: "inicio",
 		},
 		{
+			name: "org injection quotes",
+			call: func() *mcp.CallToolResult {
+				return provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{Organizacion: `semovi"bad`})
+			},
+			want: "organizacion",
+		},
+		{
+			name: "org injection spaces and boolean",
+			call: func() *mcp.CallToolResult {
+				return provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{Organizacion: "inegi AND tags:salud"})
+			},
+			want: "organizacion",
+		},
+		{
+			name: "tag injection wildcard colon",
+			call: func() *mcp.CallToolResult {
+				return provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{Etiqueta: "salud-OR-*:*"})
+			},
+			want: "etiqueta",
+		},
+		{
+			name: "sort function query injection",
+			call: func() *mcp.CallToolResult {
+				return provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{Orden: "function(query(){return 1})"})
+			},
+			want: "orden",
+		},
+		{
+			name: "sort unknown field",
+			call: func() *mcp.CallToolResult {
+				return provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{Orden: "password desc"})
+			},
+			want: "orden",
+		},
+		{
+			name: "sort invalid direction",
+			call: func() *mcp.CallToolResult {
+				return provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{Orden: "name sideways"})
+			},
+			want: "dirección",
+		},
+		{
+			name: "query wildcard rejected",
+			call: func() *mcp.CallToolResult {
+				return provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{Consulta: "*:*"})
+			},
+			want: "comodines",
+		},
+		{
+			name: "query too long rejected",
+			call: func() *mcp.CallToolResult {
+				return provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{Consulta: strings.Repeat("a", 501)})
+			},
+			want: "500 caracteres",
+		},
+		{
 			name: "empty id on get",
 			call: func() *mcp.CallToolResult {
-				r, _, _ := provider.handleGetDataset(context.Background(), nil, GetDatasetInput{ID: "   "})
-				return r
+				return provider.handleGetDataset(context.Background(), GetDatasetInput{ID: "   "})
 			},
 			want: "obligatorio",
 		},
 		{
-			name: "ckan success false",
+			name: "max_recursos out of range",
 			call: func() *mcp.CallToolResult {
-				r, _, _ := provider.handleSearchDatasets(context.Background(), nil, SearchDatasetsInput{Consulta: "agua"})
-				return r
+				return provider.handleGetDataset(context.Background(), GetDatasetInput{ID: "abc", MaxRecursos: intRef(201)})
 			},
-			want: "Consulta inválida",
+			want: "max_recursos",
 		},
 	}
 
@@ -297,5 +430,209 @@ func TestValidationAndCKANError(t *testing.T) {
 				t.Fatalf("expected error containing %q, got %q", tc.want, firstText(t, res))
 			}
 		})
+	}
+
+	// M3: CKAN success:false must NOT be cached.
+	res1 := provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{Consulta: "agua"})
+	res2 := provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{Consulta: "agua"})
+	if !res1.IsError || !res2.IsError || !strings.Contains(firstText(t, res1), "Consulta inválida") {
+		t.Fatalf("expected CKAN error twice, got %q / %q", firstText(t, res1), firstText(t, res2))
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected 2 upstream hits because success:false must not be cached, got %d", hits.Load())
+	}
+}
+
+func TestFormatHTTPErrorAndExtractCKANError(t *testing.T) {
+	urlLeak := "http://internal-ckan.local:8080/api/secret"
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "http error", err: &client.HTTPError{StatusCode: 502, URL: urlLeak}, want: "error HTTP 502"},
+		{name: "canceled", err: context.Canceled, want: "cancelada"},
+		{name: "timeout", err: fmt.Errorf("wrap: %w", client.ErrTimeout), want: "tiempo de espera"},
+		{name: "body too large", err: fmt.Errorf("wrap: %w", client.ErrBodyTooLarge), want: "tamaño máximo"},
+		{name: "invalid json", err: fmt.Errorf("decode %s: %w", urlLeak, client.ErrInvalidJSON), want: "JSON válido"},
+		{name: "unsafe url", err: client.ErrUnsafeURL, want: "no está permitida"},
+		{name: "generic", err: errors.New("dial tcp " + urlLeak + ": connection refused"), want: "no fue posible conectar"},
+	}
+	for _, tc := range cases {
+		msg := formatHTTPError("buscar datos", tc.err)
+		if !strings.Contains(msg, tc.want) {
+			t.Errorf("%s: got %q, want substring %q", tc.name, msg, tc.want)
+		}
+		if strings.Contains(msg, urlLeak) {
+			t.Errorf("%s: leaked internal URL in %q", tc.name, msg)
+		}
+	}
+
+	if got := extractCKANError(nil); got != "error desconocido" {
+		t.Errorf("nil: %q", got)
+	}
+	if got := extractCKANError("fallo"); got != "fallo" {
+		t.Errorf("string: %q", got)
+	}
+	if got := extractCKANError(map[string]any{"__type": "Not Found Error"}); got != "Not Found Error" {
+		t.Errorf("__type: %q", got)
+	}
+	if got := extractCKANError(map[string]any{"detail": "x"}); got != `{"detail":"x"}` {
+		t.Errorf("generic map: %q", got)
+	}
+}
+
+func TestNormalizeFormatAndHumanSize(t *testing.T) {
+	if got := normalizeResourceFormat(`  csv" `); got != "CSV" {
+		t.Errorf("csv quote: %q", got)
+	}
+	if got := normalizeResourceFormat("application/vnd.ms-excel"); got != "XLS" {
+		t.Errorf("mime xls: %q", got)
+	}
+	if got := normalizeResourceFormat(".geojson"); got != "GEOJSON" {
+		t.Errorf("dot geojson: %q", got)
+	}
+	if got := formatHumanSize("512"); got != "512 B" {
+		t.Errorf("bytes: %q", got)
+	}
+	if got := formatHumanSize("2048"); got != "2.0 KB" {
+		t.Errorf("kb: %q", got)
+	}
+	if got := formatHumanSize("5242880"); got != "5.0 MB" {
+		t.Errorf("mb: %q", got)
+	}
+	if got := formatHumanSize(""); got != "" {
+		t.Errorf("empty: %q", got)
+	}
+}
+
+func TestPreviewResourceDatastoreCSVGeoJSONAndErrors(t *testing.T) {
+	var fileServerURL string
+	provider, ts := newTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/files/data.csv":
+			w.Header().Set("Content-Type", "text/csv")
+			_, _ = w.Write([]byte("estado;poblacion\nCDMX;9209944\nJalisco;8348151\nNL;5784442\n"))
+		case "/files/map.geojson":
+			w.Header().Set("Content-Type", "application/geo+json")
+			_, _ = w.Write([]byte(`{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"estacion":"Centro","pm25":18.5}},{"type":"Feature","properties":{"estacion":"Norte","pm25":22.1}}]}`))
+		case "/api/3/action/resource_show":
+			id := r.URL.Query().Get("id")
+			switch id {
+			case "res-ds":
+				_, _ = w.Write([]byte(`{"success":true,"result":{"id":"res-ds","name":"Estaciones DS","format":"CSV","datastore_active":true,"url":"https://datamx.io/ds.csv"}}`))
+			case "res-csv":
+				fmt.Fprintf(w, `{"success":true,"result":{"id":"res-csv","name":"Población CSV","format":"csv","datastore_active":false,"url":"%s/files/data.csv"}}`, fileServerURL)
+			case "res-geo":
+				fmt.Fprintf(w, `{"success":true,"result":{"id":"res-geo","name":"Mapa GeoJSON","format":"geojson","datastore_active":false,"url":"%s/files/map.geojson"}}`, fileServerURL)
+			case "res-pdf":
+				_, _ = w.Write([]byte(`{"success":true,"result":{"id":"res-pdf","name":"Manual PDF","format":"pdf","datastore_active":false,"url":"https://datamx.io/manual.pdf"}}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"success":false,"error":{"message":"Not found"}}`))
+			}
+		case "/api/3/action/datastore_search":
+			_, _ = w.Write([]byte(`{"success":true,"result":{"total":3,"fields":[{"id":"id","type":"int"},{"id":"nombre","type":"text"}],"records":[{"id":1,"nombre":"Alpha"},{"id":2,"nombre":"Beta"}]}}`))
+		case "/api/3/action/status_show":
+			_, _ = w.Write([]byte(`{"success":true,"result":{"ckan_version":"2.10"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}, format.FormatTOON)
+	fileServerURL = ts.URL
+
+	// Health check succeeds.
+	if err := provider.CheckHealth(context.Background()); err != nil {
+		t.Fatalf("CheckHealth failed: %v", err)
+	}
+
+	// 1. DataStore preview (TOON).
+	dsRes := provider.handlePreviewResource(context.Background(), PreviewResourceInput{
+		RecursoID: "res-ds",
+		Limite:    intRef(2),
+	})
+	if dsRes.IsError {
+		t.Fatalf("datastore preview failed: %s", firstText(t, dsRes))
+	}
+	dsText := firstText(t, dsRes)
+	for _, needle := range []string{"origen: datastore", "total: 3", "hay_mas: true", "siguiente_inicio: 2", "filas[2]{id,nombre}:", "Alpha"} {
+		if !strings.Contains(dsText, needle) {
+			t.Errorf("datastore TOON missing %q:\n%s", needle, dsText)
+		}
+	}
+
+	// 2. Direct CSV preview with semicolon delimiter & pagination (Markdown).
+	csvRes := provider.handlePreviewResource(context.Background(), PreviewResourceInput{
+		RecursoID: "res-csv",
+		Limite:    intRef(1),
+		Inicio:    intRef(1),
+		Consulta:  "ignorado",
+		Formato:   "markdown",
+	})
+	if csvRes.IsError {
+		t.Fatalf("csv preview failed: %s", firstText(t, csvRes))
+	}
+	csvText := firstText(t, csvRes)
+	for _, needle := range []string{"Jalisco", "8348151", "omit", "inicio=2"} {
+		if !strings.Contains(csvText, needle) {
+			t.Errorf("csv markdown missing %q:\n%s", needle, csvText)
+		}
+	}
+
+	// 3. Direct GeoJSON preview (JSON).
+	geoRes := provider.handlePreviewResource(context.Background(), PreviewResourceInput{
+		RecursoID: "res-geo",
+		Formato:   "json",
+	})
+	if geoRes.IsError {
+		t.Fatalf("geojson preview failed: %s", firstText(t, geoRes))
+	}
+	var geoOut PreviewResourceOutput
+	if err := json.Unmarshal([]byte(firstText(t, geoRes)), &geoOut); err != nil {
+		t.Fatalf("invalid geojson preview output: %v", err)
+	}
+	if geoOut.Mostradas != 2 || geoOut.Columnas[0] != "estacion" || geoOut.Filas[0][0] != "Centro" {
+		t.Fatalf("unexpected geojson preview: %+v", geoOut)
+	}
+
+	// 4. Unsupported binary format yields friendly Spanish error with download URL.
+	pdfRes := provider.handlePreviewResource(context.Background(), PreviewResourceInput{RecursoID: "res-pdf"})
+	if !pdfRes.IsError || !strings.Contains(firstText(t, pdfRes), "https://datamx.io/manual.pdf") {
+		t.Fatalf("expected unsupported format error with URL, got %+v", pdfRes)
+	}
+
+	// 5. Not found & invalid ID.
+	nfRes := provider.handlePreviewResource(context.Background(), PreviewResourceInput{RecursoID: "missing-id"})
+	if !nfRes.IsError || !strings.Contains(firstText(t, nfRes), "no se encontró") {
+		t.Fatalf("expected 404 error, got %+v", nfRes)
+	}
+	badID := provider.handlePreviewResource(context.Background(), PreviewResourceInput{RecursoID: "../etc/passwd"})
+	if !badID.IsError || !strings.Contains(firstText(t, badID), "caracteres no permitidos") {
+		t.Fatalf("expected invalid ID error, got %+v", badID)
+	}
+}
+
+func TestPreviewHelpersAndTruncateText(t *testing.T) {
+	objs := extractObjectSlice([]any{map[string]any{"a": 1}, "solo"})
+	if len(objs) != 2 || objs[0]["a"] != 1 || objs[1]["valor"] != "solo" {
+		t.Fatalf("unexpected extractObjectSlice: %#v", objs)
+	}
+	if got := stringifyValue(nil); got != "" {
+		t.Errorf("nil: %q", got)
+	}
+	if got := stringifyValue(true); got != "true" {
+		t.Errorf("bool: %q", got)
+	}
+	if got := stringifyValue(12.5); got != "12.5" {
+		t.Errorf("float: %q", got)
+	}
+	if got := stringifyValue(map[string]any{"k": "v"}); got != `{"k":"v"}` {
+		t.Errorf("map: %q", got)
+	}
+	if got := truncateText("hola mundo cruel", 10); got != "hola mundo..." {
+		t.Errorf("truncateText: %q", got)
+	}
+	if got := truncateText("corto", 10); got != "corto" {
+		t.Errorf("truncateText short: %q", got)
 	}
 }

@@ -1,15 +1,19 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -23,9 +27,59 @@ const (
 	// DefaultDataMXBaseURL is the default CKAN portal base URL for Mexico open data.
 	DefaultDataMXBaseURL = "https://datamx.io"
 
-	defaultSearchLimit = 5
-	maxSearchLimit     = 50
-	maxSummaryRunes    = 280
+	defaultSearchLimit  = 5
+	maxSearchLimit      = 50
+	defaultMaxResources = 25
+	maxResourcesLimit   = 200
+	maxQueryRunes       = 500
+	maxFilterRunes      = 128
+	maxSortClauses      = 3
+	maxSummaryRunes     = 280
+	maxMarkdownDesc     = 120
+)
+
+var (
+	orgSlugRegex   = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,128}$`)
+	tagFilterRegex = regexp.MustCompile(`^[\p{L}\p{N}._-]{1,128}$`)
+	resourceIDRx   = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,128}$`)
+
+	allowedSortFields = map[string]struct{}{
+		"score":             {},
+		"metadata_modified": {},
+		"metadata_created":  {},
+		"name":              {},
+		"title":             {},
+		"views_recent":      {},
+	}
+
+	reservedSolrKeywords = map[string]struct{}{
+		"AND": {},
+		"OR":  {},
+		"NOT": {},
+	}
+
+	formatAliases = map[string]string{
+		"VND.MS-EXCEL":             "XLS",
+		"APPLICATION/VND.MS-EXCEL": "XLS",
+		"VND.OPENXMLFORMATS-OFFICEDOCUMENT.SPREADSHEETML.SHEET":                   "XLSX",
+		"APPLICATION/VND.OPENXMLFORMATS-OFFICEDOCUMENT.SPREADSHEETML.SHEET":       "XLSX",
+		"VND.OPENXMLFORMATS-OFFICEDOCUMENT.WORDPROCESSINGML.DOCUMENT":             "DOCX",
+		"APPLICATION/VND.OPENXMLFORMATS-OFFICEDOCUMENT.WORDPROCESSINGML.DOCUMENT": "DOCX",
+		"APPLICATION/MSWORD":           "DOC",
+		"TEXT/CSV":                     "CSV",
+		"APPLICATION/CSV":              "CSV",
+		"TEXT/TAB-SEPARATED-VALUES":    "TSV",
+		"APPLICATION/JSON":             "JSON",
+		"APPLICATION/GEO+JSON":         "GEOJSON",
+		"APPLICATION/VND.GEO+JSON":     "GEOJSON",
+		"APPLICATION/PDF":              "PDF",
+		"APPLICATION/ZIP":              "ZIP",
+		"APPLICATION/X-ZIP-COMPRESSED": "ZIP",
+		"APPLICATION/XML":              "XML",
+		"TEXT/XML":                     "XML",
+		"TEXT/PLAIN":                   "TXT",
+		"TEXT/HTML":                    "HTML",
+	}
 )
 
 // DataMXProvider exposes CKAN API v3 tools for datamx.io (or compatible CKAN instances).
@@ -59,32 +113,40 @@ func NewDataMXProvider(httpClient *client.Client, baseURL string, defaultFormat 
 	}
 }
 
+// CheckHealth verifies reachability of the upstream CKAN status endpoint without caching.
+func (p *DataMXProvider) CheckHealth(ctx context.Context) error {
+	return p.httpClient.CheckEndpoint(ctx, p.baseURL+"/api/3/action/status_show")
+}
+
 // SearchDatasetsInput defines parameters for buscar_conjuntos_datos.
 type SearchDatasetsInput struct {
-	Consulta     string `json:"consulta,omitempty" jsonschema:"Texto libre de búsqueda (ej. transporte, salud, calidad del aire). Si se omite, devuelve los conjuntos que coincidan con los filtros."`
-	Organizacion string `json:"organizacion,omitempty" jsonschema:"Slug de la organización en datamx.io para filtrar resultados (ej. codeandomexico)."`
-	Etiqueta     string `json:"etiqueta,omitempty" jsonschema:"Etiqueta o tag para filtrar conjuntos de datos (ej. movilidad)."`
-	Limite       int    `json:"limite,omitempty" jsonschema:"Número máximo de conjuntos a devolver por página (default 5, máximo 50)."`
-	Inicio       int    `json:"inicio,omitempty" jsonschema:"Desplazamiento inicial para paginación (default 0)."`
-	Orden        string `json:"orden,omitempty" jsonschema:"Criterio de ordenamiento CKAN (ej. score desc, metadata_modified desc)."`
+	Consulta     string `json:"consulta,omitempty" jsonschema:"Texto libre de búsqueda (máx. 500 caracteres; ej. transporte, salud, calidad del aire)."`
+	Organizacion string `json:"organizacion,omitempty" jsonschema:"Slug exacto de la organización en datamx.io (solo letras ASCII, números, '.', '_' o '-')."`
+	Etiqueta     string `json:"etiqueta,omitempty" jsonschema:"Etiqueta exacta para filtrar conjuntos de datos (sin espacios ni operadores Solr)."`
+	Limite       *int   `json:"limite,omitempty" jsonschema:"Número máximo de conjuntos a devolver por página (default 5, entre 1 y 50)."`
+	Inicio       *int   `json:"inicio,omitempty" jsonschema:"Desplazamiento inicial para paginación (default 0, mínimo 0)."`
+	Orden        string `json:"orden,omitempty" jsonschema:"Ordenamiento CKAN permitido: campos score, metadata_modified, metadata_created, name, title o views_recent con dirección asc o desc (ej. metadata_modified desc)."`
 	Formato      string `json:"formato,omitempty" jsonschema:"Formato de salida: toon (compacto, por defecto), json o markdown."`
 }
 
 // GetDatasetInput defines parameters for obtener_conjunto_datos.
 type GetDatasetInput struct {
-	ID      string `json:"id" jsonschema:"UUID o nombre corto (slug) del conjunto de datos en datamx.io."`
-	Formato string `json:"formato,omitempty" jsonschema:"Formato de salida: toon (compacto, por defecto), json o markdown."`
+	ID          string `json:"id" jsonschema:"UUID o nombre corto (slug) del conjunto de datos en datamx.io."`
+	MaxRecursos *int   `json:"max_recursos,omitempty" jsonschema:"Número máximo de recursos a listar (default 25, entre 1 y 200)."`
+	Formato     string `json:"formato,omitempty" jsonschema:"Formato de salida: toon (compacto, por defecto), json o markdown."`
 }
 
 // SearchDatasetsOutput is the normalized representation of a CKAN package_search response.
 type SearchDatasetsOutput struct {
-	Fuente    string           `json:"fuente"`
-	Consulta  string           `json:"consulta"`
-	Total     int              `json:"total"`
-	Inicio    int              `json:"inicio"`
-	Limite    int              `json:"limite"`
-	Mostrados int              `json:"mostrados"`
-	Conjuntos []DatasetSummary `json:"conjuntos"`
+	Fuente          string           `json:"fuente"`
+	Consulta        string           `json:"consulta"`
+	Total           int              `json:"total"`
+	Inicio          int              `json:"inicio"`
+	Limite          int              `json:"limite"`
+	Mostrados       int              `json:"mostrados"`
+	HayMas          bool             `json:"hay_mas"`
+	SiguienteInicio *int             `json:"siguiente_inicio,omitempty"`
+	Conjuntos       []DatasetSummary `json:"conjuntos"`
 }
 
 // DatasetSummary holds concise metadata for one dataset in search results.
@@ -103,107 +165,264 @@ type DatasetSummary struct {
 
 // DatasetDetailOutput is the normalized representation of a CKAN package_show response.
 type DatasetDetailOutput struct {
-	Fuente       string           `json:"fuente"`
-	ID           string           `json:"id"`
-	Nombre       string           `json:"nombre"`
-	Titulo       string           `json:"titulo"`
-	Descripcion  string           `json:"descripcion"`
-	Organizacion string           `json:"organizacion"`
-	Licencia     string           `json:"licencia"`
-	Creado       string           `json:"creado"`
-	Actualizado  string           `json:"actualizado"`
-	Etiquetas    []string         `json:"etiquetas"`
-	URL          string           `json:"url"`
-	Recursos     []ResourceDetail `json:"recursos"`
+	Fuente            string           `json:"fuente"`
+	ID                string           `json:"id"`
+	Nombre            string           `json:"nombre"`
+	Titulo            string           `json:"titulo"`
+	Descripcion       string           `json:"descripcion"`
+	Organizacion      string           `json:"organizacion"`
+	Licencia          string           `json:"licencia"`
+	Creado            string           `json:"creado"`
+	Actualizado       string           `json:"actualizado"`
+	Etiquetas         []string         `json:"etiquetas"`
+	URL               string           `json:"url"`
+	TotalRecursos     int              `json:"total_recursos"`
+	RecursosMostrados int              `json:"recursos_mostrados"`
+	RecursosTruncados bool             `json:"recursos_truncados"`
+	Recursos          []ResourceDetail `json:"recursos"`
 }
 
 // ResourceDetail holds normalized metadata for a downloadable CKAN resource.
 type ResourceDetail struct {
-	ID          string `json:"id"`
-	Nombre      string `json:"nombre"`
-	Formato     string `json:"formato"`
-	Descripcion string `json:"descripcion"`
-	URL         string `json:"url"`
-	Tamano      string `json:"tamano"`
-	Actualizado string `json:"actualizado"`
+	ID            string `json:"id"`
+	Nombre        string `json:"nombre"`
+	Formato       string `json:"formato"`
+	Descripcion   string `json:"descripcion"`
+	URL           string `json:"url"`
+	Tamano        string `json:"tamano"`
+	TamanoLegible string `json:"tamano_legible,omitempty"`
+	Actualizado   string `json:"actualizado"`
 }
 
 // Register adds all datamx.io CKAN tools to the provided MCP server.
 func (p *DataMXProvider) Register(s *mcp.Server) error {
-	searchSchema, err := buildSchemaWithFormatEnum[SearchDatasetsInput]()
+	searchSchema, err := buildSearchSchema(p.defaultFormat)
 	if err != nil {
 		return fmt.Errorf("build schema for buscar_conjuntos_datos: %w", err)
 	}
-	mcp.AddTool(s, &mcp.Tool{
+	registerTool(s, &mcp.Tool{
 		Name:        "buscar_conjuntos_datos",
 		Description: "Busca conjuntos de datos abiertos en datamx.io (API CKAN v3 package_search). Úsala para descubrir datasets públicos de México por palabra clave, organización o etiqueta antes de consultar el detalle con obtener_conjunto_datos.",
 		InputSchema: searchSchema,
 	}, p.handleSearchDatasets)
 
-	getSchema, err := buildSchemaWithFormatEnum[GetDatasetInput]()
+	getSchema, err := buildGetSchema(p.defaultFormat)
 	if err != nil {
 		return fmt.Errorf("build schema for obtener_conjunto_datos: %w", err)
 	}
-	mcp.AddTool(s, &mcp.Tool{
+	registerTool(s, &mcp.Tool{
 		Name:        "obtener_conjunto_datos",
-		Description: "Obtiene los metadatos completos y la lista de recursos descargables (CSV, JSON, GeoJSON, PDF, etc.) de un conjunto de datos específico de datamx.io usando su UUID o nombre corto (slug).",
+		Description: "Obtiene los metadatos completos y la lista acotada de recursos descargables (CSV, JSON, GeoJSON, PDF, etc.) de un conjunto de datos específico de datamx.io usando su UUID o nombre corto (slug).",
 		InputSchema: getSchema,
 	}, p.handleGetDataset)
+
+	previewSchema, err := buildPreviewSchema(p.defaultFormat)
+	if err != nil {
+		return fmt.Errorf("build schema for previsualizar_recurso: %w", err)
+	}
+	registerTool(s, &mcp.Tool{
+		Name:        "previsualizar_recurso",
+		Description: "Muestra una vista previa acotada de filas y columnas de un recurso de datamx.io usando su recurso_id (CKAN DataStore cuando está activo o lectura directa segura de los primeros 256 KiB para CSV, TSV, JSON y GeoJSON).",
+		InputSchema: previewSchema,
+	}, p.handlePreviewResource)
 
 	return nil
 }
 
-func buildSchemaWithFormatEnum[T any]() (*jsonschema.Schema, error) {
+// registerTool uses the low-level Server.AddTool API so the full JSON Schema is
+// advertised in tools/list while all argument validation errors are returned
+// in Spanish as CallToolResult{IsError: true} instead of English protocol errors.
+func registerTool[In any](s *mcp.Server, tool *mcp.Tool, fn func(context.Context, In) *mcp.CallToolResult) {
+	s.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var args In
+		var raw []byte
+		if req != nil && req.Params != nil {
+			raw = bytes.TrimSpace(req.Params.Arguments)
+		}
+		if len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+			dec := json.NewDecoder(bytes.NewReader(raw))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&args); err != nil {
+				return toolError(translateDecodeError(err)), nil
+			}
+			var extra any
+			if err := dec.Decode(&extra); err != io.EOF {
+				return toolError("los argumentos deben ser un único objeto JSON válido"), nil
+			}
+		}
+		return fn(ctx, args), nil
+	})
+}
+
+func translateDecodeError(err error) string {
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) {
+		if typeErr.Field != "" {
+			return fmt.Sprintf("tipo inválido para el parámetro %q (recibido %s, se esperaba %s)", typeErr.Field, typeErr.Value, spanishGoType(typeErr.Type.String()))
+		}
+		return "los argumentos deben ser un objeto JSON con tipos válidos"
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "unknown field") {
+		field := strings.TrimSpace(strings.TrimPrefix(msg, "json: unknown field "))
+		return fmt.Sprintf("parámetro desconocido: %s", field)
+	}
+	return "los argumentos enviados no son JSON válido"
+}
+
+func spanishGoType(t string) string {
+	switch {
+	case strings.Contains(t, "int"):
+		return "entero"
+	case strings.Contains(t, "string"):
+		return "texto"
+	case strings.Contains(t, "bool"):
+		return "booleano"
+	default:
+		return t
+	}
+}
+
+func buildSchemaWithFormatEnum[T any](defaultFmt format.Format) (*jsonschema.Schema, error) {
 	schema, err := jsonschema.For[T](&jsonschema.ForOptions{})
 	if err != nil {
 		return nil, err
 	}
 	if prop, ok := schema.Properties["formato"]; ok {
 		prop.Enum = format.ValidValues()
+		if raw, err := json.Marshal(string(defaultFmt)); err == nil {
+			prop.Default = raw
+		}
 	}
 	return schema, nil
 }
 
-func (p *DataMXProvider) handleSearchDatasets(ctx context.Context, _ *mcp.CallToolRequest, args SearchDatasetsInput) (*mcp.CallToolResult, any, error) {
+func setIntConstraints(schema *jsonschema.Schema, field string, minVal, maxVal *float64, defaultVal int) {
+	prop, ok := schema.Properties[field]
+	if !ok {
+		return
+	}
+	// Normalize pointer-derived schema (["null", "integer"]) to plain "integer".
+	prop.Type = "integer"
+	prop.Types = nil
+	prop.Minimum = minVal
+	prop.Maximum = maxVal
+	prop.Default = json.RawMessage(strconv.Itoa(defaultVal))
+}
+
+func buildSearchSchema(defaultFmt format.Format) (*jsonschema.Schema, error) {
+	schema, err := buildSchemaWithFormatEnum[SearchDatasetsInput](defaultFmt)
+	if err != nil {
+		return nil, err
+	}
+	setIntConstraints(schema, "limite", floatPtr(1), floatPtr(maxSearchLimit), defaultSearchLimit)
+	setIntConstraints(schema, "inicio", floatPtr(0), nil, 0)
+	if prop, ok := schema.Properties["consulta"]; ok {
+		prop.MaxLength = intPtr(maxQueryRunes)
+	}
+	if prop, ok := schema.Properties["organizacion"]; ok {
+		prop.MaxLength = intPtr(maxFilterRunes)
+	}
+	if prop, ok := schema.Properties["etiqueta"]; ok {
+		prop.MaxLength = intPtr(maxFilterRunes)
+	}
+	return schema, nil
+}
+
+func buildGetSchema(defaultFmt format.Format) (*jsonschema.Schema, error) {
+	schema, err := buildSchemaWithFormatEnum[GetDatasetInput](defaultFmt)
+	if err != nil {
+		return nil, err
+	}
+	setIntConstraints(schema, "max_recursos", floatPtr(1), floatPtr(maxResourcesLimit), defaultMaxResources)
+	return schema, nil
+}
+
+func buildPreviewSchema(defaultFmt format.Format) (*jsonschema.Schema, error) {
+	schema, err := buildSchemaWithFormatEnum[PreviewResourceInput](defaultFmt)
+	if err != nil {
+		return nil, err
+	}
+	setIntConstraints(schema, "limite", floatPtr(1), floatPtr(maxPreviewLimit), defaultPreviewLimit)
+	setIntConstraints(schema, "inicio", floatPtr(0), nil, 0)
+	if prop, ok := schema.Properties["consulta"]; ok {
+		prop.MaxLength = intPtr(maxPreviewQueryRunes)
+	}
+	return schema, nil
+}
+
+func floatPtr(v float64) *float64 { return &v }
+func intPtr(v int) *int           { return &v }
+
+func (p *DataMXProvider) handleSearchDatasets(ctx context.Context, args SearchDatasetsInput) *mcp.CallToolResult {
 	outFmt, err := format.Parse(args.Formato, p.defaultFormat)
 	if err != nil {
-		return toolError(err.Error()), nil, nil
+		return toolError(err.Error())
 	}
 
-	limit := args.Limite
-	if limit == 0 {
-		limit = defaultSearchLimit
-	}
-	if limit < 0 || limit > maxSearchLimit {
-		return toolError(fmt.Sprintf("el parámetro limite debe estar entre 1 y %d (recibido: %d)", maxSearchLimit, limit)), nil, nil
-	}
-	if args.Inicio < 0 {
-		return toolError(fmt.Sprintf("el parámetro inicio debe ser mayor o igual a 0 (recibido: %d)", args.Inicio)), nil, nil
+	limit := defaultSearchLimit
+	if args.Limite != nil {
+		limit = *args.Limite
+		if limit < 1 || limit > maxSearchLimit {
+			return toolError(fmt.Sprintf("el parámetro limite debe estar entre 1 y %d (recibido: %d)", maxSearchLimit, limit))
+		}
 	}
 
-	endpoint, err := p.buildSearchURL(args, limit)
+	start := 0
+	if args.Inicio != nil {
+		start = *args.Inicio
+		if start < 0 {
+			return toolError(fmt.Sprintf("el parámetro inicio debe ser mayor o igual a 0 (recibido: %d)", start))
+		}
+	}
+
+	query, err := validateQuery(args.Consulta)
 	if err != nil {
-		return toolError(fmt.Sprintf("error construyendo URL de búsqueda: %v", err)), nil, nil
+		return toolError(err.Error())
 	}
+	org, err := validateOrgFilter(args.Organizacion)
+	if err != nil {
+		return toolError(err.Error())
+	}
+	tag, err := validateTagFilter(args.Etiqueta)
+	if err != nil {
+		return toolError(err.Error())
+	}
+	sortExpr, err := validateSort(args.Orden)
+	if err != nil {
+		return toolError(err.Error())
+	}
+
+	endpoint := p.buildSearchURL(query, org, tag, limit, start, sortExpr)
 
 	var resp ckanResponse[ckanSearchResult]
-	if err := p.httpClient.GetJSON(ctx, endpoint, &resp); err != nil {
+	if _, err := p.httpClient.GetJSONConditional(ctx, endpoint, &resp, func() bool { return resp.Success }); err != nil {
 		p.logger.Error("ckan package_search failed", "url", endpoint, "error", err)
-		return toolError(formatHTTPError("buscar conjuntos de datos en datamx.io", err)), nil, nil
+		return toolError(formatHTTPError("buscar conjuntos de datos en datamx.io", err))
 	}
 	if !resp.Success {
 		msg := extractCKANError(resp.Error)
-		return toolError(fmt.Sprintf("la API de datamx.io respondió con error: %s", msg)), nil, nil
+		return toolError(fmt.Sprintf("la API de datamx.io respondió con error: %s", msg))
+	}
+
+	shown := len(resp.Result.Results)
+	hasMore := start+shown < resp.Result.Count
+	var nextStart *int
+	if hasMore {
+		n := start + shown
+		nextStart = &n
 	}
 
 	out := SearchDatasetsOutput{
-		Fuente:    p.baseURL,
-		Consulta:  strings.TrimSpace(args.Consulta),
-		Total:     resp.Result.Count,
-		Inicio:    args.Inicio,
-		Limite:    limit,
-		Mostrados: len(resp.Result.Results),
-		Conjuntos: make([]DatasetSummary, 0, len(resp.Result.Results)),
+		Fuente:          p.baseURL,
+		Consulta:        query,
+		Total:           resp.Result.Count,
+		Inicio:          start,
+		Limite:          limit,
+		Mostrados:       shown,
+		HayMas:          hasMore,
+		SiguienteInicio: nextStart,
+		Conjuntos:       make([]DatasetSummary, 0, shown),
 	}
 	for _, pkg := range resp.Result.Results {
 		out.Conjuntos = append(out.Conjuntos, p.summarizePackage(pkg))
@@ -211,20 +430,28 @@ func (p *DataMXProvider) handleSearchDatasets(ctx context.Context, _ *mcp.CallTo
 
 	rendered, err := renderSearchOutput(out, outFmt)
 	if err != nil {
-		return toolError(fmt.Sprintf("error formateando respuesta: %v", err)), nil, nil
+		return toolError("error interno formateando la respuesta")
 	}
-	return textResult(rendered), nil, nil
+	return textResult(rendered)
 }
 
-func (p *DataMXProvider) handleGetDataset(ctx context.Context, _ *mcp.CallToolRequest, args GetDatasetInput) (*mcp.CallToolResult, any, error) {
+func (p *DataMXProvider) handleGetDataset(ctx context.Context, args GetDatasetInput) *mcp.CallToolResult {
 	outFmt, err := format.Parse(args.Formato, p.defaultFormat)
 	if err != nil {
-		return toolError(err.Error()), nil, nil
+		return toolError(err.Error())
 	}
 
 	id := strings.TrimSpace(args.ID)
 	if id == "" {
-		return toolError("el parámetro id es obligatorio (UUID o slug del conjunto de datos)"), nil, nil
+		return toolError("el parámetro id es obligatorio (UUID o slug del conjunto de datos)")
+	}
+
+	maxRes := defaultMaxResources
+	if args.MaxRecursos != nil {
+		maxRes = *args.MaxRecursos
+		if maxRes < 1 || maxRes > maxResourcesLimit {
+			return toolError(fmt.Sprintf("el parámetro max_recursos debe estar entre 1 y %d (recibido: %d)", maxResourcesLimit, maxRes))
+		}
 	}
 
 	params := url.Values{}
@@ -232,38 +459,38 @@ func (p *DataMXProvider) handleGetDataset(ctx context.Context, _ *mcp.CallToolRe
 	endpoint := p.baseURL + "/api/3/action/package_show?" + params.Encode()
 
 	var resp ckanResponse[ckanPackage]
-	if err := p.httpClient.GetJSON(ctx, endpoint, &resp); err != nil {
+	if _, err := p.httpClient.GetJSONConditional(ctx, endpoint, &resp, func() bool { return resp.Success }); err != nil {
 		var httpErr *client.HTTPError
 		if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
-			return toolError(fmt.Sprintf("no se encontró el conjunto de datos %q en datamx.io", id)), nil, nil
+			return toolError(fmt.Sprintf("no se encontró el conjunto de datos %q en datamx.io", id))
 		}
 		p.logger.Error("ckan package_show failed", "url", endpoint, "error", err)
-		return toolError(formatHTTPError("obtener conjunto de datos en datamx.io", err)), nil, nil
+		return toolError(formatHTTPError("obtener conjunto de datos en datamx.io", err))
 	}
 	if !resp.Success {
 		msg := extractCKANError(resp.Error)
-		return toolError(fmt.Sprintf("la API de datamx.io respondió con error: %s", msg)), nil, nil
+		return toolError(fmt.Sprintf("la API de datamx.io respondió con error: %s", msg))
 	}
 
-	out := p.detailPackage(resp.Result)
+	out := p.detailPackage(resp.Result, maxRes)
 	rendered, err := renderDetailOutput(out, outFmt)
 	if err != nil {
-		return toolError(fmt.Sprintf("error formateando respuesta: %v", err)), nil, nil
+		return toolError("error interno formateando la respuesta")
 	}
-	return textResult(rendered), nil, nil
+	return textResult(rendered)
 }
 
-func (p *DataMXProvider) buildSearchURL(args SearchDatasetsInput, limit int) (string, error) {
+func (p *DataMXProvider) buildSearchURL(query, org, tag string, limit, start int, sortExpr string) string {
 	params := url.Values{}
-	if q := strings.TrimSpace(args.Consulta); q != "" {
-		params.Set("q", q)
+	if query != "" {
+		params.Set("q", query)
 	}
 
 	var filters []string
-	if org := sanitizeFilterValue(args.Organizacion); org != "" {
+	if org != "" {
 		filters = append(filters, "organization:"+org)
 	}
-	if tag := sanitizeFilterValue(args.Etiqueta); tag != "" {
+	if tag != "" {
 		filters = append(filters, "tags:"+tag)
 	}
 	if len(filters) > 0 {
@@ -271,13 +498,92 @@ func (p *DataMXProvider) buildSearchURL(args SearchDatasetsInput, limit int) (st
 	}
 
 	params.Set("rows", strconv.Itoa(limit))
-	params.Set("start", strconv.Itoa(args.Inicio))
+	params.Set("start", strconv.Itoa(start))
 
-	if sort := strings.TrimSpace(args.Orden); sort != "" {
-		params.Set("sort", sort)
+	if sortExpr != "" {
+		params.Set("sort", sortExpr)
 	}
 
-	return p.baseURL + "/api/3/action/package_search?" + params.Encode(), nil
+	return p.baseURL + "/api/3/action/package_search?" + params.Encode()
+}
+
+func validateQuery(raw string) (string, error) {
+	q := strings.TrimSpace(raw)
+	if q == "" {
+		return "", nil
+	}
+	if utf8.RuneCountInString(q) > maxQueryRunes {
+		return "", fmt.Errorf("el parámetro consulta excede el máximo de %d caracteres", maxQueryRunes)
+	}
+	for _, r := range q {
+		if unicode.IsControl(r) && r != ' ' {
+			return "", fmt.Errorf("el parámetro consulta contiene caracteres de control no permitidos")
+		}
+	}
+	if q == "*:*" || q == "*" {
+		return "", fmt.Errorf("el parámetro consulta no acepta comodines globales como %q; omite consulta para listar resultados", q)
+	}
+	return q, nil
+}
+
+func validateOrgFilter(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "", nil
+	}
+	if !orgSlugRegex.MatchString(v) {
+		return "", fmt.Errorf("el parámetro organizacion %q no es válido; usa solo letras ASCII, números, '.', '_' o '-' (máx. 128, sin espacios ni operadores)", v)
+	}
+	if _, reserved := reservedSolrKeywords[strings.ToUpper(v)]; reserved {
+		return "", fmt.Errorf("el parámetro organizacion %q no puede ser un operador reservado", v)
+	}
+	return v, nil
+}
+
+func validateTagFilter(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "", nil
+	}
+	if !tagFilterRegex.MatchString(v) {
+		return "", fmt.Errorf("el parámetro etiqueta %q no es válido; usa solo letras, números, '.', '_' o '-' (máx. 128, sin espacios ni operadores como '*' o ':')", v)
+	}
+	if _, reserved := reservedSolrKeywords[strings.ToUpper(v)]; reserved {
+		return "", fmt.Errorf("el parámetro etiqueta %q no puede ser un operador reservado", v)
+	}
+	return v, nil
+}
+
+func validateSort(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	parts := strings.Split(trimmed, ",")
+	if len(parts) > maxSortClauses {
+		return "", fmt.Errorf("el parámetro orden admite máximo %d criterios separados por coma", maxSortClauses)
+	}
+
+	normalized := make([]string, 0, len(parts))
+	for _, part := range parts {
+		tokens := strings.Fields(strings.TrimSpace(part))
+		if len(tokens) == 0 || len(tokens) > 2 {
+			return "", fmt.Errorf("cláusula de orden inválida %q; usa '<campo> <asc|desc>' (campos permitidos: score, metadata_modified, metadata_created, name, title, views_recent)", strings.TrimSpace(part))
+		}
+		field := strings.ToLower(tokens[0])
+		if _, ok := allowedSortFields[field]; !ok {
+			return "", fmt.Errorf("campo de orden no permitido %q; valores válidos: score, metadata_modified, metadata_created, name, title, views_recent", tokens[0])
+		}
+		dir := "desc"
+		if len(tokens) == 2 {
+			dir = strings.ToLower(tokens[1])
+			if dir != "asc" && dir != "desc" {
+				return "", fmt.Errorf("dirección de orden inválida %q para %q; usa 'asc' o 'desc'", tokens[1], field)
+			}
+		}
+		normalized = append(normalized, field+" "+dir)
+	}
+	return strings.Join(normalized, ", "), nil
 }
 
 func (p *DataMXProvider) summarizePackage(pkg ckanPackage) DatasetSummary {
@@ -286,55 +592,65 @@ func (p *DataMXProvider) summarizePackage(pkg ckanPackage) DatasetSummary {
 		org = firstNonEmpty(pkg.Organization.Title, pkg.Organization.Name)
 	}
 
-	tags := extractTagNames(pkg.Tags)
-	formats := extractUniqueFormats(pkg.Resources)
-
 	return DatasetSummary{
 		ID:               pkg.ID,
 		Nombre:           pkg.Name,
 		Titulo:           firstNonEmpty(pkg.Title, pkg.Name),
 		Descripcion:      truncateText(cleanWhitespace(pkg.Notes), maxSummaryRunes),
 		Organizacion:     org,
-		Etiquetas:        tags,
+		Etiquetas:        extractTagNames(pkg.Tags),
 		NumRecursos:      len(pkg.Resources),
-		FormatosRecursos: formats,
+		FormatosRecursos: extractUniqueFormats(pkg.Resources),
 		Actualizado:      shortDate(pkg.MetadataModified),
 		URL:              p.datasetURL(pkg.Name, pkg.ID),
 	}
 }
 
-func (p *DataMXProvider) detailPackage(pkg ckanPackage) DatasetDetailOutput {
+func (p *DataMXProvider) detailPackage(pkg ckanPackage, maxRes int) DatasetDetailOutput {
 	org := ""
 	if pkg.Organization != nil {
 		org = firstNonEmpty(pkg.Organization.Title, pkg.Organization.Name)
 	}
 
-	resources := make([]ResourceDetail, 0, len(pkg.Resources))
-	for _, r := range pkg.Resources {
+	totalRes := len(pkg.Resources)
+	limit := totalRes
+	truncated := false
+	if maxRes > 0 && totalRes > maxRes {
+		limit = maxRes
+		truncated = true
+	}
+
+	resources := make([]ResourceDetail, 0, limit)
+	for _, r := range pkg.Resources[:limit] {
+		rawSize := string(r.Size)
 		resources = append(resources, ResourceDetail{
-			ID:          r.ID,
-			Nombre:      firstNonEmpty(r.Name, r.Format, r.ID),
-			Formato:     strings.ToUpper(strings.TrimSpace(r.Format)),
-			Descripcion: cleanWhitespace(r.Description),
-			URL:         strings.TrimSpace(r.URL),
-			Tamano:      string(r.Size),
-			Actualizado: shortDate(firstNonEmpty(r.LastModified, r.MetadataModified)),
+			ID:            r.ID,
+			Nombre:        firstNonEmpty(r.Name, normalizeResourceFormat(r.Format), r.ID),
+			Formato:       normalizeResourceFormat(r.Format),
+			Descripcion:   cleanWhitespace(r.Description),
+			URL:           strings.TrimSpace(r.URL),
+			Tamano:        rawSize,
+			TamanoLegible: formatHumanSize(rawSize),
+			Actualizado:   shortDate(firstNonEmpty(r.LastModified, r.MetadataModified)),
 		})
 	}
 
 	return DatasetDetailOutput{
-		Fuente:       p.baseURL,
-		ID:           pkg.ID,
-		Nombre:       pkg.Name,
-		Titulo:       firstNonEmpty(pkg.Title, pkg.Name),
-		Descripcion:  strings.TrimSpace(pkg.Notes),
-		Organizacion: org,
-		Licencia:     firstNonEmpty(pkg.LicenseTitle, pkg.LicenseID),
-		Creado:       shortDate(pkg.MetadataCreated),
-		Actualizado:  shortDate(pkg.MetadataModified),
-		Etiquetas:    extractTagNames(pkg.Tags),
-		URL:          p.datasetURL(pkg.Name, pkg.ID),
-		Recursos:     resources,
+		Fuente:            p.baseURL,
+		ID:                pkg.ID,
+		Nombre:            pkg.Name,
+		Titulo:            firstNonEmpty(pkg.Title, pkg.Name),
+		Descripcion:       strings.TrimSpace(pkg.Notes),
+		Organizacion:      org,
+		Licencia:          firstNonEmpty(pkg.LicenseTitle, pkg.LicenseID),
+		Creado:            shortDate(pkg.MetadataCreated),
+		Actualizado:       shortDate(pkg.MetadataModified),
+		Etiquetas:         extractTagNames(pkg.Tags),
+		URL:               p.datasetURL(pkg.Name, pkg.ID),
+		TotalRecursos:     totalRes,
+		RecursosMostrados: len(resources),
+		RecursosTruncados: truncated,
+		Recursos:          resources,
 	}
 }
 
@@ -357,14 +673,23 @@ func renderSearchOutput(out SearchDatasetsOutput, outFmt format.Format) (string,
 			fmt.Fprintf(&b, "- **Consulta:** %s\n", out.Consulta)
 		}
 		fmt.Fprintf(&b, "- **Total encontrados:** %d\n", out.Total)
-		fmt.Fprintf(&b, "- **Mostrados:** %d (inicio: %d, límite: %d)\n\n", out.Mostrados, out.Inicio, out.Limite)
+		fmt.Fprintf(&b, "- **Mostrados:** %d (inicio: %d, límite: %d)\n", out.Mostrados, out.Inicio, out.Limite)
+		if out.HayMas && out.SiguienteInicio != nil {
+			fmt.Fprintf(&b, "- **Siguiente página:** `inicio=%d`\n\n", *out.SiguienteInicio)
+		} else {
+			b.WriteByte('\n')
+		}
 
 		if len(out.Conjuntos) == 0 {
-			b.WriteString("No se encontraron conjuntos de datos con los criterios indicados.\n")
+			if out.Total > 0 && out.Inicio >= out.Total {
+				fmt.Fprintf(&b, "No hay resultados en `inicio=%d`; el total disponible es %d. Usa un valor menor que %d.\n", out.Inicio, out.Total, out.Total)
+			} else {
+				b.WriteString("No se encontraron conjuntos de datos con los criterios indicados.\n")
+			}
 			return strings.TrimSpace(b.String()), nil
 		}
 
-		headers := []string{"Nombre", "Título", "Organización", "Recursos", "Formatos", "Actualizado", "URL"}
+		headers := []string{"Nombre", "Título", "Organización", "Recursos", "Formatos", "Actualizado", "Descripción", "URL"}
 		rows := make([][]string, 0, len(out.Conjuntos))
 		for _, ds := range out.Conjuntos {
 			rows = append(rows, []string{
@@ -374,6 +699,7 @@ func renderSearchOutput(out SearchDatasetsOutput, outFmt format.Format) (string,
 				strconv.Itoa(ds.NumRecursos),
 				strings.Join(ds.FormatosRecursos, ", "),
 				ds.Actualizado,
+				truncateText(ds.Descripcion, maxMarkdownDesc),
 				ds.URL,
 			})
 		}
@@ -382,15 +708,17 @@ func renderSearchOutput(out SearchDatasetsOutput, outFmt format.Format) (string,
 	default: // format.FormatTOON
 		var w format.TOONWriter
 		w.WriteField("fuente", out.Fuente)
-		if out.Consulta != "" {
-			w.WriteField("consulta", out.Consulta)
-		}
+		w.WriteOptionalField("consulta", out.Consulta)
 		w.WriteInt("total", out.Total)
 		w.WriteInt("inicio", out.Inicio)
 		w.WriteInt("limite", out.Limite)
 		w.WriteInt("mostrados", out.Mostrados)
+		w.WriteBool("hay_mas", out.HayMas)
+		if out.SiguienteInicio != nil {
+			w.WriteInt("siguiente_inicio", *out.SiguienteInicio)
+		}
 
-		headers := []string{"id", "nombre", "titulo", "organizacion", "num_recursos", "formatos", "actualizado", "url", "descripcion"}
+		headers := []string{"id", "nombre", "titulo", "organizacion", "etiquetas", "num_recursos", "formatos", "actualizado", "url", "descripcion"}
 		rows := make([][]string, 0, len(out.Conjuntos))
 		for _, ds := range out.Conjuntos {
 			rows = append(rows, []string{
@@ -398,6 +726,7 @@ func renderSearchOutput(out SearchDatasetsOutput, outFmt format.Format) (string,
 				ds.Nombre,
 				ds.Titulo,
 				ds.Organizacion,
+				strings.Join(ds.Etiquetas, "|"),
 				strconv.Itoa(ds.NumRecursos),
 				strings.Join(ds.FormatosRecursos, "|"),
 				ds.Actualizado,
@@ -442,7 +771,7 @@ func renderDetailOutput(out DatasetDetailOutput, outFmt format.Format) (string, 
 			b.WriteString("\n\n")
 		}
 
-		b.WriteString("### Recursos\n\n")
+		fmt.Fprintf(&b, "### Recursos (%d de %d)\n\n", out.RecursosMostrados, out.TotalRecursos)
 		if len(out.Recursos) == 0 {
 			b.WriteString("Este conjunto de datos no tiene recursos publicados.\n")
 			return strings.TrimSpace(b.String()), nil
@@ -451,9 +780,13 @@ func renderDetailOutput(out DatasetDetailOutput, outFmt format.Format) (string, 
 		headers := []string{"Nombre", "Formato", "Tamaño", "Actualizado", "URL"}
 		rows := make([][]string, 0, len(out.Recursos))
 		for _, r := range out.Recursos {
-			rows = append(rows, []string{r.Nombre, r.Formato, r.Tamano, r.Actualizado, r.URL})
+			sizeDisplay := firstNonEmpty(r.TamanoLegible, r.Tamano)
+			rows = append(rows, []string{r.Nombre, r.Formato, sizeDisplay, r.Actualizado, r.URL})
 		}
 		format.WriteMarkdownTable(&b, headers, rows)
+		if out.RecursosTruncados {
+			fmt.Fprintf(&b, "\n> Se mostraron %d de %d recursos. Usa `max_recursos` (máx. %d) para ver más.\n", out.RecursosMostrados, out.TotalRecursos, maxResourcesLimit)
+		}
 		return strings.TrimSpace(b.String()), nil
 	default: // format.FormatTOON
 		var w format.TOONWriter
@@ -461,18 +794,24 @@ func renderDetailOutput(out DatasetDetailOutput, outFmt format.Format) (string, 
 		w.WriteField("id", out.ID)
 		w.WriteField("nombre", out.Nombre)
 		w.WriteField("titulo", out.Titulo)
-		w.WriteField("organizacion", out.Organizacion)
-		w.WriteField("licencia", out.Licencia)
-		w.WriteField("creado", out.Creado)
-		w.WriteField("actualizado", out.Actualizado)
+		w.WriteOptionalField("organizacion", out.Organizacion)
+		w.WriteOptionalField("licencia", out.Licencia)
+		w.WriteOptionalField("creado", out.Creado)
+		w.WriteOptionalField("actualizado", out.Actualizado)
 		w.WriteField("url", out.URL)
-		w.WriteField("descripcion", out.Descripcion)
-		w.WriteInlineList("etiquetas", out.Etiquetas)
+		w.WriteOptionalField("descripcion", out.Descripcion)
+		if len(out.Etiquetas) > 0 {
+			w.WriteInlineList("etiquetas", out.Etiquetas)
+		}
+		w.WriteInt("total_recursos", out.TotalRecursos)
+		w.WriteInt("recursos_mostrados", out.RecursosMostrados)
+		w.WriteBool("recursos_truncados", out.RecursosTruncados)
 
-		headers := []string{"id", "nombre", "formato", "tamano", "actualizado", "url", "descripcion"}
+		headers := []string{"id", "nombre", "formato", "tamano_legible", "actualizado", "url", "descripcion"}
 		rows := make([][]string, 0, len(out.Recursos))
 		for _, r := range out.Recursos {
-			rows = append(rows, []string{r.ID, r.Nombre, r.Formato, r.Tamano, r.Actualizado, r.URL, r.Descripcion})
+			sizeDisplay := firstNonEmpty(r.TamanoLegible, r.Tamano)
+			rows = append(rows, []string{r.ID, r.Nombre, r.Formato, sizeDisplay, r.Actualizado, r.URL, r.Descripcion})
 		}
 		w.WriteTable("recursos", headers, rows)
 		return w.String(), nil
@@ -523,6 +862,7 @@ type ckanResource struct {
 	Description      string   `json:"description"`
 	URL              string   `json:"url"`
 	Size             flexSize `json:"size"`
+	DatastoreActive  bool     `json:"datastore_active"`
 	LastModified     string   `json:"last_modified"`
 	MetadataModified string   `json:"metadata_modified"`
 }
@@ -574,22 +914,57 @@ func extractCKANError(raw any) string {
 
 func formatHTTPError(action string, err error) string {
 	var httpErr *client.HTTPError
-	if errors.As(err, &httpErr) {
+	switch {
+	case errors.As(err, &httpErr):
 		return fmt.Sprintf("error HTTP %d al %s", httpErr.StatusCode, action)
+	case errors.Is(err, context.Canceled):
+		return fmt.Sprintf("la solicitud fue cancelada al %s", action)
+	case errors.Is(err, client.ErrTimeout), errors.Is(err, context.DeadlineExceeded):
+		return fmt.Sprintf("se agotó el tiempo de espera al %s", action)
+	case errors.Is(err, client.ErrBodyTooLarge):
+		return fmt.Sprintf("la respuesta excede el tamaño máximo permitido al %s", action)
+	case errors.Is(err, client.ErrInvalidJSON):
+		return fmt.Sprintf("la respuesta del servidor no contiene JSON válido al %s", action)
+	case errors.Is(err, client.ErrUnsafeURL):
+		return fmt.Sprintf("la URL del recurso no está permitida por seguridad al %s", action)
+	default:
+		return fmt.Sprintf("no fue posible conectar con el servicio al %s", action)
 	}
-	return fmt.Sprintf("no fue posible %s: %v", action, err)
 }
 
-func sanitizeFilterValue(val string) string {
-	val = strings.TrimSpace(val)
-	if val == "" {
+func normalizeResourceFormat(raw string) string {
+	cleaned := strings.TrimSpace(raw)
+	cleaned = strings.Trim(cleaned, `"'`)
+	cleaned = strings.TrimLeft(cleaned, ".")
+	cleaned = strings.ToUpper(strings.TrimSpace(cleaned))
+	if cleaned == "" {
 		return ""
 	}
-	// Strip quotes, newlines, and Solr control whitespace to prevent filter query injection.
-	replacer := strings.NewReplacer(`"`, "", `'`, "", "\n", "", "\r", "", "\t", "")
-	cleaned := replacer.Replace(val)
-	cleaned = strings.Join(strings.Fields(cleaned), "-")
+	if mapped, ok := formatAliases[cleaned]; ok {
+		return mapped
+	}
 	return cleaned
+}
+
+func formatHumanSize(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	val, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil || val < 0 {
+		return trimmed
+	}
+	switch {
+	case val >= 1<<30:
+		return fmt.Sprintf("%.1f GB", val/(1<<30))
+	case val >= 1<<20:
+		return fmt.Sprintf("%.1f MB", val/(1<<20))
+	case val >= 1<<10:
+		return fmt.Sprintf("%.1f KB", val/(1<<10))
+	default:
+		return fmt.Sprintf("%.0f B", val)
+	}
 }
 
 func extractTagNames(tags []ckanTag) []string {
@@ -609,7 +984,7 @@ func extractUniqueFormats(resources []ckanResource) []string {
 	seen := make(map[string]struct{}, len(resources))
 	out := make([]string, 0, len(resources))
 	for _, r := range resources {
-		f := strings.ToUpper(strings.TrimSpace(r.Format))
+		f := normalizeResourceFormat(r.Format)
 		if f == "" {
 			continue
 		}
