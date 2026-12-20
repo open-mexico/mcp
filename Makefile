@@ -12,14 +12,18 @@ DEV_PORTALS      ?=
 DEV_LOG_LEVEL    ?= debug
 DEV_CACHE_TTL    ?= 30s
 DEV_CORS_ORIGINS ?= http://localhost:6274,http://127.0.0.1:6274
+DEV_LOGS_DIR     ?= logs
+DEV_QUERY_LOG    ?= $(DEV_LOGS_DIR)/mcp-queries.jsonl
+DEV_UPSTREAM_LOG ?= $(DEV_LOGS_DIR)/upstream-api.jsonl
 GOPATH_BIN       := $(shell go env GOPATH)/bin
 
 .PHONY: help build dev dev-mock dev-inspect run-stdio run-http smoke check test vet tidy docker-build clean
 
 help:
 	@echo "mcp-mexico development & verification commands:"
-	@echo "  make dev          Start local dev server with race detector & debug logs"
+	@echo "  make dev          Start local dev server with race detector, debug logs & JSONL trace files"
 	@echo "                    Vars: DEV_TRANSPORT=$(DEV_TRANSPORT) DEV_HOST=$(DEV_HOST) PORT=$(PORT) DEV_FORMAT=$(DEV_FORMAT) DEV_PORTALS=<ids>"
+	@echo "                          DEV_QUERY_LOG=$(DEV_QUERY_LOG) DEV_UPSTREAM_LOG=$(DEV_UPSTREAM_LOG)"
 	@echo "  make dev-mock     Start local offline HTTP dev server backed by a mock CKAN API"
 	@echo "  make dev-inspect  Launch interactive MCP Inspector over stdio (requires npx)"
 	@echo "  make smoke        Run deterministic offline smoke test (stdio + http + 2026-07-28 + healthcheck)"
@@ -46,6 +50,8 @@ dev:
 		echo "  CORS origins : $(DEV_CORS_ORIGINS)"; \
 		echo "  Format       : $(DEV_FORMAT)"; \
 		if [ -n "$(DEV_PORTALS)" ]; then echo "  Portals      : $(DEV_PORTALS)"; fi; \
+		if [ -n "$(DEV_QUERY_LOG)" ]; then echo "  Query log    : $(DEV_QUERY_LOG)"; fi; \
+		if [ -n "$(DEV_UPSTREAM_LOG)" ]; then echo "  Upstream log : $(DEV_UPSTREAM_LOG)"; fi; \
 		echo ""; \
 		echo "Quick test commands (run in another terminal):"; \
 		echo "  curl -s http://$(DEV_HOST):$(PORT)/healthz"; \
@@ -63,7 +69,9 @@ dev:
 		--log-level=$(DEV_LOG_LEVEL) \
 		--cache-ttl=$(DEV_CACHE_TTL) \
 		--cors-allowed-origins=$(DEV_CORS_ORIGINS) \
-		$(if $(DEV_PORTALS),--portals=$(DEV_PORTALS),)
+		$(if $(DEV_PORTALS),--portals=$(DEV_PORTALS),) \
+		$(if $(DEV_QUERY_LOG),--query-log-file=$(DEV_QUERY_LOG),) \
+		$(if $(DEV_UPSTREAM_LOG),--upstream-log-file=$(DEV_UPSTREAM_LOG),)
 
 dev-mock: build
 	python3 scripts/smoke.py --serve --binary ./$(BIN_PATH) --host $(DEV_HOST) --port $(PORT)

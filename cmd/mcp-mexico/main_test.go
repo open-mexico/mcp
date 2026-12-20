@@ -24,6 +24,8 @@ func TestParseFlagsDefaultsAndEnv(t *testing.T) {
 	t.Setenv("SENTRY_DSN", "https://key@sentry.example.mx/1")
 	t.Setenv("SENTRY_ENVIRONMENT", "staging")
 	t.Setenv("SENTRY_TRACES_SAMPLE_RATE", "0.25")
+	t.Setenv("MCP_QUERY_LOG_FILE", "logs/mcp-queries.jsonl")
+	t.Setenv("MCP_UPSTREAM_LOG_FILE", "logs/upstream-api.jsonl")
 
 	cfg, err := parseFlags(nil, io.Discard)
 	if err != nil {
@@ -46,6 +48,9 @@ func TestParseFlagsDefaultsAndEnv(t *testing.T) {
 	}
 	if cfg.sentryDSN != "https://key@sentry.example.mx/1" || cfg.sentryEnvironment != "staging" || cfg.sentrySampleRate != 0.25 {
 		t.Fatalf("unexpected sentry env defaults: %+v", cfg)
+	}
+	if cfg.queryLogFile != "logs/mcp-queries.jsonl" || cfg.upstreamLogFile != "logs/upstream-api.jsonl" {
+		t.Fatalf("unexpected dev log env defaults: query=%q upstream=%q", cfg.queryLogFile, cfg.upstreamLogFile)
 	}
 }
 
@@ -72,6 +77,8 @@ func TestParseFlagsOverrides(t *testing.T) {
 		"--sentry-environment=dev",
 		"--sentry-traces-sample-rate=0.5",
 		"--log-level=debug",
+		"--query-log-file=/tmp/q.jsonl",
+		"--upstream-log-file=/tmp/u.jsonl",
 	}, io.Discard)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -96,6 +103,9 @@ func TestParseFlagsOverrides(t *testing.T) {
 	}
 	if cfg.sentryEnvironment != "dev" || cfg.sentrySampleRate != 0.5 {
 		t.Fatalf("unexpected sentry overrides: %+v", cfg)
+	}
+	if cfg.queryLogFile != "/tmp/q.jsonl" || cfg.upstreamLogFile != "/tmp/u.jsonl" {
+		t.Fatalf("unexpected dev log overrides: query=%q upstream=%q", cfg.queryLogFile, cfg.upstreamLogFile)
 	}
 }
 

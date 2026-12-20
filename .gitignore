@@ -11,6 +11,9 @@ coverage.out
 .env
 .env.*
 
+# Logs locales de desarrollo
+logs/
+
 # Archivos de SO e IDEs
 .DS_Store
 .idea/

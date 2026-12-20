@@ -58,6 +58,8 @@ type config struct {
 	sentrySampleRate      float64
 	logLevel              slog.Level
 	logFormat             string
+	queryLogFile          string
+	upstreamLogFile       string
 }
 
 func main() {
@@ -107,6 +109,46 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	defer flushSentry()
 
+	var upstreamLogHook func(client.UpstreamLogEvent)
+	if cfg.upstreamLogFile != "" {
+		upstreamWriter, err := telemetry.OpenJSONLWriter(cfg.upstreamLogFile)
+		if err != nil {
+			logger.Error("failed to open upstream log file", "path", cfg.upstreamLogFile, "error", err)
+			return fmt.Errorf("no se pudo abrir --upstream-log-file: %w", err)
+		}
+		defer func() {
+			if closeErr := upstreamWriter.Close(); closeErr != nil {
+				logger.Warn("failed to close upstream log file", "path", cfg.upstreamLogFile, "error", closeErr)
+			}
+		}()
+		logger.Info("upstream api jsonl logging enabled", "path", cfg.upstreamLogFile)
+		upstreamLogHook = func(ev client.UpstreamLogEvent) {
+			if writeErr := upstreamWriter.WriteEvent(ev); writeErr != nil {
+				logger.Warn("failed to write upstream log event", "path", cfg.upstreamLogFile, "error", writeErr)
+			}
+		}
+	}
+
+	var queryLogHook func(server.QueryLogEvent)
+	if cfg.queryLogFile != "" {
+		queryWriter, err := telemetry.OpenJSONLWriter(cfg.queryLogFile)
+		if err != nil {
+			logger.Error("failed to open query log file", "path", cfg.queryLogFile, "error", err)
+			return fmt.Errorf("no se pudo abrir --query-log-file: %w", err)
+		}
+		defer func() {
+			if closeErr := queryWriter.Close(); closeErr != nil {
+				logger.Warn("failed to close query log file", "path", cfg.queryLogFile, "error", closeErr)
+			}
+		}()
+		logger.Info("mcp query jsonl logging enabled", "path", cfg.queryLogFile)
+		queryLogHook = func(ev server.QueryLogEvent) {
+			if writeErr := queryWriter.WriteEvent(ev); writeErr != nil {
+				logger.Warn("failed to write query log event", "path", cfg.queryLogFile, "error", writeErr)
+			}
+		}
+	}
+
 	httpClient := client.New(client.Options{
 		Timeout:              cfg.httpTimeout,
 		MaxAttempts:          cfg.httpRetries,
@@ -117,6 +159,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		CacheDisabled:        cfg.cacheTTL == 0 || cfg.cacheMaxEntries == 0 || cfg.cacheMaxBytes == 0,
 		AllowedLoopbackHosts: extractExplicitLoopbackHosts(cfg.datamxURL),
 		Logger:               logger,
+		UpstreamLogHook:      upstreamLogHook,
 	})
 
 	portals := tools.OverridePortalURL(tools.DefaultPortals(), "datamx", cfg.datamxURL)
@@ -147,6 +190,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		CORSAllowedOrigins:    cfg.corsAllowedOrigins,
 		RateLimitPerSec:       cfg.rateLimitPerSec,
 		TrustedProxies:        cfg.trustedProxies,
+		QueryLogHook:          queryLogHook,
 	})
 	if err != nil {
 		logger.Error("failed to initialize mcp server", "error", err)
@@ -182,6 +226,8 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 	defaultFormat := envOrDefault("MCP_FORMAT", string(format.FormatTOON))
 	defaultLogLevel := envOrDefault("MCP_LOG_LEVEL", "info")
 	defaultLogFormat := envOrDefault("MCP_LOG_FORMAT", "text")
+	defaultQueryLogFile := strings.TrimSpace(os.Getenv("MCP_QUERY_LOG_FILE"))
+	defaultUpstreamLogFile := strings.TrimSpace(os.Getenv("MCP_UPSTREAM_LOG_FILE"))
 
 	defaultPort := 8080
 	if rawPort := strings.TrimSpace(os.Getenv("PORT")); rawPort != "" {
@@ -235,6 +281,8 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 		sentrySampleRate      = fs.Float64("sentry-traces-sample-rate", defaultSampleRate, "Tasa de muestreo de traces en Sentry entre 0 y 1 (env: SENTRY_TRACES_SAMPLE_RATE)")
 		rawLogLevel           = fs.String("log-level", defaultLogLevel, "Nivel de logging en stderr: debug, info, warn o error (env: MCP_LOG_LEVEL)")
 		rawLogFormat          = fs.String("log-format", defaultLogFormat, "Formato de logging en stderr: text o json (env: MCP_LOG_FORMAT)")
+		queryLogFile          = fs.String("query-log-file", defaultQueryLogFile, "Archivo JSONL para registrar entradas y salidas MCP en desarrollo (env: MCP_QUERY_LOG_FILE; vacío = desactivado)")
+		upstreamLogFile       = fs.String("upstream-log-file", defaultUpstreamLogFile, "Archivo JSONL para registrar peticiones y respuestas a APIs externas en desarrollo (env: MCP_UPSTREAM_LOG_FILE; vacío = desactivado)")
 	)
 
 	if err := fs.Parse(args); err != nil {
@@ -344,6 +392,8 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 		sentrySampleRate:      *sentrySampleRate,
 		logLevel:              lvl,
 		logFormat:             logFmt,
+		queryLogFile:          strings.TrimSpace(*queryLogFile),
+		upstreamLogFile:       strings.TrimSpace(*upstreamLogFile),
 	}, nil
 }
 
