@@ -11,13 +11,19 @@ Thank you for contributing to **`mcp-mexico`**! We aim to keep this repository i
 ## Local Development Workflow
 
 ```bash
-# Start local HTTP dev server (127.0.0.1:8080, race detector, debug logs, MCP Inspector CORS)
+# List all commands and configurable dev variables
+make help
+
+# Start local HTTP dev server (127.0.0.1:8080, race detector, debug logs, MCP Inspector CORS, curl hints)
 make dev
 
-# Run deterministic offline smoke test (stdio + http + Origin 403)
+# Start offline dev server backed by a local mock CKAN API
+make dev-mock
+
+# Run deterministic offline smoke test (stdio + http + 2025-11-25 + 2026-07-28 + --healthcheck + Origin 403)
 make smoke
 
-# Run full quality gate (gofmt, go vet, go mod verify, staticcheck if present, go test -race)
+# Run full quality gate (gofmt, go vet, go mod verify, staticcheck/govulncheck if present, go test -race -covermode=atomic)
 make check
 
 # Build binary to ./bin/mcp-mexico

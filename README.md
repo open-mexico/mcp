@@ -11,10 +11,10 @@ En esta **Fase 1** se conecta de forma **federada** a **15 portales públicos CK
 - **Logging estricto:** `log/slog` dirigido exclusivamente a `stderr` con logs estructurados por cada llamada MCP (`tool`, `duration_ms`, `is_error`, `cache_hit`, `canceled`).
 - **Resiliencia y caché acotada:** cliente HTTP con TLS 1.2+, validación de redirecciones (máx. 3 saltos), timeout no reintentable, backoff exponencial + jitter + piso mínimo en `Retry-After` HTTP-date, y caché LRU + TTL con tope de entradas **y** presupuesto total de memoria (`--cache-max-bytes`, default `32 MiB`) que nunca cachea `success: false`.
 - **Defensa en profundidad:**
-  - **SSRF endurecido:** bloqueo de todos los rangos especiales IPv4/IPv6 (`0.0.0.0/8`, privadas, loopback, link-local/metadata, CGNAT, NAT64, 6to4, Teredo, documentación/benchmarking), sin credenciales embebidas (`userinfo`) y únicamente puertos estándar `80`/`443` en descargas directas.
-  - **Anti-Prompt Injection indirecto:** directiva explícita en `Instructions`, eliminación de caracteres de control/BiDi/Unicode Tags (`U+E0000–U+E007F`), sanitización de URLs (`http`/`https` únicamente) y topes de longitud en descripciones, títulos, errores y columnas (`máx. 50`).
-  - **Protección HTTP DoS y CSRF/Origin:** `ReadHeaderTimeout: 10s`, `ReadTimeout: 15s`, `WriteTimeout`, `IdleTimeout: 60s`, `MaxHeaderBytes: 64 KiB`, `MaxRequestBodyBytes` (`413`), semáforo de concurrencia (`--max-concurrent-requests`, `503`), rate limiting por IP con evicción LRU y bucketing IPv6 `/64`, soporte seguro de `X-Forwarded-For` (`--trusted-proxies`), validación estricta de `Origin` / `Sec-Fetch-Site` con `http.CrossOriginProtection` (`403 Forbidden` para orígenes no permitidos), headers de seguridad (`nosniff`, `DENY`, `no-referrer`, `CSP`, `no-store`) y `Vary: Origin` en CORS.
-- **Protocolo MCP listo para 2026+:** `Tool.Title` y `ToolAnnotations` (`readOnlyHint`, `idempotentHint`, `destructiveHint: false`, `openWorldHint: true`), `ServerCapabilities` explícitas sin `logging` deprecado (SEP-2577) ni `tools.listChanged` inexacto, y `SetCacheable` para caché de discovery.
+  - **SSRF endurecido (ambos clientes):** tanto el cliente principal CKAN JSON como las descargas de vista previa validan cada IP resuelta en `DialContext` bloqueando todos los rangos especiales IPv4/IPv6 (`0.0.0.0/8`, privadas, loopback, link-local/metadata, CGNAT, NAT64, 6to4, Teredo, documentación/benchmarking), sin credenciales embebidas (`userinfo`) y únicamente puertos estándar `80`/`443` en descargas directas. Cuando `--datamx-url` apunta explícitamente a un host loopback (p. ej. `make smoke` / `make dev-mock`), solo ese `host:port` exacto se permite en el cliente principal (nunca en descargas directas).
+  - **Anti-Prompt Injection indirecto:** directiva explícita en `Instructions`, eliminación de caracteres de control, BiDi, Soft Hyphen (`U+00AD`), invisibles/Word Joiner (`U+2060–U+2064`), Variation Selectors (`U+FE00–U+FE0F`, `U+E0100–U+E01EF`), Interlinear Annotations (`U+FFF9–U+FFFB`) y Unicode Tags (`U+E0000–U+E007F`), sanitización de URLs (`http`/`https` únicamente) y topes de longitud en descripciones, títulos, errores y columnas (`máx. 50`).
+  - **Protección HTTP DoS y CSRF/Origin:** `ReadHeaderTimeout: 10s`, `ReadTimeout: 15s`, `WriteTimeout`, `IdleTimeout: 60s`, `MaxHeaderBytes: 64 KiB`, `MaxRequestBodyBytes` (`413`), `BaseContext` ligado al ciclo de vida del servidor, recuperación de panics segura ante streams SSE, semáforo de concurrencia (`--max-concurrent-requests`, `503`), rate limiting por IP con evicción LRU y bucketing IPv6 `/64`, soporte seguro de `X-Forwarded-For` (`--trusted-proxies`), validación estricta de `Origin` / `Sec-Fetch-Site` con `http.CrossOriginProtection` (`403 Forbidden` para orígenes no permitidos), headers de seguridad (`nosniff`, `DENY`, `no-referrer`, `CSP`, `CORP`, `Permissions-Policy`, `no-store`) y `Vary: Origin` en CORS.
+- **Protocolo MCP listo para 2026+:** `Tool.Title` y `ToolAnnotations` (`readOnlyHint`, `idempotentHint`, `destructiveHint: false`, `openWorldHint: true`), `ServerCapabilities` explícitas sin `logging` deprecado (SEP-2577) ni `tools.listChanged` inexacto, compatibilidad verificada con **`server/discover`** y llamadas sessionless `2026-07-28`, y `SetCacheable` para caché de discovery (`5m`, `public`).
 - **Validación estricta en español:** errores de parámetros devueltos como `IsError: true` para `organizacion`, `etiqueta`, `id`, `recurso_id`, `orden`, `consulta` (incluye bloqueo de Solr LocalParams `{!...}`, `*:*`, regex `/.../` y exceso de comodines), `limite` y `formato`.
 - **Tres formatos de salida:** `toon` (por defecto, compacto), `json` y `markdown`.
 
@@ -58,13 +58,20 @@ En esta **Fase 1** se conecta de forma **federada** a **15 portales públicos CK
 - **Go 1.27+**
 
 ```bash
-# Iniciar servidor local en modo desarrollo (127.0.0.1:8080, race detector, debug logs, CORS para MCP Inspector)
+# Ver todos los targets disponibles y variables de entorno
+make help
+
+# Iniciar servidor local en modo desarrollo (127.0.0.1:8080, race detector, debug logs, CORS y comandos curl)
+# Variables opcionales: DEV_TRANSPORT=http|stdio, DEV_HOST, PORT, DEV_FORMAT, DEV_PORTALS, DEV_LOG_LEVEL, DEV_CACHE_TTL
 make dev
 
-# Smoke test determinista offline (stdio + http + validación Origin 403)
+# Iniciar entorno local 100% offline respaldado por un mock CKAN local
+make dev-mock
+
+# Smoke test determinista offline (stdio + http + 2025-11-25 + 2026-07-28 + --healthcheck + Origin 403)
 make smoke
 
-# Gate completo de calidad (gofmt, go vet, go mod verify, staticcheck si está instalado, go test -race)
+# Gate completo de calidad (gofmt, go vet, go mod verify, staticcheck/govulncheck si están instalados, go test -race -covermode=atomic)
 make check
 
 # Compilar binario en ./bin/mcp-mexico
@@ -79,10 +86,11 @@ make dev-inspect
 | Flag | Default | Env / Descripción |
 | :--- | :--- | :--- |
 | `--version` | `false` | Imprime la versión del servidor y termina. |
-| `--transport` | `stdio` | Transporte MCP: `stdio` o `http`. |
-| `--host` | `""` | Host/interfaz de escucha en modo `http` (vacío = todas). |
+| `--healthcheck` | `false` | Verifica `/healthz` del servidor HTTP local (código `0`/`1`, sin escribir en `stdout`; usado por Docker `HEALTHCHECK`). |
+| `--transport` | `stdio` | Env: `MCP_TRANSPORT`. Transporte MCP: `stdio` o `http`. |
+| `--host` | `""` | Env: `MCP_HOST`. Host/interfaz de escucha en modo `http` (vacío = todas). |
 | `--port` | `8080` | Env: `PORT`. Puerto de escucha en modo `http`. |
-| `--format` | `toon` | Formato de salida por defecto: `toon`, `json` o `markdown`. |
+| `--format` | `toon` | Env: `MCP_FORMAT`. Formato de salida por defecto: `toon`, `json` o `markdown`. |
 | `--datamx-url` | `https://datamx.io` | Env: `DATAMX_BASE_URL`. Sobrescribe la URL base del portal `datamx` (validada fail-fast, `http`/`https`, sin credenciales). |
 | `--portals` | `""` | Env: `MCP_PORTALS`. IDs de portales CKAN a habilitar separados por coma (vacío = los 15 portales; validados fail-fast). |
 | `--federated-timeout` | `8s` | Timeout máximo para búsquedas y resoluciones federadas en múltiples portales. |
@@ -99,8 +107,8 @@ make dev-inspect
 | `--sentry-dsn` | `""` | Env: `SENTRY_DSN`. Activa errores/panics + tracing en Sentry (vacío = no-op). |
 | `--sentry-environment` | `production` | Env: `SENTRY_ENVIRONMENT`. Entorno reportado a Sentry. |
 | `--sentry-traces-sample-rate` | `0.1` | Env: `SENTRY_TRACES_SAMPLE_RATE`. Tasa de muestreo de traces (`0`–`1`). |
-| `--log-level` | `info` | Nivel de log en `stderr`: `debug`, `info`, `warn`, `error`. |
-| `--log-format` | `text` | Formato de log en `stderr`: `text` o `json`. |
+| `--log-level` | `info` | Env: `MCP_LOG_LEVEL`. Nivel de log en `stderr`: `debug`, `info`, `warn`, `error`. |
+| `--log-format` | `text` | Env: `MCP_LOG_FORMAT`. Formato de log en `stderr`: `text` o `json`. |
 
 ## Uso Local (`stdio`)
 

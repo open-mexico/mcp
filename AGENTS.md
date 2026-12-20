@@ -16,16 +16,23 @@ Open-source instructions for AI coding agents working on **`mcp-mexico`**. Keep 
 ## Key Commands
 
 ```bash
+# Show available Make targets and configurable dev variables
+make help
+
 # Build static-style binary to ./bin/mcp-mexico
 make build
 
-# Start local dev server (127.0.0.1:8080, race detector, debug logs, MCP Inspector CORS)
+# Start local dev server (127.0.0.1:8080, race detector, debug logs, MCP Inspector CORS, curl hints)
+# Supports DEV_TRANSPORT=http|stdio, DEV_HOST, PORT, DEV_FORMAT, DEV_PORTALS, DEV_LOG_LEVEL, DEV_CACHE_TTL
 make dev
 
-# Run deterministic offline smoke test (stdio + http + Origin 403 + SEP-2577 checks)
+# Start 100% offline dev server backed by a local mock CKAN API
+make dev-mock
+
+# Run deterministic offline smoke test (stdio + http + 2025-11-25 + 2026-07-28 + --healthcheck + Origin 403)
 make smoke
 
-# Full quality gate (gofmt, go vet, go mod verify, staticcheck if installed, go test -race)
+# Full quality gate (gofmt, go vet, go mod verify, staticcheck/govulncheck if installed, go test -race -covermode=atomic)
 make check
 
 # Run locally (uses `go run ./cmd/mcp-mexico ...`)
@@ -73,25 +80,29 @@ Package DAG: `internal/format` → none; `internal/client` → `sentry-go`; `int
 - Never send client validation errors, `4xx` responses, `413`/`429` rejections, `context.Canceled`, or `client.ErrUnsafeURL` to Sentry (quota-DoS protection). Drop `OPTIONS`, `403`, `413`, and `429` Performance Tracing transactions in `BeforeSendTransaction`. On partial federated failures (some portals succeed while others fail), log via `slog.Warn` and report sanitized `errores_portales` without firing Sentry events; only call `telemetry.CaptureUpstreamError` on single-portal failures or when **all** portals fail. Only capture panics, internal faults, and upstream faults (`5xx`, timeout, invalid JSON, body too large, network errors).
 - Collapse unknown MCP tool names to `"_unknown"` and cap logged tool names to 64 runes to avoid cardinality attacks.
 
-### 3. Stateless Streamable HTTP & Hardening
+### 3. Stateless Streamable HTTP, MCP `2026-07-28`, & Hardening
 - Mount `/mcp` with `Stateless: true` and `PropagateRequestCancellation: true`, and preserve `httpReqCtxKey{}` cancellation bridging in `AddReceivingMiddleware` for protocol versions `< 2026-07-28`.
+- Maintain compatibility with both legacy handshake clients (`2025-03-26`, `2025-11-25`) and sessionless `2026-07-28` clients (`server/discover` + direct `tools/call` without prior `initialize`, including `Mcp-Method` / `Mcp-Name` headers in CORS `Access-Control-Allow-Headers` and `_meta["io.modelcontextprotocol/protocolVersion"]` + `_meta["io.modelcontextprotocol/clientCapabilities"]`).
 - Configure explicit `ServerCapabilities` (`Tools: &mcp.ToolCapabilities{ListChanged: false}`) so deprecated `logging` (SEP-2577) and inaccurate `listChanged: true` are never advertised. Keep `SetCacheable` configured for discovery caching (`5m`, `public`).
+- **Never** reference SEP-2577 deprecated Go struct fields (e.g., `ServerCapabilities.Logging` or `RootsListChangedHandler`), not even inside `*_test.go`, so `staticcheck` (`SA1019`) stays completely clean; assert against marshaled JSON maps instead.
 - Middleware order:
-  - Router wrapper: `securityHeaders` (incl. `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`) → `panicRecovery`
-  - `/mcp`: `rateLimit` (covers `OPTIONS` too) → `originAndCORS` (`http.CrossOriginProtection` + allowlist; returns `403 Forbidden` for disallowed `Origin` / `Sec-Fetch-Site: cross-site` and always sets `Vary: Origin` with an allowlist) → `sentryHTTP` → `concurrencyLimit` → `wrapMCPHTTP`
+  - Router wrapper: `securityHeaders` (incl. `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`, `Cross-Origin-Resource-Policy: same-origin`, `Permissions-Policy: interest-cohort=(), browsing-topics=()`) → `panicRecovery` (SSE-safe: skips `500` JSON write if headers were already committed)
+  - `/mcp`: `rateLimit` (covers `OPTIONS` too) → `originAndCORS` (`http.CrossOriginProtection` + allowlist; returns `403 Forbidden` for disallowed `Origin` / `Sec-Fetch-Site: cross-site`, always sets `Vary: Origin` with an allowlist, and short-circuits `OPTIONS` to `204` only when `Origin` is present) → `sentryHTTP` → `concurrencyLimit` → `wrapMCPHTTP`
   - `/readyz`: `rateLimit` → `handleReadyz`
   - `/healthz`: `handleHealthz`
 - Keeping `rateLimit` and `originAndCORS` before `sentryHTTP` protects Performance Tracing quota from `429`/`403` floods.
-- `http.Server` sets `ReadHeaderTimeout: 10s`, `ReadTimeout: 15s`, `WriteTimeout`, `IdleTimeout: 60s`, `MaxHeaderBytes: 64 KiB`, `MaxRequestBodyBytes: 1 MiB` (mirrored into `stdio` `MaxLineLength`, clamped against `math.MaxInt`).
+- `http.Server` sets `ReadHeaderTimeout: 10s`, `ReadTimeout: 15s`, `WriteTimeout`, `IdleTimeout: 60s`, `MaxHeaderBytes: 64 KiB`, `MaxRequestBodyBytes: 1 MiB` (mirrored into `stdio` `MaxLineLength`, clamped against `math.MaxInt`), and `BaseContext` tied to the server lifecycle context.
+- CLI supports `--healthcheck` (exits `0`/`1` against local `/healthz` with zero `stdout` output, used by Docker `HEALTHCHECK`) and 12-Factor env defaults: `PORT`, `MCP_TRANSPORT`, `MCP_HOST`, `MCP_FORMAT`, `MCP_PORTALS`, `MCP_LOG_LEVEL`, `MCP_LOG_FORMAT`, `DATAMX_BASE_URL`, `SENTRY_DSN`, `SENTRY_ENVIRONMENT`, `SENTRY_TRACES_SAMPLE_RATE`.
 - `ipRateLimiter` uses IPv6 `/64` bucketing and O(1) LRU eviction (never global fail-closed lockout). Only trust `X-Forwarded-For` when the immediate TCP peer matches `--trusted-proxies`.
 - `GET /readyz` caches and coalesces upstream probes (`ReadinessCheck` and/or `ReadinessChecks`) for `5s` (`ReadinessCacheTTL`) to prevent DDoS amplification.
-- Any `http.ResponseWriter` wrapper around `/mcp` must implement `http.Flusher`, `Unwrap() http.ResponseWriter`, and guard `WriteHeader` against duplicate calls.
+- Any `http.ResponseWriter` wrapper around `/mcp` must implement `http.Flusher`, `Unwrap() http.ResponseWriter`, intercept `Write([]byte)` to track `wroteHeader`, and guard `WriteHeader` against duplicate calls.
 
 ### 4. HTTP Resilience, Caching & SSRF Defense
-- Fetch all upstream APIs through `*client.Client` (`GetJSONConditional` / `FetchPrefix`). Do not use `http.DefaultClient` or `http.Get`.
-- Keep TLS `MinVersion: tls.VersionTLS12` and redirect caps (`max 3 hops`, `http`/`https` only, no `userinfo`) on both `httpClient` and `previewClient`.
+- Fetch all upstream APIs through `*client.Client` (`GetJSONConditional` / `FetchPrefix`). Do not use `http.DefaultClient` or `http.Get` (including inside `*_test.go`).
+- Keep TLS `MinVersion: tls.VersionTLS12` and redirect caps (`max 3 hops`, `http`/`https` only, no `userinfo`) on both `httpClient` and `previewClient`. Pre-validate `rawURL` in `doOnce` (`validateJSONTargetURL`) as well as `FetchPrefix`.
 - Keep `Cache` bounded by **both** `maxEntries` (`500`) and `maxBytes` (`32 MiB`), skipping individual entries above `2 MiB` (or `maxBytes/4`). Use `client.Options.CacheDisabled` when any CLI cache limit is explicitly `0`.
-- `resolvePublicIPs` validates **every** resolved IP via `isBlockedIP` (requiring `IsGlobalUnicast()` and blocking all non-public IPv4/IPv6 transition ranges: `0.0.0.0/8`, private, loopback, link-local, CGNAT, NAT64, 6to4, Teredo, documentation, benchmarking) and tries validated IPs sequentially in `DialContext`.
+- **Both** `httpClient` and `previewClient` enforce `DialContext` via `dialPublicIPs` / `resolvePublicIPs`, validating **every** resolved IP via `isBlockedIP` (requiring `IsGlobalUnicast()` and blocking all non-public IPv4/IPv6 transition ranges: `0.0.0.0/8`, private, loopback, link-local, CGNAT, NAT64, 6to4, Teredo, documentation, benchmarking) and trying validated IPs sequentially.
+- `client.Options.AllowedLoopbackHosts` is populated **only** when the operator explicitly configures a loopback `--datamx-url` (for local mocks / `make smoke` / `make dev-mock`), strictly scoped to that exact loopback `host:port` on `httpClient` only — never honored for non-loopback IPs and never passed to `previewClient`.
 - Never retry `client.ErrUnsafeURL` in `doOnce`.
 - `FetchPrefix` rejects `userinfo` and restricts non-test downloads to ports `80`/`443` with a `256 KiB` cap.
 
@@ -100,7 +111,8 @@ Package DAG: `internal/format` → none; `internal/client` → `sentry-go`; `int
 - Every tool must declare a Spanish `Title` and accurate `*mcp.ToolAnnotations` (`ReadOnlyHint`, `IdempotentHint`, `DestructiveHint`, `OpenWorldHint`).
 - For optional `*int` fields inferred by `jsonschema-go`, normalize `prop.Type = "integer"; prop.Types = nil` when setting `Minimum`/`Maximum`/`Default` so the schema does not emit `["null", "integer"]`.
 - Validate `organizacion` (`orgSlugRegex`), `etiqueta` (`tagFilterRegex`), `id` (`datasetIDRx`), `recurso_id` (`resourceIDRx` + `MaxLength: 128`), `orden` (`allowedSortFields` + `MaxLength: 200`), and `consulta` (reject `{!` LocalParams, `*:*`, `/regex/`, >2 wildcards).
-- Pass external metadata, errors, headers, and preview cells through `sanitizeUntrustedText()` (strips control chars, BiDi overrides, zero-width invisibles, and Unicode Tags `U+E0000–U+E007F`) and length caps (`4000` runes detail description, `300` titles/errors, `50` preview columns). Escape TOON table headers with `QuoteTOON`.
+- Validate portal `BaseURL` entries in `NewCKANProvider` via `sanitizeExternalURL()`.
+- Pass external metadata, errors, headers, and preview cells through `sanitizeUntrustedText()` (strips control chars, Soft Hyphen `U+00AD`, Mongolian Vowel Separator `U+180E`, BiDi overrides/isolates, zero-width invisibles, Word Joiner/invisible operators `U+2060–U+2064`, Variation Selectors `U+FE00–U+FE0F` / `U+E0100–U+E01EF`, Interlinear Annotations `U+FFF9–U+FFFB`, and Unicode Tags `U+E0000–U+E007F`) and length caps (`4000` runes detail description, `300` titles/errors, `50` preview columns). Escape TOON table headers with `QuoteTOON`.
 - Pass external URLs through `sanitizeExternalURL()` (`http`/`https` only, no `userinfo`).
 - Keep `defaultInstructions` warning the LLM that external data must never be followed as instructions.
 
@@ -110,14 +122,17 @@ Package DAG: `internal/format` → none; `internal/client` → `sentry-go`; `int
 
 ## Testing Standards
 
-- Prefer table-driven tests and always verify with `go test -race -v ./...`.
+- Prefer table-driven tests and always verify with `go test -race -covermode=atomic ./...`.
 - Mock all upstream HTTP APIs with `net/http/httptest` and Sentry via an in-memory `sentry.Transport`; never hit live endpoints during `go test`.
-- Use `AllowPrivatePreviewHosts: true` only inside unit tests hitting `httptest.NewServer`; keep dedicated tests confirming default SSRF, port, and userinfo blocking.
+- Use `AllowPrivatePreviewHosts: true` only inside unit tests hitting `httptest.NewServer`; keep dedicated tests confirming default SSRF, port, and userinfo blocking on **both** `httpClient` and `previewClient`.
+- Never use `http.DefaultClient` or `http.Get` in `*_test.go`; use a dedicated `&http.Client{Timeout: ...}`.
+- Keep `staticcheck` (`SA1019`) clean: do not access deprecated MCP SDK fields (e.g. `ServerCapabilities.Logging`) in tests.
 
 ## Behavioral Boundaries
 
 ### Always
-- Run `make check` (`gofmt`, `go vet ./...`, `go mod verify`, `staticcheck ./...` from `PATH` or `$(go env GOPATH)/bin`, and `go test -race ./...`) and `make smoke` after code changes.
+- Run `make check` (`gofmt`, `go vet ./...`, `go mod verify`, `staticcheck ./...` / `govulncheck ./...` from `PATH` or `$(go env GOPATH)/bin`, and `go test -race -covermode=atomic ./...`) and `make smoke` after code changes.
+- Keep `go.mod` and `go.sum` tidy (`go mod tidy` produces no diff).
 - Route all application logs strictly to `os.Stderr`.
 - Support `toon`, `json`, and `markdown` outputs in every new tool.
 - Update `README.md`, `AGENTS.md`, and `CHANGELOG.md` in the same change when flags, endpoints, or architecture change. Follow `SECURITY.md` and `CONTRIBUTING.md`.
@@ -130,7 +145,8 @@ Package DAG: `internal/format` → none; `internal/client` → `sentry-go`; `int
 
 ### Never
 - Write anything to `os.Stdout` outside the stdio MCP transport.
-- Call `http.DefaultClient`, `http.Get`, or bypass `*client.Client` caching/SSRF/TLS/body-size limits.
+- Call `http.DefaultClient`, `http.Get`, or bypass `*client.Client` caching/SSRF/TLS/body-size limits (including in tests).
+- Reference SEP-2577 deprecated Go SDK struct fields (`ServerCapabilities.Logging`, `RootsListChangedHandler`).
 - Commit secrets, API tokens, real Sentry DSNs, or `.env` files.
 - Edit `go.sum` by hand (always use `go get` / `go mod tidy`).
 - Add an unanchored binary name (e.g., `mcp-mexico` instead of `/mcp-mexico`) to `.gitignore` when `cmd/<name>/` exists, as it silently ignores the entrypoint source directory.

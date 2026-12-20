@@ -17,7 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Title` and `ToolAnnotations` (`readOnlyHint`, `idempotentHint`, `destructiveHint: false`, `openWorldHint: true`) on all MCP tools.
 - Multi-source `ReadinessChecks` support in `internal/server.Config`.
 - 12-Factor CLI improvements: `--version`, `PORT` env fallback, and `--log-format=text|json`.
-- Developer experience targets: `make dev`, `make smoke` (`scripts/smoke.py`), `make check`, and `make dev-inspect`.
+- Developer experience targets: `make help`, configurable `make dev` (with copy-paste `curl` commands), `make dev-mock` (offline mock CKAN dev server), `make smoke` (`scripts/smoke.py`), `make check`, and `make dev-inspect`.
+- Native `--healthcheck` flag and `Dockerfile` `HEALTHCHECK` compatible with `distroless/static`.
+- 12-Factor environment variable fallbacks: `MCP_TRANSPORT`, `MCP_HOST`, `MCP_FORMAT`, `MCP_LOG_LEVEL`, and `MCP_LOG_FORMAT`.
+- `MCP-Protocol-Version: 2026-07-28` automated tests and smoke checks covering sessionless `server/discover`, `Cacheable` hints (`ttlMs: 300000`, `cacheScope: "public"`), and direct `tools/call`.
+- `Cross-Origin-Resource-Policy: same-origin` and `Permissions-Policy` HTTP security headers, plus `BaseContext` on `http.Server`.
+- CI `go mod tidy` cleanliness check and optional `govulncheck` + `-covermode=atomic` in `make check`.
 - Multi-arch `Dockerfile` build args (`TARGETOS`/`TARGETARCH`) and standard OCI image labels.
 - International open-source governance and CI/CD: `.github/workflows/ci.yml`, `.github/dependabot.yml`, `.golangci.yml`, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, and `CHANGELOG.md`.
 
@@ -32,6 +37,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clamped `stdio` `MaxLineLength` against `math.MaxInt` and guarded `statusRecorder.WriteHeader` against duplicate calls.
 
 ### Fixed
+- Unified SSRF `DialContext` IP validation across both the main CKAN JSON client and preview downloads (with scoped `AllowedLoopbackHosts` strictly for explicit loopback `--datamx-url` mocks).
+- Added `statusRecorder.Write` tracking and SSE-safe `panicRecoveryMiddleware` so panics after committed response headers do not emit duplicate `WriteHeader` calls or corrupt SSE streams.
+- Restricted `originAndCORSMiddleware` `OPTIONS` `204` short-circuiting to actual CORS preflight requests carrying an `Origin` header.
+- Expanded `isInvisibleOrBidi` Unicode stripping (`U+00AD`, `U+180E`, `U+2060–U+2064`, `U+FE00–U+FE0F`, `U+FFF9–U+FFFB`, `U+E0100–U+E01EF`) and sanitized portal `BaseURL` entries in `NewCKANProvider`.
+- Fixed `staticcheck` `SA1019` failure in `internal/server/server_test.go` by verifying omitted `logging` capability via serialized JSON instead of the deprecated Go struct field, and removed `http.DefaultClient` / `http.Get` calls from tests.
 - Fixed `--cache-max-bytes=0` failing to disable caching by adding `client.Options.CacheDisabled`.
 - Stopped retrying `client.ErrUnsafeURL` redirect rejections in the main HTTP client.
 - Updated `resolvePublicIPs` to validate all resolved IPs and try them sequentially in `DialContext` to avoid dual-stack IPv6 failures on IPv4-only containers.
