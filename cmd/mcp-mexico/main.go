@@ -7,6 +7,8 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -17,29 +19,38 @@ import (
 	"github.com/open-mexico/mcp-mexico/internal/client"
 	"github.com/open-mexico/mcp-mexico/internal/format"
 	"github.com/open-mexico/mcp-mexico/internal/server"
+	"github.com/open-mexico/mcp-mexico/internal/telemetry"
 	"github.com/open-mexico/mcp-mexico/internal/tools"
 )
 
-const defaultMaxRequestBodyBytes int64 = 1 << 20 // 1 MiB
+const (
+	defaultMaxRequestBodyBytes   int64   = 1 << 20 // 1 MiB
+	defaultMaxConcurrentRequests int     = 64
+	defaultSentrySampleRate      float64 = 0.1
+)
 
 var version = "dev"
 
 type config struct {
-	transport           string
-	host                string
-	port                int
-	defaultFormat       format.Format
-	datamxURL           string
-	httpTimeout         time.Duration
-	httpRetries         int
-	cacheTTL            time.Duration
-	cacheMaxEntries     int
-	corsAllowedOrigins  []string
-	rateLimitPerSec     float64
-	maxRequestBodyBytes int64
-	enableMetrics       bool
-	enablePprof         bool
-	logLevel            slog.Level
+	transport             string
+	host                  string
+	port                  int
+	defaultFormat         format.Format
+	datamxURL             string
+	httpTimeout           time.Duration
+	httpRetries           int
+	cacheTTL              time.Duration
+	cacheMaxEntries       int
+	cacheMaxBytes         int64
+	corsAllowedOrigins    []string
+	rateLimitPerSec       float64
+	trustedProxies        []netip.Prefix
+	maxRequestBodyBytes   int64
+	maxConcurrentRequests int
+	sentryDSN             string
+	sentryEnvironment     string
+	sentrySampleRate      float64
+	logLevel              slog.Level
 }
 
 func main() {
@@ -64,12 +75,26 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 	}))
 	slog.SetDefault(logger)
 
+	flushSentry, err := telemetry.Init(telemetry.Config{
+		DSN:              cfg.sentryDSN,
+		Environment:      cfg.sentryEnvironment,
+		Release:          version,
+		TracesSampleRate: cfg.sentrySampleRate,
+		Logger:           logger,
+	})
+	if err != nil {
+		logger.Error("failed to initialize sentry", "error", err)
+		return err
+	}
+	defer flushSentry()
+
 	httpClient := client.New(client.Options{
 		Timeout:         cfg.httpTimeout,
 		MaxAttempts:     cfg.httpRetries,
 		UserAgent:       "mcp-mexico/" + version,
 		CacheTTL:        cfg.cacheTTL,
 		CacheMaxEntries: cfg.cacheMaxEntries,
+		CacheMaxBytes:   cfg.cacheMaxBytes,
 		Logger:          logger,
 	})
 
@@ -78,17 +103,17 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 	writeTimeout := max(60*time.Second, cfg.httpTimeout*2)
 
 	srv, err := server.New(server.Config{
-		Name:                "mcp-mexico",
-		Version:             version,
-		Logger:              logger,
-		Providers:           []server.ToolProvider{datamxProvider},
-		ReadinessCheck:      datamxProvider.CheckHealth,
-		HTTPWriteTimeout:    writeTimeout,
-		MaxRequestBodyBytes: cfg.maxRequestBodyBytes,
-		CORSAllowedOrigins:  cfg.corsAllowedOrigins,
-		RateLimitPerSec:     cfg.rateLimitPerSec,
-		EnableMetrics:       cfg.enableMetrics,
-		EnablePprof:         cfg.enablePprof,
+		Name:                  "mcp-mexico",
+		Version:               version,
+		Logger:                logger,
+		Providers:             []server.ToolProvider{datamxProvider},
+		ReadinessCheck:        datamxProvider.CheckHealth,
+		HTTPWriteTimeout:      writeTimeout,
+		MaxRequestBodyBytes:   cfg.maxRequestBodyBytes,
+		MaxConcurrentRequests: cfg.maxConcurrentRequests,
+		CORSAllowedOrigins:    cfg.corsAllowedOrigins,
+		RateLimitPerSec:       cfg.rateLimitPerSec,
+		TrustedProxies:        cfg.trustedProxies,
 	})
 	if err != nil {
 		logger.Error("failed to initialize mcp server", "error", err)
@@ -123,23 +148,40 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 	if defaultDataMXURL == "" {
 		defaultDataMXURL = tools.DefaultDataMXBaseURL
 	}
+	defaultSentryDSN := strings.TrimSpace(os.Getenv("SENTRY_DSN"))
+	defaultSentryEnv := strings.TrimSpace(os.Getenv("SENTRY_ENVIRONMENT"))
+	if defaultSentryEnv == "" {
+		defaultSentryEnv = "production"
+	}
+	defaultSampleRate := defaultSentrySampleRate
+	if rawRate := strings.TrimSpace(os.Getenv("SENTRY_TRACES_SAMPLE_RATE")); rawRate != "" {
+		parsedRate, err := strconv.ParseFloat(rawRate, 64)
+		if err != nil {
+			return config{}, fmt.Errorf("valor inválido para SENTRY_TRACES_SAMPLE_RATE: %q", rawRate)
+		}
+		defaultSampleRate = parsedRate
+	}
 
 	var (
-		transport           = fs.String("transport", "stdio", "Transporte MCP: stdio (default) o http")
-		host                = fs.String("host", "", "Host de escucha en modo http (default: todas las interfaces)")
-		port                = fs.Int("port", 8080, "Puerto de escucha en modo http")
-		rawFormat           = fs.String("format", string(format.FormatTOON), "Formato de salida por defecto: toon, json o markdown")
-		datamxURL           = fs.String("datamx-url", defaultDataMXURL, "URL base de la instancia CKAN (env: DATAMX_BASE_URL)")
-		httpTimeout         = fs.Duration("http-timeout", client.DefaultTimeout, "Timeout por petición HTTP hacia APIs externas")
-		httpRetries         = fs.Int("http-retries", client.DefaultMaxAttempts, "Número máximo de intentos HTTP ante errores transitorios (mínimo 1)")
-		cacheTTL            = fs.Duration("cache-ttl", client.DefaultCacheTTL, "TTL de la caché en memoria (0 para desactivar)")
-		cacheMaxEntries     = fs.Int("cache-max-entries", client.DefaultCacheMaxEntries, "Máximo de entradas en caché LRU (0 para desactivar)")
-		corsOrigins         = fs.String("cors-allowed-origins", "", "Orígenes CORS permitidos separados por coma en modo http (vacío = desactivado)")
-		rateLimit           = fs.Float64("rate-limit", 0, "Límite de peticiones por segundo por IP en modo http (0 para desactivar)")
-		maxRequestBodyBytes = fs.Int64("max-request-body-bytes", defaultMaxRequestBodyBytes, "Tamaño máximo permitido del body HTTP en bytes")
-		enableMetrics       = fs.Bool("enable-metrics", false, "Habilita el endpoint GET /metrics (formato Prometheus) en modo http")
-		enablePprof         = fs.Bool("enable-pprof", false, "Habilita los endpoints /debug/pprof/ en modo http")
-		rawLogLevel         = fs.String("log-level", "info", "Nivel de logging en stderr: debug, info, warn o error")
+		transport             = fs.String("transport", "stdio", "Transporte MCP: stdio (default) o http")
+		host                  = fs.String("host", "", "Host de escucha en modo http (default: todas las interfaces)")
+		port                  = fs.Int("port", 8080, "Puerto de escucha en modo http")
+		rawFormat             = fs.String("format", string(format.FormatTOON), "Formato de salida por defecto: toon, json o markdown")
+		datamxURL             = fs.String("datamx-url", defaultDataMXURL, "URL base de la instancia CKAN (env: DATAMX_BASE_URL)")
+		httpTimeout           = fs.Duration("http-timeout", client.DefaultTimeout, "Timeout por petición HTTP hacia APIs externas")
+		httpRetries           = fs.Int("http-retries", client.DefaultMaxAttempts, "Número máximo de intentos HTTP ante errores transitorios (mínimo 1)")
+		cacheTTL              = fs.Duration("cache-ttl", client.DefaultCacheTTL, "TTL de la caché en memoria (0 para desactivar)")
+		cacheMaxEntries       = fs.Int("cache-max-entries", client.DefaultCacheMaxEntries, "Máximo de entradas en caché LRU (0 para desactivar)")
+		cacheMaxBytes         = fs.Int64("cache-max-bytes", client.DefaultCacheMaxBytes, "Presupuesto máximo de memoria en bytes para la caché LRU (0 para desactivar)")
+		corsOrigins           = fs.String("cors-allowed-origins", "", "Orígenes CORS permitidos separados por coma en modo http (vacío = desactivado)")
+		rateLimit             = fs.Float64("rate-limit", 0, "Límite de peticiones por segundo por IP en modo http (0 para desactivar)")
+		trustedProxiesRaw     = fs.String("trusted-proxies", "", "CIDRs o IPs de proxies confiables separados por coma para leer X-Forwarded-For")
+		maxRequestBodyBytes   = fs.Int64("max-request-body-bytes", defaultMaxRequestBodyBytes, "Tamaño máximo permitido del body HTTP y líneas stdio en bytes")
+		maxConcurrentRequests = fs.Int("max-concurrent-requests", defaultMaxConcurrentRequests, "Máximo de peticiones HTTP concurrentes en /mcp")
+		sentryDSN             = fs.String("sentry-dsn", defaultSentryDSN, "DSN de Sentry para errores, panics y tracing (env: SENTRY_DSN; vacío = desactivado)")
+		sentryEnv             = fs.String("sentry-environment", defaultSentryEnv, "Entorno reportado a Sentry (env: SENTRY_ENVIRONMENT)")
+		sentrySampleRate      = fs.Float64("sentry-traces-sample-rate", defaultSampleRate, "Tasa de muestreo de traces en Sentry entre 0 y 1 (env: SENTRY_TRACES_SAMPLE_RATE)")
+		rawLogLevel           = fs.String("log-level", "info", "Nivel de logging en stderr: debug, info, warn o error")
 	)
 
 	if err := fs.Parse(args); err != nil {
@@ -153,6 +195,10 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 	if *port < 1 || *port > 65535 {
 		return config{}, fmt.Errorf("valor inválido para --port: %d (debe estar entre 1 y 65535)", *port)
 	}
+	validatedURL, err := validateBaseURL(*datamxURL)
+	if err != nil {
+		return config{}, fmt.Errorf("valor inválido para --datamx-url: %w", err)
+	}
 	if *httpTimeout <= 0 {
 		return config{}, fmt.Errorf("--http-timeout debe ser mayor que 0")
 	}
@@ -165,11 +211,25 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 	if *cacheMaxEntries < 0 {
 		return config{}, fmt.Errorf("--cache-max-entries no puede ser negativo")
 	}
+	if *cacheMaxBytes < 0 {
+		return config{}, fmt.Errorf("--cache-max-bytes no puede ser negativo")
+	}
 	if *rateLimit < 0 {
 		return config{}, fmt.Errorf("--rate-limit no puede ser negativo")
 	}
 	if *maxRequestBodyBytes <= 0 {
 		return config{}, fmt.Errorf("--max-request-body-bytes debe ser mayor que 0")
+	}
+	if *maxConcurrentRequests < 1 {
+		return config{}, fmt.Errorf("--max-concurrent-requests debe ser al menos 1")
+	}
+	if *sentrySampleRate < 0 || *sentrySampleRate > 1 {
+		return config{}, fmt.Errorf("--sentry-traces-sample-rate debe estar entre 0 y 1")
+	}
+
+	trustedProxies, err := parseTrustedProxies(*trustedProxiesRaw)
+	if err != nil {
+		return config{}, err
 	}
 
 	outFmt, err := format.Parse(*rawFormat, format.FormatTOON)
@@ -190,22 +250,66 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 	}
 
 	return config{
-		transport:           t,
-		host:                strings.TrimSpace(*host),
-		port:                *port,
-		defaultFormat:       outFmt,
-		datamxURL:           strings.TrimSpace(*datamxURL),
-		httpTimeout:         *httpTimeout,
-		httpRetries:         *httpRetries,
-		cacheTTL:            *cacheTTL,
-		cacheMaxEntries:     *cacheMaxEntries,
-		corsAllowedOrigins:  parsedOrigins,
-		rateLimitPerSec:     *rateLimit,
-		maxRequestBodyBytes: *maxRequestBodyBytes,
-		enableMetrics:       *enableMetrics,
-		enablePprof:         *enablePprof,
-		logLevel:            lvl,
+		transport:             t,
+		host:                  strings.TrimSpace(*host),
+		port:                  *port,
+		defaultFormat:         outFmt,
+		datamxURL:             validatedURL,
+		httpTimeout:           *httpTimeout,
+		httpRetries:           *httpRetries,
+		cacheTTL:              *cacheTTL,
+		cacheMaxEntries:       *cacheMaxEntries,
+		cacheMaxBytes:         *cacheMaxBytes,
+		corsAllowedOrigins:    parsedOrigins,
+		rateLimitPerSec:       *rateLimit,
+		trustedProxies:        trustedProxies,
+		maxRequestBodyBytes:   *maxRequestBodyBytes,
+		maxConcurrentRequests: *maxConcurrentRequests,
+		sentryDSN:             strings.TrimSpace(*sentryDSN),
+		sentryEnvironment:     strings.TrimSpace(*sentryEnv),
+		sentrySampleRate:      *sentrySampleRate,
+		logLevel:              lvl,
 	}, nil
+}
+
+func validateBaseURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("URL malformada")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("esquema no soportado %q (usa http o https)", u.Scheme)
+	}
+	if strings.TrimSpace(u.Hostname()) == "" {
+		return "", fmt.Errorf("falta el host")
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("la URL no debe contener credenciales embebidas")
+	}
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
+func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, item := range strings.Split(raw, ",") {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" {
+			continue
+		}
+		if prefix, err := netip.ParsePrefix(trimmed); err == nil {
+			out = append(out, prefix.Masked())
+			continue
+		}
+		if addr, err := netip.ParseAddr(trimmed); err == nil {
+			addr = addr.Unmap()
+			out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
+			continue
+		}
+		return nil, fmt.Errorf("valor inválido en --trusted-proxies: %q (usa IP o CIDR)", trimmed)
+	}
+	return out, nil
 }
 
 func parseLogLevel(raw string) (slog.Level, error) {

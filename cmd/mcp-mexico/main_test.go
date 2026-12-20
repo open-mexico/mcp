@@ -9,11 +9,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-mexico/mcp-mexico/internal/client"
 	"github.com/open-mexico/mcp-mexico/internal/format"
 )
 
 func TestParseFlagsDefaultsAndEnv(t *testing.T) {
-	t.Setenv("DATAMX_BASE_URL", "https://ckan.example.mx")
+	t.Setenv("DATAMX_BASE_URL", "https://ckan.example.mx/")
+	t.Setenv("SENTRY_DSN", "https://key@sentry.example.mx/1")
+	t.Setenv("SENTRY_ENVIRONMENT", "staging")
+	t.Setenv("SENTRY_TRACES_SAMPLE_RATE", "0.25")
 
 	cfg, err := parseFlags(nil, io.Discard)
 	if err != nil {
@@ -23,10 +27,13 @@ func TestParseFlagsDefaultsAndEnv(t *testing.T) {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 	if cfg.datamxURL != "https://ckan.example.mx" {
-		t.Fatalf("expected env DATAMX_BASE_URL override, got %q", cfg.datamxURL)
+		t.Fatalf("expected env DATAMX_BASE_URL override trimmed, got %q", cfg.datamxURL)
 	}
-	if cfg.maxRequestBodyBytes != defaultMaxRequestBodyBytes || cfg.enableMetrics || cfg.enablePprof || cfg.rateLimitPerSec != 0 {
-		t.Fatalf("unexpected hardening defaults: %+v", cfg)
+	if cfg.cacheMaxBytes != client.DefaultCacheMaxBytes || cfg.maxConcurrentRequests != defaultMaxConcurrentRequests {
+		t.Fatalf("unexpected safety defaults: %+v", cfg)
+	}
+	if cfg.sentryDSN != "https://key@sentry.example.mx/1" || cfg.sentryEnvironment != "staging" || cfg.sentrySampleRate != 0.25 {
+		t.Fatalf("unexpected sentry env defaults: %+v", cfg)
 	}
 }
 
@@ -41,11 +48,15 @@ func TestParseFlagsOverrides(t *testing.T) {
 		"--http-retries=2",
 		"--cache-ttl=0",
 		"--cache-max-entries=100",
+		"--cache-max-bytes=1048576",
 		"--cors-allowed-origins=https://a.mx, https://b.mx",
 		"--rate-limit=10.5",
+		"--trusted-proxies=10.0.0.0/8, 127.0.0.1",
 		"--max-request-body-bytes=2048",
-		"--enable-metrics=true",
-		"--enable-pprof=true",
+		"--max-concurrent-requests=16",
+		"--sentry-dsn=",
+		"--sentry-environment=dev",
+		"--sentry-traces-sample-rate=0.5",
 		"--log-level=debug",
 	}, io.Discard)
 	if err != nil {
@@ -54,14 +65,20 @@ func TestParseFlagsOverrides(t *testing.T) {
 	if cfg.transport != "http" || cfg.host != "127.0.0.1" || cfg.port != 9090 || cfg.defaultFormat != format.FormatMarkdown {
 		t.Fatalf("unexpected core overrides: %+v", cfg)
 	}
-	if cfg.httpTimeout != 5*time.Second || cfg.httpRetries != 2 || cfg.cacheTTL != 0 || cfg.cacheMaxEntries != 100 {
+	if cfg.httpTimeout != 5*time.Second || cfg.httpRetries != 2 || cfg.cacheTTL != 0 || cfg.cacheMaxEntries != 100 || cfg.cacheMaxBytes != 1048576 {
 		t.Fatalf("unexpected client overrides: %+v", cfg)
 	}
 	if len(cfg.corsAllowedOrigins) != 2 || cfg.corsAllowedOrigins[0] != "https://a.mx" || cfg.corsAllowedOrigins[1] != "https://b.mx" {
 		t.Fatalf("unexpected CORS origins: %#v", cfg.corsAllowedOrigins)
 	}
-	if cfg.rateLimitPerSec != 10.5 || cfg.maxRequestBodyBytes != 2048 || !cfg.enableMetrics || !cfg.enablePprof || cfg.logLevel != slog.LevelDebug {
-		t.Fatalf("unexpected observability/security overrides: %+v", cfg)
+	if len(cfg.trustedProxies) != 2 {
+		t.Fatalf("expected 2 trusted proxies, got %#v", cfg.trustedProxies)
+	}
+	if cfg.rateLimitPerSec != 10.5 || cfg.maxRequestBodyBytes != 2048 || cfg.maxConcurrentRequests != 16 || cfg.logLevel != slog.LevelDebug {
+		t.Fatalf("unexpected security overrides: %+v", cfg)
+	}
+	if cfg.sentryEnvironment != "dev" || cfg.sentrySampleRate != 0.5 {
+		t.Fatalf("unexpected sentry overrides: %+v", cfg)
 	}
 }
 
@@ -74,15 +91,24 @@ func TestParseFlagsErrors(t *testing.T) {
 		{name: "bad transport", args: []string{"--transport=ws"}, want: "--transport"},
 		{name: "port zero", args: []string{"--port=0"}, want: "--port"},
 		{name: "port too high", args: []string{"--port=70000"}, want: "--port"},
+		{name: "bad datamx scheme", args: []string{"--datamx-url=file:///etc/passwd"}, want: "--datamx-url"},
+		{name: "datamx userinfo", args: []string{"--datamx-url=https://u:p@datamx.io"}, want: "credenciales"},
+		{name: "datamx no host", args: []string{"--datamx-url=https://"}, want: "host"},
 		{name: "non-positive timeout", args: []string{"--http-timeout=0s"}, want: "--http-timeout"},
 		{name: "zero retries", args: []string{"--http-retries=0"}, want: "--http-retries"},
 		{name: "negative cache ttl", args: []string{"--cache-ttl=-1s"}, want: "--cache-ttl"},
 		{name: "negative cache max", args: []string{"--cache-max-entries=-1"}, want: "--cache-max-entries"},
+		{name: "negative cache bytes", args: []string{"--cache-max-bytes=-1"}, want: "--cache-max-bytes"},
 		{name: "negative rate limit", args: []string{"--rate-limit=-0.1"}, want: "--rate-limit"},
+		{name: "invalid trusted proxy", args: []string{"--trusted-proxies=not-an-ip"}, want: "--trusted-proxies"},
 		{name: "non-positive max body", args: []string{"--max-request-body-bytes=0"}, want: "--max-request-body-bytes"},
+		{name: "zero max concurrent", args: []string{"--max-concurrent-requests=0"}, want: "--max-concurrent-requests"},
+		{name: "sample rate too low", args: []string{"--sentry-traces-sample-rate=-0.1"}, want: "--sentry-traces-sample-rate"},
+		{name: "sample rate too high", args: []string{"--sentry-traces-sample-rate=1.5"}, want: "--sentry-traces-sample-rate"},
 		{name: "bad format", args: []string{"--format=xml"}, want: "formato no soportado"},
 		{name: "bad log level", args: []string{"--log-level=trace"}, want: "--log-level"},
-		{name: "unknown flag", args: []string{"--unknown=1"}, want: "flag provided"},
+		{name: "removed enable-metrics", args: []string{"--enable-metrics"}, want: "flag provided"},
+		{name: "removed enable-pprof", args: []string{"--enable-pprof"}, want: "flag provided"},
 	}
 
 	for _, tc := range cases {
