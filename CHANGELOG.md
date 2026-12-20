@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Opt-in local dev JSONL trace logging (`--query-log-file` / `MCP_QUERY_LOG_FILE` and `--upstream-log-file` / `MCP_UPSTREAM_LOG_FILE`, enabled by default in `make dev` under gitignored `logs/mcp-queries.jsonl` and `logs/upstream-api.jsonl`) with shared `request_id` correlation across all MCP methods and upstream API/preview requests (including retries and cache hits, excluding `/readyz` probes).
 - Federated multi-portal CKAN v3 catalog (`internal/tools/portals.go`) integrating 15 verified Mexican open-data portals (`datamx`, `imss`, `cdmx`, `ciudadanos_cdmx`, `infocdmx`, `coahuila`, `jalisco` subpath `/datos-abiertos`, `nl`, `qroo`, `slp`, `sonora` with `package_search?rows=0` health path, `veracruz_mun`, `xalapa`, `observatoriogeo`, and `unison`).
 - New `listar_portales` MCP tool (`openWorldHint: false`) supporting `toon`, `json`, and `markdown`.
 - Optional `portal` parameter (with dynamic JSON Schema `enum`) on `buscar_conjuntos_datos`, `obtener_conjunto_datos`, and `previsualizar_recurso`.

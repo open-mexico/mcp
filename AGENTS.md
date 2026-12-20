@@ -22,8 +22,8 @@ make help
 # Build static-style binary to ./bin/mcp-mexico
 make build
 
-# Start local dev server (127.0.0.1:8080, race detector, debug logs, MCP Inspector CORS, curl hints)
-# Supports DEV_TRANSPORT=http|stdio, DEV_HOST, PORT, DEV_FORMAT, DEV_PORTALS, DEV_LOG_LEVEL, DEV_CACHE_TTL
+# Start local dev server (127.0.0.1:8080, race detector, debug logs, MCP Inspector CORS, JSONL trace files in ./logs/, curl hints)
+# Supports DEV_TRANSPORT=http|stdio, DEV_HOST, PORT, DEV_FORMAT, DEV_PORTALS, DEV_LOG_LEVEL, DEV_CACHE_TTL, DEV_QUERY_LOG, DEV_UPSTREAM_LOG
 make dev
 
 # Start 100% offline dev server backed by a local mock CKAN API
@@ -58,7 +58,7 @@ make docker-build
 ```text
 cmd/mcp-mexico/          CLI flag parsing (main.go), fail-fast URL/CIDR validation, Sentry init, slog->stderr, wiring, tests
 internal/server/         MCP server setup, Sentry HTTP/tool tracing & panic recovery, draining stdio (stdio.go), LRU rate limit/CORS/concurrency/headers (observability.go)
-internal/telemetry/      Optional Sentry SDK init, PII/header/query scrubbing, quota-safe upstream error classifier (sentry.go)
+internal/telemetry/      Optional Sentry SDK init, PII/header/query scrubbing, quota-safe upstream error classifier (sentry.go), concurrency-safe JSONL writer for local dev trace logs (devlog.go)
 internal/client/         Reusable HTTP GET client (TLS 1.2+, retries, timeouts, redirect limits, SSRF-safe FetchPrefix, Sentry spans), entry+byte-bounded LRU+TTL cache (cache.go), cache telemetry (telemetry.go)
 internal/format/         Zero-dependency output formatters: toon (default), json, markdown
 internal/tools/          Open-data providers (portals.go catalog, datamx.go federated/single CKAN search & detail, datamx_preview.go multi-portal preview) with Unicode/URL sanitization and strict validation
@@ -92,7 +92,7 @@ Package DAG: `internal/format` → none; `internal/client` → `sentry-go`; `int
   - `/healthz`: `handleHealthz`
 - Keeping `rateLimit` and `originAndCORS` before `sentryHTTP` protects Performance Tracing quota from `429`/`403` floods.
 - `http.Server` sets `ReadHeaderTimeout: 10s`, `ReadTimeout: 15s`, `WriteTimeout`, `IdleTimeout: 60s`, `MaxHeaderBytes: 64 KiB`, `MaxRequestBodyBytes: 1 MiB` (mirrored into `stdio` `MaxLineLength`, clamped against `math.MaxInt`), and `BaseContext` tied to the server lifecycle context.
-- CLI supports `--healthcheck` (exits `0`/`1` against local `/healthz` with zero `stdout` output, used by Docker `HEALTHCHECK`) and 12-Factor env defaults: `PORT`, `MCP_TRANSPORT`, `MCP_HOST`, `MCP_FORMAT`, `MCP_PORTALS`, `MCP_LOG_LEVEL`, `MCP_LOG_FORMAT`, `DATAMX_BASE_URL`, `SENTRY_DSN`, `SENTRY_ENVIRONMENT`, `SENTRY_TRACES_SAMPLE_RATE`.
+- CLI supports `--healthcheck` (exits `0`/`1` against local `/healthz` with zero `stdout` output, used by Docker `HEALTHCHECK`) and 12-Factor env defaults: `PORT`, `MCP_TRANSPORT`, `MCP_HOST`, `MCP_FORMAT`, `MCP_PORTALS`, `MCP_LOG_LEVEL`, `MCP_LOG_FORMAT`, `MCP_QUERY_LOG_FILE`, `MCP_UPSTREAM_LOG_FILE`, `DATAMX_BASE_URL`, `SENTRY_DSN`, `SENTRY_ENVIRONMENT`, `SENTRY_TRACES_SAMPLE_RATE`.
 - `ipRateLimiter` uses IPv6 `/64` bucketing and O(1) LRU eviction (never global fail-closed lockout). Only trust `X-Forwarded-For` when the immediate TCP peer matches `--trusted-proxies`.
 - `GET /readyz` caches and coalesces upstream probes (`ReadinessCheck` and/or `ReadinessChecks`) for `5s` (`ReadinessCacheTTL`) to prevent DDoS amplification.
 - Any `http.ResponseWriter` wrapper around `/mcp` must implement `http.Flusher`, `Unwrap() http.ResponseWriter`, intercept `Write([]byte)` to track `wroteHeader`, and guard `WriteHeader` against duplicate calls.

@@ -190,7 +190,7 @@ make help
 Comandos útiles de desarrollo y verificación:
 
 ```bash
-# Servidor local en modo desarrollo (127.0.0.1:8080, race detector, debug logs, CORS y comandos curl)
+# Servidor local en modo desarrollo (127.0.0.1:8080, race detector, debug logs, CORS, comandos curl y trazas JSONL en ./logs/)
 make dev
 
 # Entorno local 100% offline respaldado por un mock CKAN local
@@ -370,6 +370,8 @@ Consulta `GET /api/3/action/resource_show?id=<recurso_id>` (con auto-resolución
 | `--sentry-traces-sample-rate` | `0.1` | Env: `SENTRY_TRACES_SAMPLE_RATE`. Tasa de muestreo de traces (`0`–`1`). |
 | `--log-level` | `info` | Env: `MCP_LOG_LEVEL`. Nivel de log en `stderr`: `debug`, `info`, `warn`, `error`. |
 | `--log-format` | `text` | Env: `MCP_LOG_FORMAT`. Formato de log en `stderr`: `text` o `json`. |
+| `--query-log-file` | `""` | Env: `MCP_QUERY_LOG_FILE`. Archivo JSONL opcional para registrar entradas y salidas de todos los métodos MCP con `request_id` (activado por defecto en `make dev` en `logs/mcp-queries.jsonl`). |
+| `--upstream-log-file` | `""` | Env: `MCP_UPSTREAM_LOG_FILE`. Archivo JSONL opcional para registrar peticiones/respuestas a APIs externas, descargas de preview y `cache_hit` correlacionados por `request_id` (activado por defecto en `make dev` en `logs/upstream-api.jsonl`; excluye `/readyz`). |
 
 ### Preguntas frecuentes (FAQ)
 
