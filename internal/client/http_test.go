@@ -1,14 +1,17 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 type samplePayload struct {
@@ -219,5 +222,240 @@ func TestClientRespectsTimeoutAndContextCancellation(t *testing.T) {
 	cancel()
 	if err := c.GetJSON(ctx, srv.URL, &out); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got: %v", err)
+	}
+}
+
+func TestClientBodyTooLargeDoesNotRetry(t *testing.T) {
+	var hits atomic.Int32
+	oversized := bytes.Repeat([]byte("a"), maxBodyBytes+16)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(oversized)
+	}))
+	defer srv.Close()
+
+	c := New(Options{
+		Timeout:     5 * time.Second,
+		MaxAttempts: 3,
+		BaseBackoff: 5 * time.Millisecond,
+	})
+
+	var out samplePayload
+	err := c.GetJSON(context.Background(), srv.URL, &out)
+	if !errors.Is(err, ErrBodyTooLarge) {
+		t.Fatalf("expected ErrBodyTooLarge, got: %v", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 attempt without retry on body limit exceeded, got %d", hits.Load())
+	}
+}
+
+func TestClientTimeoutDoesNotRetry(t *testing.T) {
+	var hits atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		select {
+		case <-time.After(500 * time.Millisecond):
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+
+	c := New(Options{
+		Timeout:     50 * time.Millisecond,
+		MaxAttempts: 3,
+		BaseBackoff: 5 * time.Millisecond,
+	})
+
+	var out samplePayload
+	err := c.GetJSON(context.Background(), srv.URL, &out)
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("expected ErrTimeout, got: %v", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 attempt without retry on timeout, got %d", hits.Load())
+	}
+}
+
+func TestParseRetryAfterHTTPDateFloorAndSeconds(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+
+	if got := parseRetryAfter("", now); got != 0 {
+		t.Errorf("empty: got %v, want 0", got)
+	}
+	if got := parseRetryAfter("-5", now); got != 0 {
+		t.Errorf("negative seconds: got %v, want 0", got)
+	}
+	if got := parseRetryAfter("3", now); got != 3*time.Second {
+		t.Errorf("seconds: got %v, want 3s", got)
+	}
+	// HTTP-date only 300ms in the future should be floored to 1s.
+	nearFuture := now.Add(300 * time.Millisecond).Format(http.TimeFormat)
+	// Truncation to second in http.TimeFormat means now.Add(1s) - now.Add(600ms) = 400ms.
+	base := now.Add(600 * time.Millisecond)
+	if got := parseRetryAfter(now.Add(1*time.Second).Format(http.TimeFormat), base); got != minHTTPDateRetryAfter {
+		t.Errorf("near future HTTP-date: got %v, want %v (nearFuture=%s)", got, minHTTPDateRetryAfter, nearFuture)
+	}
+	// HTTP-date 5s in the future preserves duration.
+	if got := parseRetryAfter(now.Add(5*time.Second).Format(http.TimeFormat), now); got != 5*time.Second {
+		t.Errorf("future HTTP-date: got %v, want 5s", got)
+	}
+	// Past HTTP-date returns 0.
+	if got := parseRetryAfter(now.Add(-2*time.Second).Format(http.TimeFormat), now); got != 0 {
+		t.Errorf("past HTTP-date: got %v, want 0", got)
+	}
+}
+
+func TestClientGetJSONConditionalAndTelemetry(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path == "/fail" {
+			_, _ = w.Write([]byte(`{"ok":false,"value":"err"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"value":"cached"}`))
+	}))
+	defer srv.Close()
+
+	c := New(Options{
+		Timeout:         2 * time.Second,
+		MaxAttempts:     1,
+		CacheTTL:        time.Minute,
+		CacheMaxEntries: 10,
+	})
+
+	// When shouldCache returns false, response must not be cached.
+	var p samplePayload
+	ctx, tel := WithCacheTelemetry(context.Background())
+	hit, err := c.GetJSONConditional(ctx, srv.URL+"/fail", &p, func() bool { return p.OK })
+	if err != nil || hit {
+		t.Fatalf("first fail call: hit=%v err=%v", hit, err)
+	}
+	hit, err = c.GetJSONConditional(ctx, srv.URL+"/fail", &p, func() bool { return p.OK })
+	if err != nil || hit {
+		t.Fatalf("second fail call should miss cache: hit=%v err=%v", hit, err)
+	}
+	if hits.Load() != 2 || tel.Misses() != 2 || tel.Hits() != 0 {
+		t.Fatalf("unexpected fail telemetry: upstream_hits=%d tel_hits=%d tel_misses=%d", hits.Load(), tel.Hits(), tel.Misses())
+	}
+
+	// When shouldCache returns true, second call hits cache.
+	ctx2, tel2 := WithCacheTelemetry(context.Background())
+	hit, err = c.GetJSONConditional(ctx2, srv.URL+"/ok", &p, func() bool { return p.OK })
+	if err != nil || hit {
+		t.Fatalf("first ok call: hit=%v err=%v", hit, err)
+	}
+	hit, err = c.GetJSONConditional(ctx2, srv.URL+"/ok", &p, func() bool { return p.OK })
+	if err != nil || !hit {
+		t.Fatalf("second ok call should hit cache: hit=%v err=%v", hit, err)
+	}
+	if hits.Load() != 3 || tel2.Hits() != 1 || tel2.Misses() != 1 {
+		t.Fatalf("unexpected ok telemetry: upstream_hits=%d tel_hits=%d tel_misses=%d", hits.Load(), tel2.Hits(), tel2.Misses())
+	}
+}
+
+func TestHTTPErrorAndInvalidJSONSentinel(t *testing.T) {
+	e1 := &HTTPError{StatusCode: 500, URL: "https://example.com"}
+	if got := e1.Error(); got != "http 500 from https://example.com" {
+		t.Fatalf("unexpected HTTPError without snippet: %q", got)
+	}
+	e2 := &HTTPError{StatusCode: 400, URL: "https://example.com", BodySnippet: "bad request"}
+	if got := e2.Error(); got != "http 400 from https://example.com: bad request" {
+		t.Fatalf("unexpected HTTPError with snippet: %q", got)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`not-json`))
+	}))
+	defer srv.Close()
+
+	c := New(Options{MaxAttempts: 1})
+	var p samplePayload
+	if err := c.GetJSON(context.Background(), srv.URL, &p); !errors.Is(err, ErrInvalidJSON) {
+		t.Fatalf("expected ErrInvalidJSON, got %v", err)
+	}
+}
+
+func TestSnippetRuneSafeUTF8(t *testing.T) {
+	input := strings.Repeat("áéíóú🚇", 20)
+	got := snippet([]byte(input), 10)
+	if !utf8.ValidString(got) {
+		t.Fatalf("snippet produced invalid UTF-8: %q", got)
+	}
+	if !strings.HasSuffix(got, "...") {
+		t.Fatalf("expected ellipsis suffix, got %q", got)
+	}
+	withoutEllipsis := strings.TrimSuffix(got, "...")
+	if utf8.RuneCountInString(withoutEllipsis) != 10 {
+		t.Fatalf("expected 10 runes before ellipsis, got %d (%q)", utf8.RuneCountInString(withoutEllipsis), withoutEllipsis)
+	}
+}
+
+func TestFetchPrefixSSRFAndTruncation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		_, _ = w.Write([]byte("col1,col2\n1,2\n3,4\n5,6\n"))
+	}))
+	defer srv.Close()
+
+	// Default client blocks loopback and metadata IPs.
+	safeClient := New(Options{Timeout: 2 * time.Second})
+	for _, blockedURL := range []string{
+		srv.URL,
+		"http://127.0.0.1:80/secret",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://[::1]:80/secret",
+		"file:///etc/passwd",
+	} {
+		if _, _, _, err := safeClient.FetchPrefix(context.Background(), blockedURL, 1024); !errors.Is(err, ErrUnsafeURL) {
+			t.Errorf("FetchPrefix(%q): expected ErrUnsafeURL, got %v", blockedURL, err)
+		}
+	}
+
+	// Test client allowing private hosts verifies bounded prefix reading.
+	testClient := New(Options{
+		Timeout:                  2 * time.Second,
+		AllowPrivatePreviewHosts: true,
+	})
+	data, truncated, ct, err := testClient.FetchPrefix(context.Background(), srv.URL, 12)
+	if err != nil {
+		t.Fatalf("FetchPrefix failed: %v", err)
+	}
+	if !truncated || len(data) != 12 {
+		t.Fatalf("expected truncated=true len=12, got truncated=%v len=%d data=%q", truncated, len(data), data)
+	}
+	if !strings.Contains(ct, "text/csv") {
+		t.Fatalf("unexpected content type: %q", ct)
+	}
+
+	fullData, truncated, _, err := testClient.FetchPrefix(context.Background(), srv.URL, 1024)
+	if err != nil || truncated || !strings.Contains(string(fullData), "5,6") {
+		t.Fatalf("expected full read, got truncated=%v err=%v data=%q", truncated, err, fullData)
+	}
+
+	if err := testClient.CheckEndpoint(context.Background(), srv.URL); err != nil {
+		t.Fatalf("CheckEndpoint failed: %v", err)
+	}
+	if _, _, _, err := testClient.FetchPrefix(context.Background(), srv.URL, 0); err == nil {
+		t.Fatal("expected error for zero maxBytes")
+	}
+}
+
+func TestIsBlockedIP(t *testing.T) {
+	if !isBlockedIP(netip.Addr{}) {
+		t.Error("expected invalid addr to be blocked")
+	}
+	for _, s := range []string{"127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fe80::1"} {
+		if !isBlockedIP(netip.MustParseAddr(s)) {
+			t.Errorf("expected %s to be blocked", s)
+		}
+	}
+	if isBlockedIP(netip.MustParseAddr("1.1.1.1")) {
+		t.Error("expected public IP 1.1.1.1 to be allowed")
 	}
 }

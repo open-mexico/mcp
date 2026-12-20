@@ -72,6 +72,10 @@ func TestQuoteTOON(t *testing.T) {
 func TestTOONWriter(t *testing.T) {
 	var w TOONWriter
 	w.WriteField("fuente", "datamx.io")
+	w.WriteOptionalField("vacio", "   ")
+	w.WriteOptionalField("org", "INEGI")
+	w.WriteBool("hay_mas", true)
+	w.WriteBool("truncado", false)
 	w.WriteInt("total", 2)
 	w.WriteInlineList("etiquetas", []string{"movilidad", "transporte, publico"})
 	w.WriteInlineList("vacias", nil)
@@ -83,6 +87,9 @@ func TestTOONWriter(t *testing.T) {
 
 	want := strings.Join([]string{
 		"fuente: datamx.io",
+		"org: INEGI",
+		"hay_mas: true",
+		"truncado: false",
 		"total: 2",
 		`etiquetas[2]: movilidad,"transporte, publico"`,
 		"vacias[0]:",
@@ -94,6 +101,26 @@ func TestTOONWriter(t *testing.T) {
 
 	if got := w.String(); got != want {
 		t.Fatalf("TOON mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, want)
+	}
+}
+
+func TestValidValuesAndMarkdownEdgeCases(t *testing.T) {
+	vals := ValidValues()
+	if len(vals) != 3 || vals[0] != "toon" || vals[1] != "json" || vals[2] != "markdown" {
+		t.Fatalf("unexpected ValidValues: %#v", vals)
+	}
+
+	var empty strings.Builder
+	WriteMarkdownTable(&empty, nil, [][]string{{"a"}})
+	if empty.Len() != 0 {
+		t.Fatalf("expected empty output for empty headers, got %q", empty.String())
+	}
+
+	var shortRow strings.Builder
+	WriteMarkdownTable(&shortRow, []string{"Col1", "Col2"}, [][]string{{"only-one"}})
+	want := "| Col1 | Col2 |\n| --- | --- |\n| only-one |  |\n"
+	if shortRow.String() != want {
+		t.Fatalf("short row mismatch:\nGOT:  %q\nWANT: %q", shortRow.String(), want)
 	}
 }
 

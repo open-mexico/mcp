@@ -72,6 +72,26 @@ func (w *TOONWriter) WriteField(key, val string) {
 	w.b.WriteByte('\n')
 }
 
+// WriteOptionalField writes a scalar string field only when val is non-empty after trimming whitespace.
+func (w *TOONWriter) WriteOptionalField(key, val string) {
+	if strings.TrimSpace(val) == "" {
+		return
+	}
+	w.WriteField(key, val)
+}
+
+// WriteBool writes a boolean scalar field as `key: true` or `key: false`.
+func (w *TOONWriter) WriteBool(key string, val bool) {
+	w.b.WriteString(key)
+	w.b.WriteString(": ")
+	if val {
+		w.b.WriteString("true")
+	} else {
+		w.b.WriteString("false")
+	}
+	w.b.WriteByte('\n')
+}
+
 // WriteInt writes an integer scalar field as `key: N`.
 func (w *TOONWriter) WriteInt(key string, val int) {
 	w.b.WriteString(key)

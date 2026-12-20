@@ -8,10 +8,14 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -28,21 +32,37 @@ const (
 	// DefaultUserAgent is sent when no custom User-Agent is provided.
 	DefaultUserAgent = "mcp-mexico/dev"
 
-	maxBodyBytes    = 10 << 20 // 10 MiB safety cap per response
-	maxSnippetBytes = 512
-	maxRetryAfter   = 10 * time.Second
+	maxBodyBytes          = 10 << 20 // 10 MiB safety cap per response
+	maxSnippetRunes       = 256
+	maxRetryAfter         = 10 * time.Second
+	minHTTPDateRetryAfter = 1 * time.Second
+	maxPreviewRedirects   = 3
 )
+
+var (
+	// ErrBodyTooLarge indicates an upstream HTTP response exceeded the maximum allowed size.
+	ErrBodyTooLarge = errors.New("response body exceeds size limit")
+	// ErrInvalidJSON indicates an upstream HTTP response body could not be decoded as JSON.
+	ErrInvalidJSON = errors.New("invalid json response")
+	// ErrTimeout indicates an upstream HTTP request timed out.
+	ErrTimeout = errors.New("upstream request timed out")
+	// ErrUnsafeURL indicates a target URL failed scheme or SSRF validation checks.
+	ErrUnsafeURL = errors.New("unsafe or disallowed target url")
+)
+
+var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
 
 // Options configures a resilient HTTP Client with retry and in-memory caching.
 type Options struct {
-	Timeout         time.Duration
-	MaxAttempts     int
-	BaseBackoff     time.Duration
-	UserAgent       string
-	CacheTTL        time.Duration
-	CacheMaxEntries int
-	Logger          *slog.Logger
-	HTTPClient      *http.Client
+	Timeout                  time.Duration
+	MaxAttempts              int
+	BaseBackoff              time.Duration
+	UserAgent                string
+	CacheTTL                 time.Duration
+	CacheMaxEntries          int
+	Logger                   *slog.Logger
+	HTTPClient               *http.Client
+	AllowPrivatePreviewHosts bool
 }
 
 // HTTPError represents a non-2xx HTTP response returned by an upstream API.
@@ -61,12 +81,16 @@ func (e *HTTPError) Error() string {
 
 // Client is a reusable HTTP GET client with timeouts, retries, and LRU+TTL caching.
 type Client struct {
-	httpClient  *http.Client
-	cache       *Cache
-	logger      *slog.Logger
-	maxAttempts int
-	baseBackoff time.Duration
-	userAgent   string
+	httpClient               *http.Client
+	previewClient            *http.Client
+	cache                    *Cache
+	logger                   *slog.Logger
+	timeout                  time.Duration
+	maxAttempts              int
+	baseBackoff              time.Duration
+	userAgent                string
+	allowPrivatePreviewHosts bool
+	now                      func() time.Time
 }
 
 // New constructs a Client using the provided options with sensible defaults.
@@ -101,23 +125,142 @@ func New(opts Options) *Client {
 		httpClient = &http.Client{Timeout: timeout}
 	}
 
+	previewClient := newPreviewHTTPClient(timeout, opts.AllowPrivatePreviewHosts)
+
 	return &Client{
-		httpClient:  httpClient,
-		cache:       NewCache(opts.CacheTTL, opts.CacheMaxEntries),
-		logger:      logger,
-		maxAttempts: maxAttempts,
-		baseBackoff: baseBackoff,
-		userAgent:   userAgent,
+		httpClient:               httpClient,
+		previewClient:            previewClient,
+		cache:                    NewCache(opts.CacheTTL, opts.CacheMaxEntries),
+		logger:                   logger,
+		timeout:                  timeout,
+		maxAttempts:              maxAttempts,
+		baseBackoff:              baseBackoff,
+		userAgent:                userAgent,
+		allowPrivatePreviewHosts: opts.AllowPrivatePreviewHosts,
+		now:                      time.Now,
 	}
+}
+
+func newPreviewHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client {
+	dialer := &net.Dialer{
+		Timeout:   timeout,
+		KeepAlive: 15 * time.Second,
+	}
+
+	transport := &http.Transport{
+		Proxy:                 nil, // prevent proxy bypass of destination IP validation
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          32,
+		IdleConnTimeout:       30 * time.Second,
+		TLSHandshakeTimeout:   timeout,
+		ResponseHeaderTimeout: timeout,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if allowPrivate {
+				return dialer.DialContext(ctx, network, addr)
+			}
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, fmt.Errorf("%w: invalid address %q", ErrUnsafeURL, addr)
+			}
+			ipAddr, err := resolvePublicIP(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ipAddr.String(), port))
+		},
+	}
+
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxPreviewRedirects {
+				return fmt.Errorf("%w: too many redirects (max %d)", ErrUnsafeURL, maxPreviewRedirects)
+			}
+			return validatePreviewURL(req.URL)
+		},
+	}
+}
+
+func validatePreviewURL(u *url.URL) error {
+	if u == nil {
+		return fmt.Errorf("%w: empty url", ErrUnsafeURL)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("%w: unsupported scheme %q", ErrUnsafeURL, u.Scheme)
+	}
+	if strings.TrimSpace(u.Hostname()) == "" {
+		return fmt.Errorf("%w: missing host", ErrUnsafeURL)
+	}
+	return nil
+}
+
+func resolvePublicIP(ctx context.Context, host string) (netip.Addr, error) {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if isBlockedIP(addr) {
+			return netip.Addr{}, fmt.Errorf("%w: disallowed IP address", ErrUnsafeURL)
+		}
+		return addr.Unmap(), nil
+	}
+
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("resolve host %q: %w", host, err)
+	}
+	if len(addrs) == 0 {
+		return netip.Addr{}, fmt.Errorf("%w: host resolved to no addresses", ErrUnsafeURL)
+	}
+
+	var firstAllowed netip.Addr
+	for _, a := range addrs {
+		parsed, ok := netip.AddrFromSlice(a.IP)
+		if !ok {
+			return netip.Addr{}, fmt.Errorf("%w: invalid resolved IP", ErrUnsafeURL)
+		}
+		if isBlockedIP(parsed) {
+			return netip.Addr{}, fmt.Errorf("%w: host resolves to disallowed IP address", ErrUnsafeURL)
+		}
+		if !firstAllowed.IsValid() {
+			firstAllowed = parsed.Unmap()
+		}
+	}
+	if !firstAllowed.IsValid() {
+		return netip.Addr{}, fmt.Errorf("%w: no usable public IP address", ErrUnsafeURL)
+	}
+	return firstAllowed, nil
+}
+
+func isBlockedIP(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return true
+	}
+	addr = addr.Unmap()
+	return addr.IsLoopback() ||
+		addr.IsPrivate() ||
+		addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() ||
+		addr.IsMulticast() ||
+		addr.IsUnspecified() ||
+		cgnatPrefix.Contains(addr)
 }
 
 // GetJSON fetches rawURL and unmarshals the JSON response into dst.
 // Successful valid JSON responses are cached in memory by rawURL.
 func (c *Client) GetJSON(ctx context.Context, rawURL string, dst any) error {
+	_, err := c.GetJSONConditional(ctx, rawURL, dst, nil)
+	return err
+}
+
+// GetJSONConditional fetches rawURL, unmarshals JSON into dst, and caches the raw body
+// only when shouldCache is nil or returns true after decoding.
+// It reports whether the response was served from cache and records the lookup in ctx telemetry.
+func (c *Client) GetJSONConditional(ctx context.Context, rawURL string, dst any, shouldCache func() bool) (bool, error) {
 	if cached, ok := c.cache.Get(rawURL); ok {
 		if err := json.Unmarshal(cached, dst); err == nil {
+			RecordCacheStatus(ctx, true)
 			c.logger.Debug("cache hit", "url", rawURL)
-			return nil
+			return true, nil
 		}
 		// Remove corrupt entry and refetch cleanly.
 		c.cache.Delete(rawURL)
@@ -126,15 +269,85 @@ func (c *Client) GetJSON(ctx context.Context, rawURL string, dst any) error {
 
 	body, err := c.fetchWithRetry(ctx, rawURL)
 	if err != nil {
-		return err
+		RecordCacheStatus(ctx, false)
+		return false, err
 	}
 
 	if err := json.Unmarshal(body, dst); err != nil {
-		return fmt.Errorf("decode json from %s: %w", rawURL, err)
+		RecordCacheStatus(ctx, false)
+		return false, fmt.Errorf("%w: decode json from %s: %v", ErrInvalidJSON, rawURL, err)
 	}
 
-	c.cache.Set(rawURL, body)
-	return nil
+	if shouldCache == nil || shouldCache() {
+		c.cache.Set(rawURL, body)
+	}
+	RecordCacheStatus(ctx, false)
+	return false, nil
+}
+
+// CheckEndpoint performs a single uncached GET request and verifies a 2xx status code.
+func (c *Client) CheckEndpoint(ctx context.Context, rawURL string) error {
+	_, _, _, err := c.doOnce(ctx, rawURL)
+	return err
+}
+
+// FetchPrefix performs an SSRF-protected GET request reading at most maxBytes from the response body.
+// It returns the bytes read, whether the body exceeded maxBytes (truncated), and the Content-Type header.
+func (c *Client) FetchPrefix(ctx context.Context, rawURL string, maxBytes int64) ([]byte, bool, string, error) {
+	if maxBytes <= 0 {
+		return nil, false, "", fmt.Errorf("maxBytes must be greater than 0")
+	}
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return nil, false, "", fmt.Errorf("%w: invalid url", ErrUnsafeURL)
+	}
+	if err := validatePreviewURL(parsed); err != nil {
+		return nil, false, "", err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, false, "", fmt.Errorf("build preview request: %w", err)
+	}
+	req.Header.Set("User-Agent", c.userAgent)
+
+	resp, err := c.previewClient.Do(req)
+	if err != nil {
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+			return nil, false, "", ctx.Err()
+		}
+		if errors.Is(err, ErrUnsafeURL) {
+			return nil, false, "", err
+		}
+		if isTimeoutError(err) {
+			return nil, false, "", fmt.Errorf("%w: %v", ErrTimeout, err)
+		}
+		return nil, false, "", fmt.Errorf("preview request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, false, resp.Header.Get("Content-Type"), &HTTPError{
+			StatusCode:  resp.StatusCode,
+			URL:         parsed.String(),
+			BodySnippet: snippet(body, maxSnippetRunes),
+		}
+	}
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil && len(data) == 0 {
+		if isTimeoutError(err) {
+			return nil, false, resp.Header.Get("Content-Type"), fmt.Errorf("%w: %v", ErrTimeout, err)
+		}
+		return nil, false, resp.Header.Get("Content-Type"), fmt.Errorf("read preview body: %w", err)
+	}
+
+	truncated := int64(len(data)) > maxBytes
+	if truncated {
+		data = data[:maxBytes]
+	}
+	return data, truncated, resp.Header.Get("Content-Type"), nil
 }
 
 func (c *Client) fetchWithRetry(ctx context.Context, rawURL string) ([]byte, error) {
@@ -187,12 +400,24 @@ func (c *Client) doOnce(ctx context.Context, rawURL string) ([]byte, bool, time.
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 			return nil, false, 0, err
 		}
+		if isTimeoutError(err) {
+			return nil, false, 0, fmt.Errorf("%w: request %s: %v", ErrTimeout, rawURL, err)
+		}
 		return nil, true, 0, fmt.Errorf("request %s: %w", rawURL, err)
 	}
 	defer resp.Body.Close()
 
 	body, err := readBodyLimited(resp.Body, maxBodyBytes)
 	if err != nil {
+		if errors.Is(err, ErrBodyTooLarge) {
+			return nil, false, 0, fmt.Errorf("read body from %s: %w", rawURL, err)
+		}
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+			return nil, false, 0, err
+		}
+		if isTimeoutError(err) {
+			return nil, false, 0, fmt.Errorf("%w: read body from %s: %v", ErrTimeout, rawURL, err)
+		}
 		return nil, true, 0, fmt.Errorf("read body from %s: %w", rawURL, err)
 	}
 
@@ -203,14 +428,22 @@ func (c *Client) doOnce(ctx context.Context, rawURL string) ([]byte, bool, time.
 	httpErr := &HTTPError{
 		StatusCode:  resp.StatusCode,
 		URL:         rawURL,
-		BodySnippet: snippet(body, maxSnippetBytes),
+		BodySnippet: snippet(body, maxSnippetRunes),
 	}
 
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-		return nil, true, parseRetryAfter(resp.Header.Get("Retry-After")), httpErr
+		return nil, true, parseRetryAfter(resp.Header.Get("Retry-After"), c.now()), httpErr
 	}
 
 	return nil, false, 0, httpErr
+}
+
+func isTimeoutError(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
 }
 
 func (c *Client) computeDelay(attempt int, retryAfter time.Duration) time.Duration {
@@ -247,12 +480,12 @@ func readBodyLimited(r io.Reader, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("response body exceeds %d bytes limit", limit)
+		return nil, fmt.Errorf("%w (%d bytes)", ErrBodyTooLarge, limit)
 	}
 	return data, nil
 }
 
-func parseRetryAfter(val string) time.Duration {
+func parseRetryAfter(val string, now time.Time) time.Duration {
 	val = strings.TrimSpace(val)
 	if val == "" {
 		return 0
@@ -264,21 +497,25 @@ func parseRetryAfter(val string) time.Duration {
 		return time.Duration(secs) * time.Second
 	}
 	if t, err := http.ParseTime(val); err == nil {
-		if d := time.Until(t); d > 0 {
+		if d := t.Sub(now); d > 0 {
+			if d < minHTTPDateRetryAfter {
+				return minHTTPDateRetryAfter
+			}
 			return d
 		}
 	}
 	return 0
 }
 
-func snippet(b []byte, maxBytes int) string {
+func snippet(b []byte, maxRunes int) string {
 	s := strings.TrimSpace(string(b))
 	if s == "" {
 		return ""
 	}
 	s = strings.Join(strings.Fields(s), " ")
-	if len(s) <= maxBytes {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
 		return s
 	}
-	return s[:maxBytes] + "..."
+	runes := []rune(s)
+	return string(runes[:maxRunes]) + "..."
 }
