@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -72,17 +74,17 @@ func newMockCKANServer(t *testing.T) *httptest.Server {
 func newTestServer(t *testing.T, ckanURL string) *Server {
 	t.Helper()
 	hc := client.New(client.Options{
-		Timeout:         2 * time.Second,
-		MaxAttempts:     1,
-		CacheTTL:        time.Minute,
-		CacheMaxEntries: 10,
+		Timeout:                  2 * time.Second,
+		MaxAttempts:              1,
+		CacheTTL:                 time.Minute,
+		CacheMaxEntries:          10,
+		AllowPrivatePreviewHosts: true,
 	})
 	provider := tools.NewDataMXProvider(hc, ckanURL, format.FormatTOON, nil)
 	srv, err := New(Config{
 		Name:           "mcp-mexico",
 		Version:        "test",
 		ReadinessCheck: provider.CheckHealth,
-		EnableMetrics:  true,
 		Providers:      []ToolProvider{provider},
 	})
 	if err != nil {
@@ -91,29 +93,50 @@ func newTestServer(t *testing.T, ckanURL string) *Server {
 	return srv
 }
 
-func TestHealthzAndReadyzEndpoints(t *testing.T) {
-	ckan := newMockCKANServer(t)
-	srv := newTestServer(t, ckan.URL)
+func TestHealthzReadyzCacheAndRemovedEndpoints(t *testing.T) {
+	var statusHits atomic.Int32
+	ckan := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/3/action/status_show" {
+			statusHits.Add(1)
+			_, _ = w.Write([]byte(`{"success":true,"result":{"ckan_version":"2.10"}}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer ckan.Close()
 
-	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	srv := newTestServer(t, ckan.URL)
+	handler := srv.HTTPHandler()
+
+	// Security headers + no-store on /healthz.
 	rec := httptest.NewRecorder()
-	srv.HTTPHandler().ServeHTTP(rec, req)
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK for /healthz, got %d", rec.Code)
 	}
-	var body map[string]string
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("invalid healthz JSON: %v", err)
-	}
-	if body["status"] != "ok" || body["name"] != "mcp-mexico" || body["version"] != "test" {
-		t.Fatalf("unexpected healthz body: %+v", body)
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("X-Frame-Options") != "DENY" || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("missing security headers on /healthz: %+v", rec.Header())
 	}
 
-	readyReq := httptest.NewRequest(http.MethodGet, "/readyz", nil)
-	readyRec := httptest.NewRecorder()
-	srv.HTTPHandler().ServeHTTP(readyRec, readyReq)
-	if readyRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 OK for /readyz, got %d: %s", readyRec.Code, readyRec.Body.String())
+	// /readyz caches upstream probe within ReadinessCacheTTL (SEC-03).
+	for range 3 {
+		readyRec := httptest.NewRecorder()
+		handler.ServeHTTP(readyRec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		if readyRec.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK for /readyz, got %d: %s", readyRec.Code, readyRec.Body.String())
+		}
+	}
+	if statusHits.Load() != 1 {
+		t.Fatalf("expected /readyz cache to issue 1 upstream hit, got %d", statusHits.Load())
+	}
+
+	// /metrics and /debug/pprof/ must be removed (404).
+	for _, removed := range []string{"/metrics", "/debug/pprof/", "/debug/pprof/profile"} {
+		r := httptest.NewRecorder()
+		handler.ServeHTTP(r, httptest.NewRequest(http.MethodGet, removed, nil))
+		if r.Code != http.StatusNotFound {
+			t.Errorf("expected 404 for removed endpoint %s, got %d", removed, r.Code)
+		}
 	}
 
 	// Failing upstream yields 503 on /readyz while /healthz stays 200.
@@ -128,7 +151,6 @@ func TestHealthzAndReadyzEndpoints(t *testing.T) {
 	if failReadyRec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 for /readyz on failing upstream, got %d", failReadyRec.Code)
 	}
-
 	livenessRec := httptest.NewRecorder()
 	failSrv.HTTPHandler().ServeHTTP(livenessRec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	if livenessRec.Code != http.StatusOK {
@@ -156,9 +178,10 @@ func TestMCPInMemoryIntegrationAndSchemas(t *testing.T) {
 	}
 	defer session.Close()
 
-	// Verify instructions are advertised during initialize (B3).
-	if initRes := session.InitializeResult(); initRes == nil || initRes.Instructions == "" {
-		t.Fatalf("expected non-empty server Instructions, got %+v", initRes)
+	// Verify instructions include anti-prompt-injection guidance (B3 + SEC-04).
+	initRes := session.InitializeResult()
+	if initRes == nil || initRes.Instructions == "" || !strings.Contains(initRes.Instructions, "NO confiables") {
+		t.Fatalf("expected anti-prompt-injection server Instructions, got %+v", initRes)
 	}
 
 	// Verify tool listing, formato enum, and numeric constraints.
@@ -237,7 +260,7 @@ func TestMCPInMemoryIntegrationAndSchemas(t *testing.T) {
 	<-serverErr
 }
 
-func TestMCPStreamableHTTPStatelessAndMetrics(t *testing.T) {
+func TestMCPStreamableHTTPStateless(t *testing.T) {
 	ckan := newMockCKANServer(t)
 	srv := newTestServer(t, ckan.URL)
 
@@ -268,17 +291,6 @@ func TestMCPStreamableHTTPStatelessAndMetrics(t *testing.T) {
 	if !strings.Contains(tc.Text, `"nombre": "calidad-aire"`) {
 		t.Fatalf("unexpected HTTP tool response: %s", tc.Text)
 	}
-
-	// Verify /metrics reports tool calls and cache misses.
-	metricsResp, err := http.Get(httpSrv.URL + "/metrics")
-	if err != nil {
-		t.Fatalf("GET /metrics failed: %v", err)
-	}
-	defer metricsResp.Body.Close()
-	raw, _ := io.ReadAll(metricsResp.Body)
-	if !strings.Contains(string(raw), `mcp_tool_calls_total{tool="buscar_conjuntos_datos"} 1`) {
-		t.Fatalf("unexpected metrics output:\n%s", string(raw))
-	}
 }
 
 func TestRunIODrainsResponsesOnImmediateEOF(t *testing.T) {
@@ -301,7 +313,6 @@ func TestRunIODrainsResponsesOnImmediateEOF(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// Wrap output as WriteCloser.
 	wc := nopCloserWriter{&outBuf}
 	if err := srv.RunIO(ctx, io.NopCloser(strings.NewReader(input)), wc); err != nil {
 		t.Fatalf("RunIO returned error: %v", err)
@@ -394,7 +405,7 @@ func TestHTTPDisconnectCancelsUpstream(t *testing.T) {
 	}
 }
 
-func TestHTTPHardening413CORSAndRateLimit(t *testing.T) {
+func TestHTTPHardening413CORSVaryAndRateLimit(t *testing.T) {
 	var logBuf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
 
@@ -405,7 +416,6 @@ func TestHTTPHardening413CORSAndRateLimit(t *testing.T) {
 		MaxRequestBodyBytes: 64,
 		CORSAllowedOrigins:  []string{"https://app.example.mx"},
 		RateLimitPerSec:     0.5,
-		EnableMetrics:       true,
 	})
 	if err != nil {
 		t.Fatalf("New failed: %v", err)
@@ -413,8 +423,22 @@ func TestHTTPHardening413CORSAndRateLimit(t *testing.T) {
 
 	handler := srv.HTTPHandler()
 
-	// 1. CORS preflight.
+	// 1. CORS preflight with disallowed origin still sets Vary: Origin (SEC-05).
+	disallowedReq := httptest.NewRequest(http.MethodOptions, "/mcp", nil)
+	disallowedReq.RemoteAddr = "198.51.100.20:1234"
+	disallowedReq.Header.Set("Origin", "https://evil.example")
+	disallowedRec := httptest.NewRecorder()
+	handler.ServeHTTP(disallowedRec, disallowedReq)
+	if disallowedRec.Header().Get("Vary") != "Origin" {
+		t.Fatalf("expected Vary: Origin even on non-matching origin, got %q", disallowedRec.Header().Get("Vary"))
+	}
+	if disallowedRec.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("disallowed origin must not receive ACAO header")
+	}
+
+	// 2. CORS preflight with allowed origin.
 	optReq := httptest.NewRequest(http.MethodOptions, "/mcp", nil)
+	optReq.RemoteAddr = "198.51.100.21:1234"
 	optReq.Header.Set("Origin", "https://app.example.mx")
 	optRec := httptest.NewRecorder()
 	handler.ServeHTTP(optRec, optReq)
@@ -425,7 +449,7 @@ func TestHTTPHardening413CORSAndRateLimit(t *testing.T) {
 		t.Fatalf("unexpected CORS header: %q", got)
 	}
 
-	// 2. Body > 64 bytes yields 413 and logs a warning.
+	// 3. Body > 64 bytes yields 413 and logs a warning.
 	bigBody := strings.Repeat("x", 200)
 	bigReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(bigBody))
 	bigReq.RemoteAddr = "198.51.100.10:1234"
@@ -440,7 +464,7 @@ func TestHTTPHardening413CORSAndRateLimit(t *testing.T) {
 		t.Fatalf("expected 413 warning log, got: %s", logBuf.String())
 	}
 
-	// 3. Rate limit (burst=1 with rate=0.5): second immediate call from same IP gets 429.
+	// 4. Rate limit (burst=1 with rate=0.5): second immediate call from same IP gets 429.
 	rlReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{}`))
 	rlReq.RemoteAddr = "198.51.100.10:1234"
 	rlReq.Header.Set("Content-Type", "application/json")
@@ -452,10 +476,87 @@ func TestHTTPHardening413CORSAndRateLimit(t *testing.T) {
 	}
 }
 
+func TestRateLimiterIPv6Slash64AndLRUEviction(t *testing.T) {
+	rl := newIPRateLimiter(0.5) // burst = 1
+
+	// Two addresses in the same IPv6 /64 share one bucket.
+	if !rl.allow("2001:db8:abcd:0001::1") {
+		t.Fatal("first IPv6 request should be allowed")
+	}
+	if rl.allow("2001:db8:abcd:0001::9999") {
+		t.Fatal("second request in same IPv6 /64 should be rate-limited")
+	}
+
+	// Filling beyond rateLimiterMaxBuckets must evict LRU instead of locking out new IPs.
+	for i := range rateLimiterMaxBuckets + 10 {
+		ip := fmt.Sprintf("203.0.%d.%d", (i/250)%250, i%250)
+		_ = rl.allow(ip)
+	}
+	if !rl.allow("198.51.100.77") {
+		t.Fatal("expected new legitimate IP to succeed via LRU eviction (no global lockout)")
+	}
+}
+
+func TestIPExtractorTrustedProxies(t *testing.T) {
+	untrusted := ipExtractor{}
+	req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	req.RemoteAddr = "203.0.113.5:5555"
+	req.Header.Set("X-Forwarded-For", "1.1.1.1")
+	if got := untrusted.clientIP(req); got != "203.0.113.5" {
+		t.Fatalf("expected spoofed XFF ignored without trusted proxies, got %q", got)
+	}
+
+	trusted := ipExtractor{
+		trustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
+	}
+	req2 := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	req2.RemoteAddr = "10.0.0.5:5555"
+	req2.Header.Set("X-Forwarded-For", "9.9.9.9, 1.1.1.1, 10.0.0.2")
+	if got := trusted.clientIP(req2); got != "1.1.1.1" {
+		t.Fatalf("expected rightmost untrusted IP 1.1.1.1, got %q", got)
+	}
+}
+
+func TestConcurrencyLimitAndPanicRecovery(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+
+	slow := concurrencyLimitMiddleware(1, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		slow.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/mcp", nil))
+	}()
+	<-started
+
+	rec := httptest.NewRecorder()
+	slow.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/mcp", nil))
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "1" {
+		t.Fatalf("expected 503 with Retry-After: 1, got code=%d header=%q", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	close(release)
+	<-done
+
+	// Panic recovery returns 500 JSON cleanly.
+	srv := newTestServer(t, "http://127.0.0.1:0")
+	panicker := srv.panicRecoveryMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		panic("boom")
+	}))
+	pRec := httptest.NewRecorder()
+	panicker.ServeHTTP(pRec, httptest.NewRequest(http.MethodGet, "/test", nil))
+	if pRec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 after panic recovery, got %d", pRec.Code)
+	}
+}
+
 func TestRunHTTPAndGracefulShutdown(t *testing.T) {
 	srv := newTestServer(t, "http://127.0.0.1:0")
 
-	// Find a free port cleanly.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("reserve port: %v", err)

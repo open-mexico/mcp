@@ -1,124 +1,16 @@
 package server
 
 import (
-	"fmt"
+	"container/list"
+	"encoding/json"
 	"math"
 	"net"
 	"net/http"
-	"slices"
+	"net/netip"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
-
-type toolMetric struct {
-	calls      int64
-	errors     int64
-	durationMS int64
-}
-
-// Metrics collects lightweight Prometheus-compatible counters without external dependencies.
-type Metrics struct {
-	mu          sync.Mutex
-	tools       map[string]*toolMetric
-	cacheHits   atomic.Int64
-	cacheMisses atomic.Int64
-	http413     atomic.Int64
-	http429     atomic.Int64
-}
-
-func newMetrics() *Metrics {
-	return &Metrics{
-		tools: make(map[string]*toolMetric),
-	}
-}
-
-func (m *Metrics) recordTool(name string, duration time.Duration, isErr bool, cacheHits, cacheMisses int) {
-	if m == nil {
-		return
-	}
-	m.mu.Lock()
-	tm, ok := m.tools[name]
-	if !ok {
-		tm = &toolMetric{}
-		m.tools[name] = tm
-	}
-	tm.calls++
-	if isErr {
-		tm.errors++
-	}
-	tm.durationMS += duration.Milliseconds()
-	m.mu.Unlock()
-
-	if cacheHits > 0 {
-		m.cacheHits.Add(int64(cacheHits))
-	}
-	if cacheMisses > 0 {
-		m.cacheMisses.Add(int64(cacheMisses))
-	}
-}
-
-func (m *Metrics) recordHTTP413() {
-	if m != nil {
-		m.http413.Add(1)
-	}
-}
-
-func (m *Metrics) recordHTTP429() {
-	if m != nil {
-		m.http429.Add(1)
-	}
-}
-
-// ServeHTTP renders metrics in Prometheus text exposition format 0.0.4.
-func (m *Metrics) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-
-	var b strings.Builder
-	b.WriteString("# HELP mcp_tool_calls_total Total MCP tool calls.\n")
-	b.WriteString("# TYPE mcp_tool_calls_total counter\n")
-	b.WriteString("# HELP mcp_tool_errors_total Total MCP tool calls returning an error.\n")
-	b.WriteString("# TYPE mcp_tool_errors_total counter\n")
-	b.WriteString("# HELP mcp_tool_duration_ms_sum Cumulative MCP tool call duration in milliseconds.\n")
-	b.WriteString("# TYPE mcp_tool_duration_ms_sum counter\n")
-
-	m.mu.Lock()
-	names := make([]string, 0, len(m.tools))
-	for name := range m.tools {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	for _, name := range names {
-		tm := m.tools[name]
-		escaped := escapePromLabel(name)
-		fmt.Fprintf(&b, "mcp_tool_calls_total{tool=%q} %d\n", escaped, tm.calls)
-		fmt.Fprintf(&b, "mcp_tool_errors_total{tool=%q} %d\n", escaped, tm.errors)
-		fmt.Fprintf(&b, "mcp_tool_duration_ms_sum{tool=%q} %d\n", escaped, tm.durationMS)
-	}
-	m.mu.Unlock()
-
-	b.WriteString("# HELP mcp_cache_hits_total Total upstream HTTP cache hits.\n")
-	b.WriteString("# TYPE mcp_cache_hits_total counter\n")
-	fmt.Fprintf(&b, "mcp_cache_hits_total %d\n", m.cacheHits.Load())
-
-	b.WriteString("# HELP mcp_cache_misses_total Total upstream HTTP cache misses.\n")
-	b.WriteString("# TYPE mcp_cache_misses_total counter\n")
-	fmt.Fprintf(&b, "mcp_cache_misses_total %d\n", m.cacheMisses.Load())
-
-	b.WriteString("# HELP mcp_http_rejections_total Total HTTP requests rejected by safety limits.\n")
-	b.WriteString("# TYPE mcp_http_rejections_total counter\n")
-	fmt.Fprintf(&b, "mcp_http_rejections_total{status=\"413\"} %d\n", m.http413.Load())
-	fmt.Fprintf(&b, "mcp_http_rejections_total{status=\"429\"} %d\n", m.http429.Load())
-
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(b.String()))
-}
-
-func escapePromLabel(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, "\n", `\n`, `"`, `\"`)
-	return r.Replace(s)
-}
 
 const (
 	rateLimiterMaxBuckets = 4096
@@ -126,16 +18,20 @@ const (
 )
 
 type rateBucket struct {
+	key      string
 	tokens   float64
 	lastSeen time.Time
 }
 
+// ipRateLimiter is a thread-safe per-IP token bucket with IPv6 /64 bucketing
+// and O(1) LRU eviction so attackers cannot trigger a global lockout.
 type ipRateLimiter struct {
 	mu      sync.Mutex
 	rate    float64
 	burst   float64
 	now     func() time.Time
-	buckets map[string]*rateBucket
+	buckets map[string]*list.Element
+	order   *list.List // front = most recently used, back = least recently used
 }
 
 func newIPRateLimiter(ratePerSec float64) *ipRateLimiter {
@@ -144,62 +40,165 @@ func newIPRateLimiter(ratePerSec float64) *ipRateLimiter {
 		rate:    ratePerSec,
 		burst:   burst,
 		now:     time.Now,
-		buckets: make(map[string]*rateBucket),
+		buckets: make(map[string]*list.Element),
+		order:   list.New(),
 	}
 }
 
-func (l *ipRateLimiter) allow(ip string) bool {
+func (l *ipRateLimiter) allow(rawIP string) bool {
 	if l == nil || l.rate <= 0 {
 		return true
 	}
 
+	key := normalizeRateLimitKey(rawIP)
 	now := l.now()
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	b, ok := l.buckets[ip]
-	if !ok {
-		if len(l.buckets) >= rateLimiterMaxBuckets {
-			l.evictStaleLocked(now)
+	if elem, ok := l.buckets[key]; ok {
+		b := elem.Value.(*rateBucket)
+		elapsed := now.Sub(b.lastSeen).Seconds()
+		if elapsed > 0 {
+			b.tokens = math.Min(l.burst, b.tokens+elapsed*l.rate)
+			b.lastSeen = now
 		}
-		if len(l.buckets) >= rateLimiterMaxBuckets {
-			// Still at capacity; deny rather than growing unboundedly.
+		l.order.MoveToFront(elem)
+		if b.tokens < 1 {
 			return false
 		}
-		l.buckets[ip] = &rateBucket{
-			tokens:   l.burst - 1,
-			lastSeen: now,
-		}
+		b.tokens--
 		return true
 	}
 
-	elapsed := now.Sub(b.lastSeen).Seconds()
-	if elapsed > 0 {
-		b.tokens = math.Min(l.burst, b.tokens+elapsed*l.rate)
-		b.lastSeen = now
+	if len(l.buckets) >= rateLimiterMaxBuckets {
+		l.evictStaleLocked(now)
 	}
-	if b.tokens < 1 {
-		return false
+	for len(l.buckets) >= rateLimiterMaxBuckets {
+		back := l.order.Back()
+		if back == nil {
+			break
+		}
+		l.removeElementLocked(back)
 	}
-	b.tokens--
+
+	elem := l.order.PushFront(&rateBucket{
+		key:      key,
+		tokens:   l.burst - 1,
+		lastSeen: now,
+	})
+	l.buckets[key] = elem
 	return true
 }
 
 func (l *ipRateLimiter) evictStaleLocked(now time.Time) {
-	for ip, b := range l.buckets {
+	for elem := l.order.Back(); elem != nil; {
+		prev := elem.Prev()
+		b := elem.Value.(*rateBucket)
 		if now.Sub(b.lastSeen) > rateLimiterIdleTTL {
-			delete(l.buckets, ip)
+			l.removeElementLocked(elem)
 		}
+		elem = prev
 	}
 }
 
-func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil && host != "" {
-		return host
+func (l *ipRateLimiter) removeElementLocked(elem *list.Element) {
+	l.order.Remove(elem)
+	b := elem.Value.(*rateBucket)
+	delete(l.buckets, b.key)
+}
+
+func normalizeRateLimitKey(rawIP string) string {
+	addr, err := netip.ParseAddr(strings.TrimSpace(rawIP))
+	if err != nil {
+		return rawIP
 	}
-	return r.RemoteAddr
+	addr = addr.Unmap()
+	if addr.Is6() {
+		return netip.PrefixFrom(addr, 64).Masked().String()
+	}
+	return addr.String()
+}
+
+// ipExtractor resolves the client IP while honoring X-Forwarded-For only when
+// the immediate TCP peer belongs to a configured trusted proxy CIDR.
+type ipExtractor struct {
+	trustedProxies []netip.Prefix
+}
+
+func (e ipExtractor) clientIP(r *http.Request) string {
+	peerRaw := r.RemoteAddr
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && host != "" {
+		peerRaw = host
+	}
+	peerAddr, err := netip.ParseAddr(strings.TrimSpace(peerRaw))
+	if err != nil {
+		return peerRaw
+	}
+	peerAddr = peerAddr.Unmap()
+
+	if !e.isTrusted(peerAddr) {
+		return peerAddr.String()
+	}
+
+	xff := r.Header.Get("X-Forwarded-For")
+	if xff == "" {
+		return peerAddr.String()
+	}
+	parts := strings.Split(xff, ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		candidate := strings.TrimSpace(parts[i])
+		addr, err := netip.ParseAddr(candidate)
+		if err != nil {
+			continue
+		}
+		addr = addr.Unmap()
+		if !e.isTrusted(addr) {
+			return addr.String()
+		}
+	}
+	return peerAddr.String()
+}
+
+func (e ipExtractor) isTrusted(addr netip.Addr) bool {
+	for _, prefix := range e.trustedProxies {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func securityHeadersMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func concurrencyLimitMiddleware(maxConcurrent int, next http.Handler) http.Handler {
+	if maxConcurrent <= 0 {
+		return next
+	}
+	sem := make(chan struct{}, maxConcurrent)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+			next.ServeHTTP(w, r)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"error": "servidor ocupado; intenta nuevamente en unos segundos",
+			})
+		}
+	})
 }
 
 func corsMiddleware(allowedOrigins []string, next http.Handler) http.Handler {
@@ -221,6 +220,11 @@ func corsMiddleware(allowedOrigins []string, next http.Handler) http.Handler {
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Always advertise Vary: Origin when using an allowlist to prevent proxy cache poisoning.
+		if len(exact) > 0 {
+			w.Header().Add("Vary", "Origin")
+		}
+
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
 		matched := ""
 		if origin != "" {
@@ -228,7 +232,6 @@ func corsMiddleware(allowedOrigins []string, next http.Handler) http.Handler {
 				matched = "*"
 			} else if _, ok := exact[origin]; ok {
 				matched = origin
-				w.Header().Add("Vary", "Origin")
 			}
 		}
 

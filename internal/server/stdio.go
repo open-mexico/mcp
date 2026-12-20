@@ -23,15 +23,17 @@ func (nopCloserWriter) Close() error { return nil }
 // drainingIOTransport wraps an mcp.IOTransport so that EOF on stdin waits for
 // in-flight JSON-RPC call responses to be written before propagating EOF to the SDK.
 type drainingIOTransport struct {
-	reader       io.ReadCloser
-	writer       io.WriteCloser
-	drainTimeout time.Duration
+	reader        io.ReadCloser
+	writer        io.WriteCloser
+	drainTimeout  time.Duration
+	maxLineLength int
 }
 
 func (t *drainingIOTransport) Connect(ctx context.Context) (mcp.Connection, error) {
 	inner, err := (&mcp.IOTransport{
-		Reader: t.reader,
-		Writer: t.writer,
+		Reader:        t.reader,
+		Writer:        t.writer,
+		MaxLineLength: t.maxLineLength,
 	}).Connect(ctx)
 	if err != nil {
 		return nil, err
@@ -127,9 +129,10 @@ func (c *drainingIOConn) SessionID() string {
 func (s *Server) RunIO(ctx context.Context, r io.ReadCloser, w io.WriteCloser) error {
 	s.logger.Info("starting mcp server", "transport", "stdio", "name", s.name, "version", s.version)
 	err := s.mcp.Run(ctx, &drainingIOTransport{
-		reader:       r,
-		writer:       w,
-		drainTimeout: defaultStdioDrainTimeout,
+		reader:        r,
+		writer:        w,
+		drainTimeout:  defaultStdioDrainTimeout,
+		maxLineLength: int(s.maxRequestBodyBytes),
 	})
 	if errors.Is(err, context.Canceled) {
 		return nil
