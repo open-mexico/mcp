@@ -16,6 +16,7 @@ import (
 func TestParseFlagsDefaultsAndEnv(t *testing.T) {
 	t.Setenv("PORT", "9091")
 	t.Setenv("DATAMX_BASE_URL", "https://ckan.example.mx/")
+	t.Setenv("MCP_PORTALS", "cdmx, IMSS")
 	t.Setenv("SENTRY_DSN", "https://key@sentry.example.mx/1")
 	t.Setenv("SENTRY_ENVIRONMENT", "staging")
 	t.Setenv("SENTRY_TRACES_SAMPLE_RATE", "0.25")
@@ -29,6 +30,12 @@ func TestParseFlagsDefaultsAndEnv(t *testing.T) {
 	}
 	if cfg.datamxURL != "https://ckan.example.mx" {
 		t.Fatalf("expected env DATAMX_BASE_URL override trimmed, got %q", cfg.datamxURL)
+	}
+	if len(cfg.portalIDs) != 2 || cfg.portalIDs[0] != "cdmx" || cfg.portalIDs[1] != "imss" {
+		t.Fatalf("expected env MCP_PORTALS [cdmx imss], got %#v", cfg.portalIDs)
+	}
+	if cfg.federatedTimeout != 8*time.Second {
+		t.Fatalf("expected default federatedTimeout 8s, got %v", cfg.federatedTimeout)
 	}
 	if cfg.cacheMaxBytes != client.DefaultCacheMaxBytes || cfg.maxConcurrentRequests != defaultMaxConcurrentRequests {
 		t.Fatalf("unexpected safety defaults: %+v", cfg)
@@ -45,6 +52,8 @@ func TestParseFlagsOverrides(t *testing.T) {
 		"--port=9090",
 		"--format=markdown",
 		"--datamx-url=https://datos.test",
+		"--portals=datamx,jalisco,datamx",
+		"--federated-timeout=4s",
 		"--http-timeout=5s",
 		"--http-retries=2",
 		"--cache-ttl=0",
@@ -68,6 +77,9 @@ func TestParseFlagsOverrides(t *testing.T) {
 	}
 	if cfg.httpTimeout != 5*time.Second || cfg.httpRetries != 2 || cfg.cacheTTL != 0 || cfg.cacheMaxEntries != 100 || cfg.cacheMaxBytes != 1048576 {
 		t.Fatalf("unexpected client overrides: %+v", cfg)
+	}
+	if len(cfg.portalIDs) != 2 || cfg.portalIDs[0] != "datamx" || cfg.portalIDs[1] != "jalisco" || cfg.federatedTimeout != 4*time.Second {
+		t.Fatalf("unexpected portal overrides: ids=%#v timeout=%v", cfg.portalIDs, cfg.federatedTimeout)
 	}
 	if len(cfg.corsAllowedOrigins) != 2 || cfg.corsAllowedOrigins[0] != "https://a.mx" || cfg.corsAllowedOrigins[1] != "https://b.mx" {
 		t.Fatalf("unexpected CORS origins: %#v", cfg.corsAllowedOrigins)
@@ -95,6 +107,8 @@ func TestParseFlagsErrors(t *testing.T) {
 		{name: "bad datamx scheme", args: []string{"--datamx-url=file:///etc/passwd"}, want: "--datamx-url"},
 		{name: "datamx userinfo", args: []string{"--datamx-url=https://u:p@datamx.io"}, want: "credenciales"},
 		{name: "datamx no host", args: []string{"--datamx-url=https://"}, want: "host"},
+		{name: "unknown portal", args: []string{"--portals=cdmx,noexiste"}, want: "--portals"},
+		{name: "non-positive federated timeout", args: []string{"--federated-timeout=0s"}, want: "--federated-timeout"},
 		{name: "non-positive timeout", args: []string{"--http-timeout=0s"}, want: "--http-timeout"},
 		{name: "zero retries", args: []string{"--http-retries=0"}, want: "--http-retries"},
 		{name: "negative cache ttl", args: []string{"--cache-ttl=-1s"}, want: "--cache-ttl"},

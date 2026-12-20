@@ -38,6 +38,8 @@ type config struct {
 	port                  int
 	defaultFormat         format.Format
 	datamxURL             string
+	portalIDs             []string
+	federatedTimeout      time.Duration
 	httpTimeout           time.Duration
 	httpRetries           int
 	cacheTTL              time.Duration
@@ -110,16 +112,28 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Logger:          logger,
 	})
 
-	datamxProvider := tools.NewDataMXProvider(httpClient, cfg.datamxURL, cfg.defaultFormat, logger)
+	portals := tools.OverridePortalURL(tools.DefaultPortals(), "datamx", cfg.datamxURL)
+	if len(cfg.portalIDs) > 0 {
+		var err error
+		portals, err = tools.FilterPortals(portals, cfg.portalIDs)
+		if err != nil {
+			return fmt.Errorf("configuración inválida de portales: %w", err)
+		}
+	}
+	ckanProvider := tools.NewCKANProvider(httpClient, portals, tools.CKANOptions{
+		DefaultFormat:    cfg.defaultFormat,
+		FederatedTimeout: cfg.federatedTimeout,
+		Logger:           logger,
+	})
 
-	writeTimeout := max(60*time.Second, cfg.httpTimeout*2)
+	writeTimeout := max(60*time.Second, cfg.httpTimeout*2, cfg.federatedTimeout*2)
 
 	srv, err := server.New(server.Config{
 		Name:                  "mcp-mexico",
 		Version:               version,
 		Logger:                logger,
-		Providers:             []server.ToolProvider{datamxProvider},
-		ReadinessCheck:        datamxProvider.CheckHealth,
+		Providers:             []server.ToolProvider{ckanProvider},
+		ReadinessCheck:        ckanProvider.CheckHealth,
 		HTTPWriteTimeout:      writeTimeout,
 		MaxRequestBodyBytes:   cfg.maxRequestBodyBytes,
 		MaxConcurrentRequests: cfg.maxConcurrentRequests,
@@ -168,6 +182,7 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 	if defaultDataMXURL == "" {
 		defaultDataMXURL = tools.DefaultDataMXBaseURL
 	}
+	defaultPortalsRaw := strings.TrimSpace(os.Getenv("MCP_PORTALS"))
 	defaultSentryDSN := strings.TrimSpace(os.Getenv("SENTRY_DSN"))
 	defaultSentryEnv := strings.TrimSpace(os.Getenv("SENTRY_ENVIRONMENT"))
 	if defaultSentryEnv == "" {
@@ -188,7 +203,9 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 		host                  = fs.String("host", "", "Host de escucha en modo http (default: todas las interfaces)")
 		port                  = fs.Int("port", defaultPort, "Puerto de escucha en modo http (env: PORT)")
 		rawFormat             = fs.String("format", string(format.FormatTOON), "Formato de salida por defecto: toon, json o markdown")
-		datamxURL             = fs.String("datamx-url", defaultDataMXURL, "URL base de la instancia CKAN (env: DATAMX_BASE_URL)")
+		datamxURL             = fs.String("datamx-url", defaultDataMXURL, "URL base de la instancia CKAN principal datamx (env: DATAMX_BASE_URL)")
+		rawPortals            = fs.String("portals", defaultPortalsRaw, "IDs de portales CKAN a habilitar separados por coma (env: MCP_PORTALS; vacío = todos los portales)")
+		federatedTimeout      = fs.Duration("federated-timeout", tools.DefaultFederatedTimeout, "Timeout máximo para búsquedas y resoluciones federadas en múltiples portales")
 		httpTimeout           = fs.Duration("http-timeout", client.DefaultTimeout, "Timeout por petición HTTP hacia APIs externas")
 		httpRetries           = fs.Int("http-retries", client.DefaultMaxAttempts, "Número máximo de intentos HTTP ante errores transitorios (mínimo 1)")
 		cacheTTL              = fs.Duration("cache-ttl", client.DefaultCacheTTL, "TTL de la caché en memoria (0 para desactivar)")
@@ -220,6 +237,18 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 	validatedURL, err := validateBaseURL(*datamxURL)
 	if err != nil {
 		return config{}, fmt.Errorf("valor inválido para --datamx-url: %w", err)
+	}
+	var portalIDs []string
+	if trimmedPortals := strings.TrimSpace(*rawPortals); trimmedPortals != "" {
+		rawIDs := strings.Split(trimmedPortals, ",")
+		filtered, err := tools.FilterPortals(tools.DefaultPortals(), rawIDs)
+		if err != nil {
+			return config{}, fmt.Errorf("valor inválido para --portals: %w", err)
+		}
+		portalIDs = tools.ValidPortalIDs(filtered)
+	}
+	if *federatedTimeout <= 0 {
+		return config{}, fmt.Errorf("--federated-timeout debe ser mayor que 0")
 	}
 	if *httpTimeout <= 0 {
 		return config{}, fmt.Errorf("--http-timeout debe ser mayor que 0")
@@ -283,6 +312,8 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 		port:                  *port,
 		defaultFormat:         outFmt,
 		datamxURL:             validatedURL,
+		portalIDs:             portalIDs,
+		federatedTimeout:      *federatedTimeout,
 		httpTimeout:           *httpTimeout,
 		httpRetries:           *httpRetries,
 		cacheTTL:              *cacheTTL,

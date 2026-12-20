@@ -19,6 +19,7 @@ import urllib.error
 import urllib.request
 
 EXPECTED_TOOLS = {
+    "listar_portales",
     "buscar_conjuntos_datos",
     "obtener_conjunto_datos",
     "previsualizar_recurso",
@@ -84,7 +85,10 @@ def assert_tools_payload(tools: list[dict[str, object]], context: str) -> None:
         assert ann.get("readOnlyHint") is True, f"{context}: tool {name} readOnlyHint != True"
         assert ann.get("idempotentHint") is True, f"{context}: tool {name} idempotentHint != True"
         assert ann.get("destructiveHint") is False, f"{context}: tool {name} destructiveHint != False"
-        assert ann.get("openWorldHint") is True, f"{context}: tool {name} openWorldHint != True"
+        expected_open_world = name != "listar_portales"
+        assert ann.get("openWorldHint") is expected_open_world, (
+            f"{context}: tool {name} openWorldHint != {expected_open_world}"
+        )
 
 
 def parse_mcp_body(raw: str, content_type: str) -> dict[str, object]:
@@ -110,6 +114,12 @@ def check_stdio(binary: str, mock_url: str) -> None:
         },
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "listar_portales", "arguments": {}},
+        },
     ]
     payload = "\n".join(json.dumps(r) for r in reqs) + "\n"
     proc = subprocess.Popen(
@@ -123,17 +133,20 @@ def check_stdio(binary: str, mock_url: str) -> None:
     assert proc.returncode == 0, f"stdio exited {proc.returncode}; stderr={err}"
 
     lines = [line for line in out.splitlines() if line.strip()]
-    assert len(lines) == 2, f"stdio expected 2 JSON-RPC lines, got {len(lines)}: {out!r}"
+    assert len(lines) == 3, f"stdio expected 3 JSON-RPC lines, got {len(lines)}: {out!r}"
     frames = [json.loads(line) for line in lines]
-    assert [f["id"] for f in frames] == [1, 2], f"unexpected stdio IDs: {frames}"
+    by_id = {f["id"]: f for f in frames}
+    assert set(by_id) == {1, 2, 3}, f"unexpected stdio IDs: {frames}"
 
-    caps = frames[0]["result"].get("capabilities", {})
+    caps = by_id[1]["result"].get("capabilities", {})
     assert "logging" not in caps, f"deprecated logging capability present: {caps}"
     tools_cap = caps.get("tools", {})
     assert not tools_cap.get("listChanged"), f"unexpected tools.listChanged=true: {caps}"
 
-    assert_tools_payload(frames[1]["result"]["tools"], "stdio")
-    print(f"stdio smoke OK: 2 JSON-RPC frames, {len(EXPECTED_TOOLS)} tools verified; stderr bytes={len(err)}")
+    assert_tools_payload(by_id[2]["result"]["tools"], "stdio")
+    list_text = by_id[3]["result"]["content"][0]["text"]
+    assert "total: 15" in list_text, f"stdio listar_portales expected 15 portals, got: {list_text!r}"
+    print(f"stdio smoke OK: 3 JSON-RPC frames, {len(EXPECTED_TOOLS)} tools + listar_portales (15) verified; stderr bytes={len(err)}")
 
 
 def http_request(
