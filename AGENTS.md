@@ -4,7 +4,7 @@ Open-source instructions for AI coding agents working on **`mcp-mexico`**. Keep 
 
 ## Project Overview & Tech Stack
 
-- **Purpose:** Go MCP (Model Context Protocol) server exposing 15 verified Mexican CKAN v3 open-data portals (`datamx.io`, IMSS, CDMX, Nuevo León, Jalisco, SLP, Sonora, Veracruz, Xalapa, Coahuila, Quintana Roo, CentroGeo, UNISON, etc.) via federated search and automatic multi-portal resolution to LLMs and AI agents.
+- **Purpose:** Single, continuously expanding Go MCP (Model Context Protocol) server designed to let LLMs and AI agents discover and query **all public open data published in Mexico from one unified server**. New Mexican open-data portals and public APIs (federal, state, municipal, autonomous bodies, academic, and statistical sources beyond CKAN) are added incrementally via modular `ToolProvider`s; the current active catalog integrates 15 verified Mexican CKAN v3 portals (`datamx.io`, IMSS, CDMX, Nuevo León, Jalisco, SLP, Sonora, Veracruz, Xalapa, Coahuila, Quintana Roo, CentroGeo, UNISON, etc.) via federated search and automatic multi-portal resolution.
 - **Module:** `github.com/open-mexico/mcp-mexico`
 - **Language:** Go `1.27` (MIT license)
 - **Direct Dependencies (minimal, zero web frameworks):**
@@ -136,6 +136,7 @@ Package DAG: `internal/format` → none; `internal/client` → `sentry-go`; `int
 - Route all application logs strictly to `os.Stderr`.
 - Support `toon`, `json`, and `markdown` outputs in every new tool.
 - Update `README.md`, `AGENTS.md`, and `CHANGELOG.md` in the same change when flags, endpoints, or architecture change. Follow `SECURITY.md` and `CONTRIBUTING.md`.
+- Frame `mcp-mexico` in docs, tool descriptions, and server metadata as a **single unified, continuously expanding MCP server for all Mexican public open data** — present currently integrated portals (e.g., the 15 CKAN v3 portals) as the active catalog in progress, never as a closed scope.
 
 ### Ask First
 - Adding any new external dependency to `go.mod`.
