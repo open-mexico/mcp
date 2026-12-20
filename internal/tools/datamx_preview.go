@@ -35,7 +35,8 @@ const (
 
 // PreviewResourceInput defines parameters for previsualizar_recurso.
 type PreviewResourceInput struct {
-	RecursoID string `json:"recurso_id" jsonschema:"UUID del recurso en datamx.io obtenido mediante obtener_conjunto_datos."`
+	RecursoID string `json:"recurso_id" jsonschema:"UUID del recurso obtenido mediante obtener_conjunto_datos."`
+	Portal    string `json:"portal,omitempty" jsonschema:"Identificador opcional del portal CKAN (obtenido con listar_portales). Si se omite, el servidor localiza automáticamente el recurso en todos los portales activos."`
 	Limite    *int   `json:"limite,omitempty" jsonschema:"Número máximo de filas a devolver (default 10, entre 1 y 50)."`
 	Inicio    *int   `json:"inicio,omitempty" jsonschema:"Fila inicial para paginación (default 0, mínimo 0)."`
 	Consulta  string `json:"consulta,omitempty" jsonschema:"Filtro de texto opcional (aplicado únicamente cuando el recurso tiene DataStore activo)."`
@@ -44,6 +45,7 @@ type PreviewResourceInput struct {
 
 // PreviewResourceOutput holds a bounded tabular preview of a CKAN resource.
 type PreviewResourceOutput struct {
+	Portal          string     `json:"portal"`
 	Fuente          string     `json:"fuente"`
 	RecursoID       string     `json:"recurso_id"`
 	Nombre          string     `json:"nombre"`
@@ -73,8 +75,35 @@ type ckanDatastoreField struct {
 	Type string `json:"type"`
 }
 
+func (p *DataMXProvider) fetchResourceFromPortal(ctx context.Context, portal CKANPortal, resID string) (ckanResource, bool, error) {
+	params := url.Values{}
+	params.Set("id", resID)
+	showURL := portal.BaseURL + "/api/3/action/resource_show?" + params.Encode()
+
+	var showResp ckanResponse[ckanResource]
+	if _, err := p.httpClient.GetJSONConditional(ctx, showURL, &showResp, func() bool { return showResp.Success }); err != nil {
+		var httpErr *client.HTTPError
+		if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
+			return ckanResource{}, true, nil
+		}
+		return ckanResource{}, false, err
+	}
+	if !showResp.Success {
+		if isCKANNotFoundError(showResp.Error) {
+			return ckanResource{}, true, nil
+		}
+		return ckanResource{}, false, fmt.Errorf("ckan api error: %s", extractCKANError(showResp.Error))
+	}
+	return showResp.Result, false, nil
+}
+
 func (p *DataMXProvider) handlePreviewResource(ctx context.Context, args PreviewResourceInput) *mcp.CallToolResult {
 	outFmt, err := format.Parse(args.Formato, p.defaultFormat)
+	if err != nil {
+		return toolError(err.Error())
+	}
+
+	targetPortal, hasPortal, err := p.resolveRequestedPortal(args.Portal)
 	if err != nil {
 		return toolError(err.Error())
 	}
@@ -114,32 +143,53 @@ func (p *DataMXProvider) handlePreviewResource(ctx context.Context, args Preview
 	}
 
 	// Step 1: Resolve resource metadata from CKAN (never accept arbitrary user URLs).
-	params := url.Values{}
-	params.Set("id", resID)
-	showURL := p.baseURL + "/api/3/action/resource_show?" + params.Encode()
-
-	var showResp ckanResponse[ckanResource]
-	if _, err := p.httpClient.GetJSONConditional(ctx, showURL, &showResp, func() bool { return showResp.Success }); err != nil {
-		var httpErr *client.HTTPError
-		if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
-			return toolError(fmt.Sprintf("no se encontró el recurso %q en datamx.io", resID))
+	var (
+		resolvedPortal CKANPortal
+		res            ckanResource
+	)
+	if hasPortal || len(p.portals) == 1 {
+		if !hasPortal {
+			targetPortal = p.portals[0]
 		}
-		telemetry.CaptureUpstreamError(ctx, "ckan.resource_show", err)
-		p.logger.Error("ckan resource_show failed", "url", client.RedactURL(showURL), "error", err)
-		return toolError(formatHTTPError("consultar metadatos del recurso en datamx.io", err))
-	}
-	if !showResp.Success {
-		return toolError(fmt.Sprintf("la API de datamx.io respondió con error: %s", extractCKANError(showResp.Error)))
+		fetched, notFound, fetchErr := p.fetchResourceFromPortal(ctx, targetPortal, resID)
+		if fetchErr != nil {
+			telemetry.CaptureUpstreamError(ctx, "ckan.resource_show", fetchErr)
+			p.logger.Error("ckan resource_show failed", "portal", targetPortal.ID, "url", client.RedactURL(targetPortal.BaseURL+"/api/3/action/resource_show"), "error", fetchErr)
+			return toolError(formatHTTPError("consultar metadatos del recurso en "+targetPortal.ID, fetchErr))
+		}
+		if notFound {
+			return toolError(fmt.Sprintf("no se encontró el recurso %q en %s", resID, targetPortal.ID))
+		}
+		resolvedPortal = targetPortal
+		res = fetched
+	} else {
+		resolved := resolveAcrossPortals(ctx, p.portals, p.federatedTimeout, p.federatedConcurrency, func(rCtx context.Context, pt CKANPortal) (ckanResource, bool, error) {
+			return p.fetchResourceFromPortal(rCtx, pt, resID)
+		})
+		if !resolved.found {
+			if resolved.notFoundCount == 0 && len(resolved.upstreamErrs) > 0 {
+				joined := errors.Join(resolved.upstreamErrs...)
+				telemetry.CaptureUpstreamError(ctx, "ckan.federated_resource_show", joined)
+				p.logger.Error("federated ckan resource_show failed across all portals", "resource_id", resID, "error", joined)
+				return toolError("no fue posible consultar los portales de datos abiertos para localizar el recurso")
+			}
+			msg := fmt.Sprintf("no se encontró el recurso %q en ninguno de los %d portales consultados", resID, len(p.portals))
+			if len(resolved.upstreamErrs) > 0 {
+				msg += fmt.Sprintf(" (%d portales no estuvieron disponibles)", len(resolved.upstreamErrs))
+			}
+			return toolError(msg)
+		}
+		resolvedPortal = resolved.portal
+		res = resolved.value
 	}
 
-	res := showResp.Result
 	res.URL = sanitizeExternalURL(res.URL)
 	normFmt := normalizeResourceFormat(res.Format)
 	name := truncateText(sanitizeUntrustedText(firstNonEmpty(res.Name, normFmt, res.ID), false), maxTitleRunes)
 
 	// Step 2: Prefer CKAN DataStore when active.
 	if res.DatastoreActive {
-		out, errMsg := p.previewFromDatastore(ctx, res, normFmt, name, limit, start, q)
+		out, errMsg := p.previewFromDatastore(ctx, resolvedPortal, res, normFmt, name, limit, start, q)
 		if errMsg != "" {
 			return toolError(errMsg)
 		}
@@ -159,9 +209,9 @@ func (p *DataMXProvider) handlePreviewResource(ctx context.Context, args Preview
 	var errMsg string
 	switch normFmt {
 	case "CSV", "TSV":
-		out, errMsg = p.previewFromCSV(ctx, res, normFmt, name, limit, start)
+		out, errMsg = p.previewFromCSV(ctx, resolvedPortal, res, normFmt, name, limit, start)
 	case "JSON", "GEOJSON":
-		out, errMsg = p.previewFromJSON(ctx, res, normFmt, name, limit, start)
+		out, errMsg = p.previewFromJSON(ctx, resolvedPortal, res, normFmt, name, limit, start)
 	default:
 		if normFmt == "" {
 			normFmt = "desconocido"
@@ -188,7 +238,7 @@ func (p *DataMXProvider) handlePreviewResource(ctx context.Context, args Preview
 	return textResult(rendered)
 }
 
-func (p *DataMXProvider) previewFromDatastore(ctx context.Context, res ckanResource, normFmt, name string, limit, start int, q string) (PreviewResourceOutput, string) {
+func (p *DataMXProvider) previewFromDatastore(ctx context.Context, portal CKANPortal, res ckanResource, normFmt, name string, limit, start int, q string) (PreviewResourceOutput, string) {
 	params := url.Values{}
 	params.Set("resource_id", res.ID)
 	params.Set("limit", strconv.Itoa(limit))
@@ -196,16 +246,16 @@ func (p *DataMXProvider) previewFromDatastore(ctx context.Context, res ckanResou
 	if q != "" {
 		params.Set("q", q)
 	}
-	endpoint := p.baseURL + "/api/3/action/datastore_search?" + params.Encode()
+	endpoint := portal.BaseURL + "/api/3/action/datastore_search?" + params.Encode()
 
 	var resp ckanResponse[ckanDatastoreResult]
 	if _, err := p.httpClient.GetJSONConditional(ctx, endpoint, &resp, func() bool { return resp.Success }); err != nil {
 		telemetry.CaptureUpstreamError(ctx, "ckan.datastore_search", err)
-		p.logger.Error("ckan datastore_search failed", "url", client.RedactURL(endpoint), "error", err)
+		p.logger.Error("ckan datastore_search failed", "portal", portal.ID, "url", client.RedactURL(endpoint), "error", err)
 		return PreviewResourceOutput{}, formatHTTPError("consultar el DataStore del recurso", err)
 	}
 	if !resp.Success {
-		return PreviewResourceOutput{}, fmt.Sprintf("el DataStore de datamx.io respondió con error: %s", extractCKANError(resp.Error))
+		return PreviewResourceOutput{}, fmt.Sprintf("el DataStore de %s respondió con error: %s", portal.ID, extractCKANError(resp.Error))
 	}
 
 	cols := make([]string, 0, len(resp.Result.Fields))
@@ -242,7 +292,8 @@ func (p *DataMXProvider) previewFromDatastore(ctx context.Context, res ckanResou
 	}
 
 	return PreviewResourceOutput{
-		Fuente:          p.baseURL,
+		Portal:          portal.ID,
+		Fuente:          portal.BaseURL,
 		RecursoID:       res.ID,
 		Nombre:          name,
 		Formato:         normFmt,
@@ -260,11 +311,11 @@ func (p *DataMXProvider) previewFromDatastore(ctx context.Context, res ckanResou
 	}, ""
 }
 
-func (p *DataMXProvider) previewFromCSV(ctx context.Context, res ckanResource, normFmt, name string, limit, start int) (PreviewResourceOutput, string) {
+func (p *DataMXProvider) previewFromCSV(ctx context.Context, portal CKANPortal, res ckanResource, normFmt, name string, limit, start int) (PreviewResourceOutput, string) {
 	data, truncated, contentType, err := p.httpClient.FetchPrefix(ctx, res.URL, previewMaxBytes)
 	if err != nil {
 		telemetry.CaptureUpstreamError(ctx, "preview.csv", err)
-		p.logger.Error("direct csv preview failed", "resource_id", res.ID, "url", client.RedactURL(res.URL), "error", err)
+		p.logger.Error("direct csv preview failed", "portal", portal.ID, "resource_id", res.ID, "url", client.RedactURL(res.URL), "error", err)
 		return PreviewResourceOutput{}, formatHTTPError("previsualizar el recurso CSV/TSV", err)
 	}
 	if isIncompatibleBinaryContentType(contentType) {
@@ -290,7 +341,8 @@ func (p *DataMXProvider) previewFromCSV(ctx context.Context, res ckanResource, n
 	if err != nil {
 		if errors.Is(err, io.EOF) {
 			return PreviewResourceOutput{
-				Fuente:        p.baseURL,
+				Portal:        portal.ID,
+				Fuente:        portal.BaseURL,
 				RecursoID:     res.ID,
 				Nombre:        name,
 				Formato:       normFmt,
@@ -360,7 +412,8 @@ func (p *DataMXProvider) previewFromCSV(ctx context.Context, res ckanResource, n
 	}
 
 	return PreviewResourceOutput{
-		Fuente:          p.baseURL,
+		Portal:          portal.ID,
+		Fuente:          portal.BaseURL,
 		RecursoID:       res.ID,
 		Nombre:          name,
 		Formato:         normFmt,
@@ -378,11 +431,11 @@ func (p *DataMXProvider) previewFromCSV(ctx context.Context, res ckanResource, n
 	}, ""
 }
 
-func (p *DataMXProvider) previewFromJSON(ctx context.Context, res ckanResource, normFmt, name string, limit, start int) (PreviewResourceOutput, string) {
+func (p *DataMXProvider) previewFromJSON(ctx context.Context, portal CKANPortal, res ckanResource, normFmt, name string, limit, start int) (PreviewResourceOutput, string) {
 	data, truncated, contentType, err := p.httpClient.FetchPrefix(ctx, res.URL, previewMaxBytes)
 	if err != nil {
 		telemetry.CaptureUpstreamError(ctx, "preview.json", err)
-		p.logger.Error("direct json preview failed", "resource_id", res.ID, "url", client.RedactURL(res.URL), "error", err)
+		p.logger.Error("direct json preview failed", "portal", portal.ID, "resource_id", res.ID, "url", client.RedactURL(res.URL), "error", err)
 		return PreviewResourceOutput{}, formatHTTPError("previsualizar el recurso JSON/GeoJSON", err)
 	}
 	if isIncompatibleBinaryContentType(contentType) {
@@ -424,7 +477,8 @@ func (p *DataMXProvider) previewFromJSON(ctx context.Context, res ckanResource, 
 	total := len(records)
 	if start >= total {
 		return PreviewResourceOutput{
-			Fuente:    p.baseURL,
+			Portal:    portal.ID,
+			Fuente:    portal.BaseURL,
 			RecursoID: res.ID,
 			Nombre:    name,
 			Formato:   normFmt,
@@ -473,7 +527,8 @@ func (p *DataMXProvider) previewFromJSON(ctx context.Context, res ckanResource, 
 	}
 
 	return PreviewResourceOutput{
-		Fuente:          p.baseURL,
+		Portal:          portal.ID,
+		Fuente:          portal.BaseURL,
 		RecursoID:       res.ID,
 		Nombre:          name,
 		Formato:         normFmt,
@@ -591,6 +646,9 @@ func renderPreviewOutput(out PreviewResourceOutput, outFmt format.Format) (strin
 	case format.FormatMarkdown:
 		var b strings.Builder
 		fmt.Fprintf(&b, "## Vista previa: %s\n\n", out.Nombre)
+		if out.Portal != "" {
+			fmt.Fprintf(&b, "- **Portal:** `%s` (%s)\n", out.Portal, out.Fuente)
+		}
 		fmt.Fprintf(&b, "- **Recurso ID:** `%s`\n", out.RecursoID)
 		if out.Formato != "" {
 			fmt.Fprintf(&b, "- **Formato:** %s\n", out.Formato)
@@ -616,6 +674,7 @@ func renderPreviewOutput(out PreviewResourceOutput, outFmt format.Format) (strin
 		return strings.TrimSpace(b.String()), nil
 	default: // format.FormatTOON
 		var w format.TOONWriter
+		w.WriteField("portal", out.Portal)
 		w.WriteField("fuente", out.Fuente)
 		w.WriteField("recurso_id", out.RecursoID)
 		w.WriteField("nombre", out.Nombre)

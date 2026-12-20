@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/getsentry/sentry-go"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/open-mexico/mcp-mexico/internal/client"
@@ -73,8 +76,19 @@ func TestRegisterAndSchemas(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools failed: %v", err)
 	}
-	if len(toolsRes.Tools) != 3 {
-		t.Fatalf("expected 3 tools, got %d", len(toolsRes.Tools))
+	if len(toolsRes.Tools) != 4 {
+		t.Fatalf("expected 4 tools, got %d", len(toolsRes.Tools))
+	}
+	byName := make(map[string]*mcp.Tool, len(toolsRes.Tools))
+	for _, tl := range toolsRes.Tools {
+		byName[tl.Name] = tl
+	}
+	listTool, ok := byName["listar_portales"]
+	if !ok {
+		t.Fatal("missing listar_portales tool")
+	}
+	if listTool.Annotations == nil || listTool.Annotations.OpenWorldHint == nil || *listTool.Annotations.OpenWorldHint {
+		t.Fatalf("expected listar_portales OpenWorldHint=false, got %+v", listTool.Annotations)
 	}
 
 	// Verify Spanish IsError on unknown argument and wrong type.
@@ -170,9 +184,9 @@ func TestSearchDatasetsQueryParamsPaginationAndParity(t *testing.T) {
 		"mostrados: 2",
 		"hay_mas: true",
 		"siguiente_inicio: 7",
-		"conjuntos[2]{id,nombre,titulo,organizacion,etiquetas,num_recursos,formatos,actualizado,url,descripcion}:",
-		`uuid-1,rutas-transporte,Rutas de transporte público,SEMOVI,Movilidad|Educación,"3",CSV|XLS,2026-03-10`,
-		"uuid-2,sin-organizacion,Dataset sin org",
+		"conjuntos[2]{portal,id,nombre,titulo,organizacion,etiquetas,num_recursos,formatos,actualizado,url,descripcion}:",
+		`datamx,uuid-1,rutas-transporte,Rutas de transporte público,SEMOVI,Movilidad|Educación,"3",CSV|XLS,2026-03-10`,
+		"datamx,uuid-2,sin-organizacion,Dataset sin org",
 	} {
 		if !strings.Contains(toonOut, needle) {
 			t.Errorf("TOON output missing %q:\n%s", needle, toonOut)
@@ -769,14 +783,17 @@ func TestDatasetIDNotesCapAndPreviewColumnAndContentTypeLimits(t *testing.T) {
 	if _, err := validateSort(strings.Repeat("a", maxSortRunes+1)); err == nil || !strings.Contains(err.Error(), "200") {
 		t.Fatalf("expected validateSort length error, got %v", err)
 	}
-	searchSchema, err := buildSearchSchema(format.FormatTOON)
+	searchSchema, err := buildSearchSchema(format.FormatTOON, DefaultPortals())
 	if err != nil {
 		t.Fatalf("buildSearchSchema failed: %v", err)
 	}
 	if prop := searchSchema.Properties["orden"]; prop == nil || prop.MaxLength == nil || *prop.MaxLength != maxSortRunes {
 		t.Fatalf("expected orden maxLength=%d, got %+v", maxSortRunes, prop)
 	}
-	previewSchema, err := buildPreviewSchema(format.FormatTOON)
+	if prop := searchSchema.Properties["portal"]; prop == nil || len(prop.Enum) != 15 {
+		t.Fatalf("expected portal enum with 15 portals, got %+v", prop)
+	}
+	previewSchema, err := buildPreviewSchema(format.FormatTOON, DefaultPortals())
 	if err != nil {
 		t.Fatalf("buildPreviewSchema failed: %v", err)
 	}
@@ -794,5 +811,448 @@ func TestDatasetIDNotesCapAndPreviewColumnAndContentTypeLimits(t *testing.T) {
 	}
 	if ann.OpenWorldHint == nil || !*ann.OpenWorldHint {
 		t.Fatalf("expected OpenWorldHint=true, got %+v", ann.OpenWorldHint)
+	}
+}
+
+type mockSentryTransport struct {
+	mu     sync.Mutex
+	events []*sentry.Event
+}
+
+func (m *mockSentryTransport) Configure(sentry.ClientOptions) {}
+func (m *mockSentryTransport) SendEvent(ev *sentry.Event) {
+	m.mu.Lock()
+	m.events = append(m.events, ev)
+	m.mu.Unlock()
+}
+func (m *mockSentryTransport) Flush(time.Duration) bool              { return true }
+func (m *mockSentryTransport) FlushWithContext(context.Context) bool { return true }
+func (m *mockSentryTransport) Close()                                {}
+func (m *mockSentryTransport) count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.events)
+}
+
+func initTestSentry(t *testing.T) *mockSentryTransport {
+	t.Helper()
+	tr := &mockSentryTransport{}
+	if err := sentry.Init(sentry.ClientOptions{
+		Dsn:       "http://public@example.com/1",
+		Transport: tr,
+	}); err != nil {
+		t.Fatalf("sentry.Init failed: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = sentry.Init(sentry.ClientOptions{})
+	})
+	return tr
+}
+
+func TestDefaultPortalsCatalog(t *testing.T) {
+	portals := DefaultPortals()
+	if len(portals) != 15 {
+		t.Fatalf("expected 15 default portals, got %d", len(portals))
+	}
+
+	seen := make(map[string]struct{}, len(portals))
+	var foundJalisco, foundSonora bool
+	for _, p := range portals {
+		if _, dup := seen[p.ID]; dup {
+			t.Fatalf("duplicate portal id %q", p.ID)
+		}
+		seen[p.ID] = struct{}{}
+		u, err := url.Parse(p.BaseURL)
+		if err != nil {
+			t.Fatalf("portal %q invalid URL %q: %v", p.ID, p.BaseURL, err)
+		}
+		if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+			t.Fatalf("portal %q unsafe URL %q", p.ID, p.BaseURL)
+		}
+		if strings.HasSuffix(p.BaseURL, "/") {
+			t.Fatalf("portal %q BaseURL should not end with '/': %q", p.ID, p.BaseURL)
+		}
+		if p.ID == "jalisco" {
+			foundJalisco = true
+			if p.BaseURL != "https://iieg.jalisco.gob.mx/datos-abiertos" {
+				t.Fatalf("unexpected jalisco BaseURL: %q", p.BaseURL)
+			}
+		}
+		if p.ID == "sonora" {
+			foundSonora = true
+			if p.healthEndpoint() != "/api/3/action/package_search?rows=0" {
+				t.Fatalf("unexpected sonora healthEndpoint: %q", p.healthEndpoint())
+			}
+		}
+	}
+	if !foundJalisco || !foundSonora {
+		t.Fatalf("expected jalisco and sonora in default catalog")
+	}
+
+	// FilterPortals deduplicates case-insensitively and preserves order.
+	filtered, err := FilterPortals(portals, []string{" CDMX ", "imss", "cdmx", ""})
+	if err != nil {
+		t.Fatalf("FilterPortals failed: %v", err)
+	}
+	if len(filtered) != 2 || filtered[0].ID != "cdmx" || filtered[1].ID != "imss" {
+		t.Fatalf("unexpected filtered portals: %+v", filtered)
+	}
+	if _, err := FilterPortals(portals, []string{"inexistente"}); err == nil || !strings.Contains(err.Error(), "portal desconocido") {
+		t.Fatalf("expected unknown portal error, got %v", err)
+	}
+	if _, err := FilterPortals(portals, []string{"  ", ""}); err == nil {
+		t.Fatal("expected error for empty portal selection")
+	}
+
+	// OverridePortalURL returns a clone without mutating the source slice.
+	overridden := OverridePortalURL(portals, "datamx", "http://127.0.0.1:9999/")
+	if overridden[0].BaseURL != "http://127.0.0.1:9999" || portals[0].BaseURL != DefaultDataMXBaseURL {
+		t.Fatalf("OverridePortalURL did not clone/trim cleanly: overridden=%q orig=%q", overridden[0].BaseURL, portals[0].BaseURL)
+	}
+}
+
+func TestListPortalsFormats(t *testing.T) {
+	hc := client.New(client.Options{Timeout: time.Second, MaxAttempts: 1, AllowPrivatePreviewHosts: true})
+	provider := NewCKANProvider(hc, DefaultPortals(), CKANOptions{DefaultFormat: format.FormatTOON})
+
+	resTOON := provider.handleListPortals(context.Background(), ListPortalsInput{})
+	if resTOON.IsError {
+		t.Fatalf("TOON list failed: %s", firstText(t, resTOON))
+	}
+	toonText := firstText(t, resTOON)
+	for _, needle := range []string{"total: 15", "portales[15]{id,nombre,ambito,entidad,url,descripcion}:", "datamx,", "imss,", "jalisco,", "sonora,"} {
+		if !strings.Contains(toonText, needle) {
+			t.Errorf("TOON list missing %q:\n%s", needle, toonText)
+		}
+	}
+
+	resJSON := provider.handleListPortals(context.Background(), ListPortalsInput{Formato: "json"})
+	if resJSON.IsError {
+		t.Fatalf("JSON list failed: %s", firstText(t, resJSON))
+	}
+	var out ListPortalsOutput
+	if err := json.Unmarshal([]byte(firstText(t, resJSON)), &out); err != nil {
+		t.Fatalf("invalid JSON list output: %v", err)
+	}
+	if out.Total != 15 || len(out.Portales) != 15 {
+		t.Fatalf("expected 15 portals in JSON, got total=%d len=%d", out.Total, len(out.Portales))
+	}
+
+	resMD := provider.handleListPortals(context.Background(), ListPortalsInput{Formato: "markdown"})
+	if resMD.IsError {
+		t.Fatalf("Markdown list failed: %s", firstText(t, resMD))
+	}
+	mdText := firstText(t, resMD)
+	if !strings.Contains(mdText, "## Portales CKAN disponibles (15)") || !strings.Contains(mdText, "| datamx |") {
+		t.Fatalf("unexpected Markdown list output:\n%s", mdText)
+	}
+}
+
+func newTestMultiServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	ts := httptest.NewServer(handler)
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+func TestFederatedSearchRoundRobinAndCounts(t *testing.T) {
+	makeHandler := func(prefix string, total int) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/3/action/package_search" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"success":true,"result":{"count":%d,"results":[
+				{"id":"%s-1","name":"%s-ds-1","title":"%s Dataset 1","metadata_modified":"2026-05-01T00:00:00","resources":[]},
+				{"id":"%s-2","name":"%s-ds-2","title":"%s Dataset 2","metadata_modified":"2026-05-02T00:00:00","resources":[]}
+			]}}`, total, prefix, prefix, prefix, prefix, prefix, prefix)
+		}
+	}
+	s1 := newTestMultiServer(t, makeHandler("p1", 10))
+	s2 := newTestMultiServer(t, makeHandler("p2", 5))
+	s3 := newTestMultiServer(t, makeHandler("p3", 0))
+
+	portals := []CKANPortal{
+		{ID: "datamx", Nombre: "Datamx", BaseURL: s1.URL},
+		{ID: "imss", Nombre: "IMSS", BaseURL: s2.URL},
+		{ID: "cdmx", Nombre: "CDMX", BaseURL: s3.URL},
+	}
+	hc := client.New(client.Options{Timeout: 2 * time.Second, MaxAttempts: 1, AllowPrivatePreviewHosts: true})
+	provider := NewCKANProvider(hc, portals, CKANOptions{DefaultFormat: format.FormatJSON, FederatedTimeout: 2 * time.Second})
+
+	res := provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{Consulta: "salud", Limite: intRef(3)})
+	if res.IsError {
+		t.Fatalf("federated search failed: %s", firstText(t, res))
+	}
+	var out SearchDatasetsOutput
+	if err := json.Unmarshal([]byte(firstText(t, res)), &out); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if out.PortalesConsultados != 3 || out.PortalesExitosos != 3 || out.Total != 15 || !out.HayMas {
+		t.Fatalf("unexpected federated summary: %+v", out)
+	}
+	if len(out.ConteoPorPortal) != 2 || out.ConteoPorPortal[0].Portal != "datamx" || out.ConteoPorPortal[1].Portal != "imss" {
+		t.Fatalf("unexpected conteo_por_portal: %+v", out.ConteoPorPortal)
+	}
+	if len(out.Conjuntos) != 3 {
+		t.Fatalf("expected 3 round-robin results, got %d", len(out.Conjuntos))
+	}
+	gotOrder := []string{out.Conjuntos[0].ID, out.Conjuntos[1].ID, out.Conjuntos[2].ID}
+	if gotOrder[0] != "p1-1" || gotOrder[1] != "p2-1" || gotOrder[2] != "p3-1" {
+		t.Fatalf("expected round-robin [p1-1 p2-1 p3-1], got %v", gotOrder)
+	}
+
+	// Verify TOON and Markdown parity include portal counts.
+	toonRes := provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{Consulta: "salud", Limite: intRef(3), Formato: "toon"})
+	toonText := firstText(t, toonRes)
+	for _, needle := range []string{"portales_consultados: 3", "portales_exitosos: 3", "conteo_por_portal[2]{portal,nombre,total}:", "datamx,Datamx,"} {
+		if !strings.Contains(toonText, needle) {
+			t.Errorf("TOON federated output missing %q:\n%s", needle, toonText)
+		}
+	}
+	mdRes := provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{Consulta: "salud", Limite: intRef(3), Formato: "markdown"})
+	mdText := firstText(t, mdRes)
+	if !strings.Contains(mdText, "### Conteo por portal") || !strings.Contains(mdText, "| Portal |") {
+		t.Fatalf("Markdown federated output missing portal sections:\n%s", mdText)
+	}
+}
+
+func TestFederatedSearchBestEffortPartialErrors(t *testing.T) {
+	tr := initTestSentry(t)
+
+	okSrv := newTestMultiServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"success":true,"result":{"count":1,"results":[{"id":"ok-1","name":"ok-ds","title":"OK DS","resources":[]}]}}`))
+	})
+	errSrv := newTestMultiServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"boom"}`))
+	})
+	slowSrv := newTestMultiServer(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(2 * time.Second):
+		case <-r.Context().Done():
+		}
+	})
+
+	portals := []CKANPortal{
+		{ID: "datamx", Nombre: "Datamx", BaseURL: okSrv.URL},
+		{ID: "imss", Nombre: "IMSS", BaseURL: errSrv.URL},
+		{ID: "cdmx", Nombre: "CDMX", BaseURL: slowSrv.URL},
+	}
+	hc := client.New(client.Options{Timeout: 2 * time.Second, MaxAttempts: 1, AllowPrivatePreviewHosts: true})
+	provider := NewCKANProvider(hc, portals, CKANOptions{DefaultFormat: format.FormatJSON, FederatedTimeout: 150 * time.Millisecond})
+
+	res := provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{Consulta: "aire"})
+	if res.IsError {
+		t.Fatalf("expected partial success, got error: %s", firstText(t, res))
+	}
+	var out SearchDatasetsOutput
+	if err := json.Unmarshal([]byte(firstText(t, res)), &out); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if out.PortalesExitosos != 1 || out.PortalesConsultados != 3 || len(out.ErroresPortales) != 2 {
+		t.Fatalf("unexpected partial result: %+v", out)
+	}
+	for _, pe := range out.ErroresPortales {
+		if strings.Contains(pe.Error, "http://") || strings.Contains(pe.Error, "https://") {
+			t.Fatalf("error leaked raw URL: %q", pe.Error)
+		}
+	}
+	if tr.count() != 0 {
+		t.Fatalf("expected 0 Sentry events on partial federated failure, got %d", tr.count())
+	}
+}
+
+func TestFederatedSearchAllFailCapturesSentry(t *testing.T) {
+	tr := initTestSentry(t)
+
+	errSrv1 := newTestMultiServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	errSrv2 := newTestMultiServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	})
+
+	portals := []CKANPortal{
+		{ID: "datamx", Nombre: "Datamx", BaseURL: errSrv1.URL},
+		{ID: "cdmx", Nombre: "CDMX", BaseURL: errSrv2.URL},
+	}
+	hc := client.New(client.Options{Timeout: time.Second, MaxAttempts: 1, AllowPrivatePreviewHosts: true})
+	provider := NewCKANProvider(hc, portals, CKANOptions{DefaultFormat: format.FormatTOON, FederatedTimeout: time.Second})
+
+	res := provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{Consulta: "aire"})
+	if !res.IsError {
+		t.Fatalf("expected error when all portals fail, got %s", firstText(t, res))
+	}
+	if tr.count() != 1 {
+		t.Fatalf("expected exactly 1 Sentry event when all portals fail, got %d", tr.count())
+	}
+}
+
+func TestSinglePortalFilterAndInvalidPortal(t *testing.T) {
+	var datamxHits, cdmxHits atomic.Int32
+	datamxSrv := newTestMultiServer(t, func(w http.ResponseWriter, r *http.Request) {
+		datamxHits.Add(1)
+		_, _ = w.Write([]byte(`{"success":true,"result":{"count":0,"results":[]}}`))
+	})
+	cdmxSrv := newTestMultiServer(t, func(w http.ResponseWriter, r *http.Request) {
+		cdmxHits.Add(1)
+		_, _ = w.Write([]byte(`{"success":true,"result":{"count":3,"results":[{"id":"c1","name":"cdmx-1","title":"CDMX 1","resources":[]}]}}`))
+	})
+
+	portals := []CKANPortal{
+		{ID: "datamx", Nombre: "Datamx", BaseURL: datamxSrv.URL},
+		{ID: "cdmx", Nombre: "CDMX", BaseURL: cdmxSrv.URL},
+	}
+	hc := client.New(client.Options{Timeout: time.Second, MaxAttempts: 1, AllowPrivatePreviewHosts: true})
+	provider := NewCKANProvider(hc, portals, CKANOptions{DefaultFormat: format.FormatJSON})
+
+	res := provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{Portal: "CDMX", Limite: intRef(1), Inicio: intRef(1)})
+	if res.IsError {
+		t.Fatalf("unexpected error: %s", firstText(t, res))
+	}
+	var out SearchDatasetsOutput
+	if err := json.Unmarshal([]byte(firstText(t, res)), &out); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if out.Portal != "cdmx" || out.SiguienteInicio == nil || *out.SiguienteInicio != 2 {
+		t.Fatalf("unexpected single-portal pagination output: %+v", out)
+	}
+	if cdmxHits.Load() != 1 || datamxHits.Load() != 0 {
+		t.Fatalf("expected only cdmx hit (cdmx=%d datamx=%d)", cdmxHits.Load(), datamxHits.Load())
+	}
+
+	bad := provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{Portal: "desconocido"})
+	if !bad.IsError || !strings.Contains(firstText(t, bad), "portal desconocido") {
+		t.Fatalf("expected Spanish unknown portal error, got %+v", bad)
+	}
+}
+
+func TestAutoResolveGetDatasetAndPreview(t *testing.T) {
+	var slowCanceled atomic.Bool
+	var csvURL string
+
+	notFoundSrv := newTestMultiServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"success":false,"error":{"__type":"Not Found Error","message":"Not found"}}`))
+	})
+	ownerSrv := newTestMultiServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/3/action/package_show":
+			if r.URL.Query().Get("id") == "ds-imss" {
+				_, _ = w.Write([]byte(`{"success":true,"result":{"id":"ds-imss","name":"camas-imss","title":"Camas IMSS","resources":[]}}`))
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		case "/api/3/action/resource_show":
+			switch r.URL.Query().Get("id") {
+			case "res-ds":
+				_, _ = w.Write([]byte(`{"success":true,"result":{"id":"res-ds","name":"Tabla DS","format":"CSV","datastore_active":true}}`))
+				return
+			case "res-csv":
+				fmt.Fprintf(w, `{"success":true,"result":{"id":"res-csv","name":"Archivo CSV","format":"CSV","datastore_active":false,"url":"%s/data.csv"}}`, csvURL)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		case "/api/3/action/datastore_search":
+			_, _ = w.Write([]byte(`{"success":true,"result":{"fields":[{"id":"estado","type":"text"}],"records":[{"estado":"CDMX"}],"total":1}}`))
+		case "/data.csv":
+			w.Header().Set("Content-Type", "text/csv")
+			_, _ = w.Write([]byte("municipio,valor\nXalapa,42\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	csvURL = ownerSrv.URL
+
+	slowSrv := newTestMultiServer(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+			slowCanceled.Store(true)
+		case <-time.After(2 * time.Second):
+		}
+	})
+
+	portals := []CKANPortal{
+		{ID: "datamx", Nombre: "Datamx", BaseURL: notFoundSrv.URL},
+		{ID: "imss", Nombre: "IMSS", BaseURL: ownerSrv.URL},
+		{ID: "cdmx", Nombre: "CDMX", BaseURL: slowSrv.URL},
+	}
+	hc := client.New(client.Options{Timeout: 2 * time.Second, MaxAttempts: 1, AllowPrivatePreviewHosts: true})
+	provider := NewCKANProvider(hc, portals, CKANOptions{DefaultFormat: format.FormatJSON, FederatedTimeout: 2 * time.Second})
+
+	// 1. Auto-resolve dataset across portals and verify cancellation of slow portal.
+	dsRes := provider.handleGetDataset(context.Background(), GetDatasetInput{ID: "ds-imss"})
+	if dsRes.IsError {
+		t.Fatalf("auto-resolve dataset failed: %s", firstText(t, dsRes))
+	}
+	var detail DatasetDetailOutput
+	if err := json.Unmarshal([]byte(firstText(t, dsRes)), &detail); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if detail.Portal != "imss" || detail.Fuente != ownerSrv.URL {
+		t.Fatalf("unexpected resolved dataset portal: %+v", detail)
+	}
+	if !slowCanceled.Load() {
+		t.Fatal("expected slow portal request to be canceled after first match")
+	}
+
+	// 2. Auto-resolve DataStore resource preview.
+	dsPrev := provider.handlePreviewResource(context.Background(), PreviewResourceInput{RecursoID: "res-ds"})
+	if dsPrev.IsError {
+		t.Fatalf("auto-resolve datastore preview failed: %s", firstText(t, dsPrev))
+	}
+	var prevOut PreviewResourceOutput
+	if err := json.Unmarshal([]byte(firstText(t, dsPrev)), &prevOut); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if prevOut.Portal != "imss" || prevOut.Origen != "datastore" || len(prevOut.Filas) != 1 || prevOut.Filas[0][0] != "CDMX" {
+		t.Fatalf("unexpected datastore preview output: %+v", prevOut)
+	}
+
+	// 3. Auto-resolve direct CSV resource preview.
+	csvPrev := provider.handlePreviewResource(context.Background(), PreviewResourceInput{RecursoID: "res-csv"})
+	if csvPrev.IsError {
+		t.Fatalf("auto-resolve csv preview failed: %s", firstText(t, csvPrev))
+	}
+	var csvOut PreviewResourceOutput
+	if err := json.Unmarshal([]byte(firstText(t, csvPrev)), &csvOut); err != nil {
+		t.Fatalf("unmarshal failed: %v", err)
+	}
+	if csvOut.Portal != "imss" || csvOut.Origen != "descarga_acotada" || len(csvOut.Filas) != 1 || csvOut.Filas[0][0] != "Xalapa" {
+		t.Fatalf("unexpected csv preview output: %+v", csvOut)
+	}
+
+	// 4. Not found in any portal returns clean Spanish error.
+	nfRes := provider.handleGetDataset(context.Background(), GetDatasetInput{ID: "no-existe-en-ninguno"})
+	if !nfRes.IsError || !strings.Contains(firstText(t, nfRes), "ninguno de los 3 portales") {
+		t.Fatalf("expected Spanish not-found across portals, got %+v", nfRes)
+	}
+}
+
+func TestCheckHealthSonoraUsesPackageSearch(t *testing.T) {
+	var gotPath, gotQuery string
+	ts := newTestMultiServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotQuery = r.URL.RawQuery
+		_, _ = w.Write([]byte(`{"success":true,"result":{"count":122,"results":[]}}`))
+	})
+	sonora := []CKANPortal{
+		{
+			ID:         "sonora",
+			Nombre:     "Datos Abiertos Sonora",
+			BaseURL:    ts.URL,
+			HealthPath: "/api/3/action/package_search?rows=0",
+		},
+	}
+	hc := client.New(client.Options{Timeout: time.Second, MaxAttempts: 1, AllowPrivatePreviewHosts: true})
+	provider := NewCKANProvider(hc, sonora, CKANOptions{DefaultFormat: format.FormatTOON})
+	if err := provider.CheckHealth(context.Background()); err != nil {
+		t.Fatalf("CheckHealth failed: %v", err)
+	}
+	if gotPath != "/api/3/action/package_search" || gotQuery != "rows=0" {
+		t.Fatalf("expected sonora health check on package_search?rows=0, got %s?%s", gotPath, gotQuery)
 	}
 }
