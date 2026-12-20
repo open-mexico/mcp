@@ -80,6 +80,7 @@ type Options struct {
 	CacheTTL                 time.Duration
 	CacheMaxEntries          int
 	CacheMaxBytes            int64
+	CacheDisabled            bool
 	Logger                   *slog.Logger
 	HTTPClient               *http.Client
 	AllowPrivatePreviewHosts bool
@@ -140,9 +141,15 @@ func New(opts Options) *Client {
 		logger = slog.New(slog.DiscardHandler)
 	}
 
-	cacheMaxBytes := opts.CacheMaxBytes
-	if cacheMaxBytes == 0 {
-		cacheMaxBytes = DefaultCacheMaxBytes
+	var cache *Cache
+	if opts.CacheDisabled {
+		cache = NewCacheWithLimits(0, 0, 0)
+	} else {
+		cacheMaxBytes := opts.CacheMaxBytes
+		if cacheMaxBytes == 0 {
+			cacheMaxBytes = DefaultCacheMaxBytes
+		}
+		cache = NewCacheWithLimits(opts.CacheTTL, opts.CacheMaxEntries, cacheMaxBytes)
 	}
 
 	httpClient := opts.HTTPClient
@@ -155,7 +162,7 @@ func New(opts Options) *Client {
 	return &Client{
 		httpClient:               httpClient,
 		previewClient:            previewClient,
-		cache:                    NewCacheWithLimits(opts.CacheTTL, opts.CacheMaxEntries, cacheMaxBytes),
+		cache:                    cache,
 		logger:                   logger,
 		timeout:                  timeout,
 		maxAttempts:              maxAttempts,
@@ -197,7 +204,7 @@ func newMainHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client {
 				return fmt.Errorf("%w: redirect url must not contain credentials", ErrUnsafeURL)
 			}
 			if !allowPrivate && len(via) > 0 && !strings.EqualFold(req.URL.Hostname(), via[0].URL.Hostname()) {
-				if _, err := resolvePublicIP(req.Context(), req.URL.Hostname()); err != nil {
+				if _, err := resolvePublicIPs(req.Context(), req.URL.Hostname()); err != nil {
 					return err
 				}
 			}
@@ -230,11 +237,22 @@ func newPreviewHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client
 			if err != nil {
 				return nil, fmt.Errorf("%w: invalid address %q", ErrUnsafeURL, addr)
 			}
-			ipAddr, err := resolvePublicIP(ctx, host)
+			ipAddrs, err := resolvePublicIPs(ctx, host)
 			if err != nil {
 				return nil, err
 			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ipAddr.String(), port))
+			var lastErr error
+			for _, ipAddr := range ipAddrs {
+				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ipAddr.String(), port))
+				if err == nil {
+					return conn, nil
+				}
+				lastErr = err
+				if ctx.Err() != nil {
+					break
+				}
+			}
+			return nil, lastErr
 		},
 	}
 
@@ -272,47 +290,60 @@ func validatePreviewURL(u *url.URL, allowPrivate bool) error {
 	return nil
 }
 
-func redactedHostPath(rawURL string) string {
-	u, err := url.Parse(rawURL)
+// RedactURL strips query strings, fragments, and embedded user credentials from rawURL
+// so sensitive search parameters or tokens never leak into error messages, logs, or Sentry.
+func RedactURL(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
 	if err != nil {
+		if idx := strings.IndexByte(trimmed, '?'); idx >= 0 {
+			return trimmed[:idx]
+		}
 		return "invalid-url"
+	}
+	if u.Scheme == "" || u.Host == "" {
+		u.RawQuery = ""
+		u.Fragment = ""
+		u.User = nil
+		return u.String()
 	}
 	return u.Scheme + "://" + u.Host + u.Path
 }
 
-func resolvePublicIP(ctx context.Context, host string) (netip.Addr, error) {
+func resolvePublicIPs(ctx context.Context, host string) ([]netip.Addr, error) {
 	if addr, err := netip.ParseAddr(host); err == nil {
 		if isBlockedIP(addr) {
-			return netip.Addr{}, fmt.Errorf("%w: disallowed IP address", ErrUnsafeURL)
+			return nil, fmt.Errorf("%w: disallowed IP address", ErrUnsafeURL)
 		}
-		return addr.Unmap(), nil
+		return []netip.Addr{addr.Unmap()}, nil
 	}
 
 	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil {
-		return netip.Addr{}, fmt.Errorf("resolve host %q: %w", host, err)
+		return nil, fmt.Errorf("resolve host %q: %w", host, err)
 	}
 	if len(addrs) == 0 {
-		return netip.Addr{}, fmt.Errorf("%w: host resolved to no addresses", ErrUnsafeURL)
+		return nil, fmt.Errorf("%w: host resolved to no addresses", ErrUnsafeURL)
 	}
 
-	var firstAllowed netip.Addr
+	allowed := make([]netip.Addr, 0, len(addrs))
 	for _, a := range addrs {
 		parsed, ok := netip.AddrFromSlice(a.IP)
 		if !ok {
-			return netip.Addr{}, fmt.Errorf("%w: invalid resolved IP", ErrUnsafeURL)
+			return nil, fmt.Errorf("%w: invalid resolved IP", ErrUnsafeURL)
 		}
 		if isBlockedIP(parsed) {
-			return netip.Addr{}, fmt.Errorf("%w: host resolves to disallowed IP address", ErrUnsafeURL)
+			return nil, fmt.Errorf("%w: host resolves to disallowed IP address", ErrUnsafeURL)
 		}
-		if !firstAllowed.IsValid() {
-			firstAllowed = parsed.Unmap()
-		}
+		allowed = append(allowed, parsed.Unmap())
 	}
-	if !firstAllowed.IsValid() {
-		return netip.Addr{}, fmt.Errorf("%w: no usable public IP address", ErrUnsafeURL)
+	if len(allowed) == 0 {
+		return nil, fmt.Errorf("%w: no usable public IP address", ErrUnsafeURL)
 	}
-	return firstAllowed, nil
+	return allowed, nil
 }
 
 func isBlockedIP(addr netip.Addr) bool {
@@ -351,12 +382,12 @@ func (c *Client) GetJSONConditional(ctx context.Context, rawURL string, dst any,
 	if cached, ok := c.cache.Get(rawURL); ok {
 		if err := json.Unmarshal(cached, dst); err == nil {
 			RecordCacheStatus(ctx, true)
-			c.logger.Debug("cache hit", "url", rawURL)
+			c.logger.Debug("cache hit", "url", RedactURL(rawURL))
 			return true, nil
 		}
 		// Remove corrupt entry and refetch cleanly.
 		c.cache.Delete(rawURL)
-		c.logger.Warn("cache entry corrupted; refetching", "url", rawURL)
+		c.logger.Warn("cache entry corrupted; refetching", "url", RedactURL(rawURL))
 	}
 
 	body, err := c.fetchWithRetry(ctx, rawURL)
@@ -367,7 +398,7 @@ func (c *Client) GetJSONConditional(ctx context.Context, rawURL string, dst any,
 
 	if err := json.Unmarshal(body, dst); err != nil {
 		RecordCacheStatus(ctx, false)
-		return false, fmt.Errorf("%w: decode json from %s: %v", ErrInvalidJSON, rawURL, err)
+		return false, fmt.Errorf("%w: decode json from %s: %v", ErrInvalidJSON, RedactURL(rawURL), err)
 	}
 
 	if shouldCache == nil || shouldCache() {
@@ -398,7 +429,7 @@ func (c *Client) FetchPrefix(ctx context.Context, rawURL string, maxBytes int64)
 	}
 
 	span := sentry.StartSpan(ctx, "http.client")
-	span.Description = "GET " + redactedHostPath(parsed.String())
+	span.Description = "GET " + RedactURL(parsed.String())
 	defer span.Finish()
 	ctx = span.Context()
 
@@ -417,9 +448,9 @@ func (c *Client) FetchPrefix(ctx context.Context, rawURL string, maxBytes int64)
 			return nil, false, "", err
 		}
 		if isTimeoutError(err) {
-			return nil, false, "", fmt.Errorf("%w: %v", ErrTimeout, err)
+			return nil, false, "", fmt.Errorf("%w: %v", ErrTimeout, redactNetErr(err))
 		}
-		return nil, false, "", fmt.Errorf("preview request failed: %w", err)
+		return nil, false, "", fmt.Errorf("preview request failed: %w", redactNetErr(err))
 	}
 	defer resp.Body.Close()
 	span.SetData("http.status_code", resp.StatusCode)
@@ -428,7 +459,7 @@ func (c *Client) FetchPrefix(ctx context.Context, rawURL string, maxBytes int64)
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return nil, false, resp.Header.Get("Content-Type"), &HTTPError{
 			StatusCode:  resp.StatusCode,
-			URL:         parsed.String(),
+			URL:         RedactURL(parsed.String()),
 			BodySnippet: snippet(body, maxSnippetRunes),
 		}
 	}
@@ -464,7 +495,7 @@ func (c *Client) fetchWithRetry(ctx context.Context, rawURL string) ([]byte, err
 
 		delay := c.computeDelay(attempt, retryAfter)
 		c.logger.Warn("retrying http request",
-			"url", rawURL,
+			"url", RedactURL(rawURL),
 			"attempt", attempt,
 			"max_attempts", c.maxAttempts,
 			"delay", delay.String(),
@@ -486,14 +517,15 @@ func (c *Client) fetchWithRetry(ctx context.Context, rawURL string) ([]byte, err
 }
 
 func (c *Client) doOnce(ctx context.Context, rawURL string) ([]byte, bool, time.Duration, error) {
+	safeURL := RedactURL(rawURL)
 	span := sentry.StartSpan(ctx, "http.client")
-	span.Description = "GET " + redactedHostPath(rawURL)
+	span.Description = "GET " + safeURL
 	defer span.Finish()
 	ctx = span.Context()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, false, 0, fmt.Errorf("build request for %s: %w", rawURL, err)
+		return nil, false, 0, fmt.Errorf("build request for %s: %w", safeURL, err)
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", c.userAgent)
@@ -501,12 +533,15 @@ func (c *Client) doOnce(ctx context.Context, rawURL string) ([]byte, bool, time.
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
-			return nil, false, 0, err
+			return nil, false, 0, redactNetErr(err)
+		}
+		if errors.Is(err, ErrUnsafeURL) {
+			return nil, false, 0, redactNetErr(err)
 		}
 		if isTimeoutError(err) {
-			return nil, false, 0, fmt.Errorf("%w: request %s: %v", ErrTimeout, rawURL, err)
+			return nil, false, 0, fmt.Errorf("%w: request %s: %v", ErrTimeout, safeURL, redactNetErr(err))
 		}
-		return nil, true, 0, fmt.Errorf("request %s: %w", rawURL, err)
+		return nil, true, 0, fmt.Errorf("request %s: %w", safeURL, redactNetErr(err))
 	}
 	defer resp.Body.Close()
 	span.SetData("http.status_code", resp.StatusCode)
@@ -514,15 +549,15 @@ func (c *Client) doOnce(ctx context.Context, rawURL string) ([]byte, bool, time.
 	body, err := readBodyLimited(resp.Body, maxBodyBytes)
 	if err != nil {
 		if errors.Is(err, ErrBodyTooLarge) {
-			return nil, false, 0, fmt.Errorf("read body from %s: %w", rawURL, err)
+			return nil, false, 0, fmt.Errorf("read body from %s: %w", safeURL, err)
 		}
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 			return nil, false, 0, err
 		}
 		if isTimeoutError(err) {
-			return nil, false, 0, fmt.Errorf("%w: read body from %s: %v", ErrTimeout, rawURL, err)
+			return nil, false, 0, fmt.Errorf("%w: read body from %s: %v", ErrTimeout, safeURL, err)
 		}
-		return nil, true, 0, fmt.Errorf("read body from %s: %w", rawURL, err)
+		return nil, true, 0, fmt.Errorf("read body from %s: %w", safeURL, err)
 	}
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
@@ -531,7 +566,7 @@ func (c *Client) doOnce(ctx context.Context, rawURL string) ([]byte, bool, time.
 
 	httpErr := &HTTPError{
 		StatusCode:  resp.StatusCode,
-		URL:         rawURL,
+		URL:         safeURL,
 		BodySnippet: snippet(body, maxSnippetRunes),
 	}
 
@@ -540,6 +575,16 @@ func (c *Client) doOnce(ctx context.Context, rawURL string) ([]byte, bool, time.
 	}
 
 	return nil, false, 0, httpErr
+}
+
+func redactNetErr(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		cloned := *ue
+		cloned.URL = RedactURL(ue.URL)
+		return &cloned
+	}
+	return err
 }
 
 func isTimeoutError(err error) bool {

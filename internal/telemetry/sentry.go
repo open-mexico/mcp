@@ -5,7 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +16,8 @@ import (
 )
 
 const flushTimeout = 2 * time.Second
+
+var inlineURLRegex = regexp.MustCompile(`https?://[^\s"'<>]+`)
 
 // Config configures optional Sentry error reporting and performance tracing.
 type Config struct {
@@ -72,7 +75,7 @@ func Init(cfg Config) (func(), error) {
 			HTTPBodies: []sentry.BodyType{},
 		},
 		BeforeSend:            scrubEvent,
-		BeforeSendTransaction: scrubEvent,
+		BeforeSendTransaction: scrubTransaction,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialize sentry: %w", err)
@@ -119,6 +122,16 @@ func scrubEvent(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
 		}
 	}
 
+	if event.Message != "" {
+		event.Message = scrubInlineURLs(event.Message)
+	}
+
+	for i := range event.Exception {
+		if event.Exception[i].Value != "" {
+			event.Exception[i].Value = scrubInlineURLs(event.Exception[i].Value)
+		}
+	}
+
 	for _, crumb := range event.Breadcrumbs {
 		if crumb == nil || crumb.Data == nil {
 			continue
@@ -131,22 +144,72 @@ func scrubEvent(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
 	return event
 }
 
-func stripURLQuery(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
+// scrubTransaction drops noisy/abusable transactions (OPTIONS, 403, 413, 429) to
+// protect Performance Tracing quota, then applies full PII scrubbing.
+func scrubTransaction(event *sentry.Event, hint *sentry.EventHint) *sentry.Event {
+	if event == nil {
+		return nil
 	}
-	u, err := url.Parse(trimmed)
-	if err != nil {
-		if idx := strings.IndexByte(trimmed, '?'); idx >= 0 {
-			return trimmed[:idx]
+	if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(event.Transaction)), "OPTIONS ") {
+		return nil
+	}
+	if isDroppedTransactionStatus(event) {
+		return nil
+	}
+	return scrubEvent(event, hint)
+}
+
+func isDroppedTransactionStatus(event *sentry.Event) bool {
+	if event.Tags != nil {
+		if code, err := strconv.Atoi(strings.TrimSpace(event.Tags["http.status_code"])); err == nil {
+			if isDroppedHTTPCode(code) {
+				return true
+			}
 		}
-		return trimmed
 	}
-	u.RawQuery = ""
-	u.Fragment = ""
-	u.User = nil
-	return u.String()
+	if event.Contexts != nil {
+		if traceCtx, ok := event.Contexts["trace"]; ok {
+			if data, ok := traceCtx["data"].(map[string]any); ok {
+				if code, ok := statusCodeFromAny(data["http.status_code"]); ok && isDroppedHTTPCode(code) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func isDroppedHTTPCode(code int) bool {
+	return code == 403 || code == 413 || code == 429
+}
+
+func statusCodeFromAny(v any) (int, bool) {
+	switch x := v.(type) {
+	case int:
+		return x, true
+	case int64:
+		return int(x), true
+	case float64:
+		return int(x), true
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(x)); err == nil {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
+func scrubInlineURLs(s string) string {
+	return inlineURLRegex.ReplaceAllStringFunc(s, func(match string) string {
+		// Preserve trailing punctuation common in error strings (e.g., ':', ',', ')').
+		trimmed := strings.TrimRight(match, ":.,;)]}")
+		suffix := match[len(trimmed):]
+		return stripURLQuery(trimmed) + suffix
+	})
+}
+
+func stripURLQuery(raw string) string {
+	return client.RedactURL(raw)
 }
 
 // CaptureUpstreamError reports server-side and upstream faults (5xx, timeouts,

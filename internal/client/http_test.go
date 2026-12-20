@@ -505,3 +505,125 @@ func TestMainHTTPClientRedirectLimit(t *testing.T) {
 		t.Fatalf("followed too many redirects: %d", hops.Load())
 	}
 }
+
+func TestCacheDisabledOptionOverridesDefaultBytes(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"value":"fresh"}`))
+	}))
+	defer srv.Close()
+
+	c := New(Options{
+		Timeout:         2 * time.Second,
+		MaxAttempts:     1,
+		CacheTTL:        time.Minute,
+		CacheMaxEntries: 10,
+		CacheMaxBytes:   0,
+		CacheDisabled:   true,
+	})
+
+	var p samplePayload
+	if err := c.GetJSON(context.Background(), srv.URL+"/search", &p); err != nil {
+		t.Fatalf("first call failed: %v", err)
+	}
+	if err := c.GetJSON(context.Background(), srv.URL+"/search", &p); err != nil {
+		t.Fatalf("second call failed: %v", err)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected 2 upstream hits when CacheDisabled is true, got %d", hits.Load())
+	}
+}
+
+func TestMainHTTPClientUnsafeRedirectDoesNotRetry(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.Redirect(w, r, "file:///etc/passwd", http.StatusFound)
+	}))
+	defer srv.Close()
+
+	c := New(Options{
+		Timeout:                  2 * time.Second,
+		MaxAttempts:              3,
+		BaseBackoff:              5 * time.Millisecond,
+		AllowPrivatePreviewHosts: true,
+	})
+	var out samplePayload
+	err := c.GetJSON(context.Background(), srv.URL+"/start", &out)
+	if !errors.Is(err, ErrUnsafeURL) {
+		t.Fatalf("expected ErrUnsafeURL, got %v", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 attempt without retrying ErrUnsafeURL, got %d", hits.Load())
+	}
+}
+
+func TestRedactURLAndErrorRedaction(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{in: "", want: ""},
+		{in: "https://user:pass@datamx.io/api/3/action/package_search?q=secreto#frag", want: "https://datamx.io/api/3/action/package_search"},
+		{in: "https://datamx.io/path?a=1&b=2", want: "https://datamx.io/path"},
+		{in: "/relative/path?token=xyz#h", want: "/relative/path"},
+		{in: "://bad?secret=1", want: "://bad"},
+		{in: "http://[::1", want: "invalid-url"},
+	}
+	for _, tc := range cases {
+		if got := RedactURL(tc.in); got != tc.want {
+			t.Errorf("RedactURL(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/err":
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/badjson":
+			_, _ = w.Write([]byte("{invalid"))
+		case "/slow":
+			select {
+			case <-time.After(300 * time.Millisecond):
+			case <-r.Context().Done():
+			}
+		}
+	}))
+	defer srv.Close()
+
+	c := New(Options{Timeout: 50 * time.Millisecond, MaxAttempts: 1})
+	var p samplePayload
+
+	err := c.GetJSON(context.Background(), srv.URL+"/err?q=datos_privados", &p)
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) {
+		t.Fatalf("expected *HTTPError, got %v", err)
+	}
+	if strings.Contains(httpErr.URL, "datos_privados") || strings.Contains(httpErr.Error(), "?") {
+		t.Fatalf("HTTPError leaked query string: %q", httpErr.Error())
+	}
+
+	err = c.GetJSON(context.Background(), srv.URL+"/badjson?q=datos_privados", &p)
+	if !errors.Is(err, ErrInvalidJSON) || strings.Contains(err.Error(), "datos_privados") || strings.Contains(err.Error(), "?") {
+		t.Fatalf("ErrInvalidJSON leaked query string: %v", err)
+	}
+
+	err = c.GetJSON(context.Background(), srv.URL+"/slow?q=datos_privados", &p)
+	if !errors.Is(err, ErrTimeout) || strings.Contains(err.Error(), "datos_privados") || strings.Contains(err.Error(), "?") {
+		t.Fatalf("ErrTimeout leaked query string: %v", err)
+	}
+}
+
+func TestResolvePublicIPs(t *testing.T) {
+	ips, err := resolvePublicIPs(context.Background(), "1.1.1.1")
+	if err != nil || len(ips) != 1 || ips[0].String() != "1.1.1.1" {
+		t.Fatalf("expected [1.1.1.1], got ips=%v err=%v", ips, err)
+	}
+	for _, blocked := range []string{"127.0.0.1", "10.0.0.5", "169.254.169.254", "::1"} {
+		if _, err := resolvePublicIPs(context.Background(), blocked); !errors.Is(err, ErrUnsafeURL) {
+			t.Errorf("resolvePublicIPs(%q): expected ErrUnsafeURL, got %v", blocked, err)
+		}
+	}
+}

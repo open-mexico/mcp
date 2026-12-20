@@ -140,7 +140,7 @@ func (w *TOONWriter) WriteTable(key string, headers []string, rows [][]string) {
 		if i > 0 {
 			w.b.WriteByte(',')
 		}
-		w.b.WriteString(h)
+		w.b.WriteString(QuoteTOON(h))
 	}
 	w.b.WriteString("}:\n")
 

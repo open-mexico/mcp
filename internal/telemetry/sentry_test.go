@@ -45,7 +45,7 @@ func initMockSentry(t *testing.T) *mockTransport {
 		Dsn:                   "http://public@example.com/1",
 		Transport:             tr,
 		BeforeSend:            scrubEvent,
-		BeforeSendTransaction: scrubEvent,
+		BeforeSendTransaction: scrubTransaction,
 		EnableTracing:         true,
 		TracesSampleRate:      1.0,
 	}); err != nil {
@@ -124,6 +124,90 @@ func TestScrubEventStripsPIIAndSecrets(t *testing.T) {
 	}
 	if got.Breadcrumbs[0].Data["url"] != "https://datamx.io/item" {
 		t.Fatalf("expected breadcrumb url stripped, got %v", got.Breadcrumbs[0].Data["url"])
+	}
+
+	// Inline URLs in message and exception values must also be redacted.
+	ev2 := &sentry.Event{
+		Message: "failed GET https://user:pass@datamx.io/api?q=secreto#frag: timeout",
+		Exception: []sentry.Exception{
+			{Value: "decode json from https://datamx.io/search?q=privado&rows=5: unexpected EOF"},
+		},
+	}
+	got2 := scrubEvent(ev2, nil)
+	if strings.Contains(got2.Message, "secreto") || strings.Contains(got2.Message, "user:pass") || !strings.Contains(got2.Message, "https://datamx.io/api:") {
+		t.Fatalf("expected message URL scrubbed, got %q", got2.Message)
+	}
+	if strings.Contains(got2.Exception[0].Value, "privado") || !strings.Contains(got2.Exception[0].Value, "https://datamx.io/search:") {
+		t.Fatalf("expected exception URL scrubbed, got %q", got2.Exception[0].Value)
+	}
+}
+
+func TestScrubTransactionDropsNoisyQuotaEvents(t *testing.T) {
+	cases := []struct {
+		name string
+		ev   *sentry.Event
+		drop bool
+	}{
+		{
+			name: "options request dropped",
+			ev:   &sentry.Event{Transaction: "OPTIONS /mcp"},
+			drop: true,
+		},
+		{
+			name: "403 tag dropped",
+			ev:   &sentry.Event{Transaction: "POST /mcp", Tags: map[string]string{"http.status_code": "403"}},
+			drop: true,
+		},
+		{
+			name: "413 trace context data dropped",
+			ev: &sentry.Event{
+				Transaction: "POST /mcp",
+				Contexts: map[string]sentry.Context{
+					"trace": {"data": map[string]any{"http.status_code": 413}},
+				},
+			},
+			drop: true,
+		},
+		{
+			name: "429 trace context float64 dropped",
+			ev: &sentry.Event{
+				Transaction: "POST /mcp",
+				Contexts: map[string]sentry.Context{
+					"trace": {"data": map[string]any{"http.status_code": float64(429)}},
+				},
+			},
+			drop: true,
+		},
+		{
+			name: "200 kept and scrubbed",
+			ev: &sentry.Event{
+				Transaction: "POST /mcp",
+				Tags:        map[string]string{"http.status_code": "200", "url": "https://datamx.io/s?q=secret"},
+			},
+			drop: false,
+		},
+		{
+			name: "500 kept",
+			ev:   &sentry.Event{Transaction: "POST /mcp", Tags: map[string]string{"http.status_code": "500"}},
+			drop: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := scrubTransaction(tc.ev, nil)
+			if tc.drop && got != nil {
+				t.Fatalf("expected transaction dropped, got %+v", got)
+			}
+			if !tc.drop {
+				if got == nil {
+					t.Fatal("expected transaction kept, got nil")
+				}
+				if rawURL, ok := got.Tags["url"]; ok && strings.Contains(rawURL, "secret") {
+					t.Fatalf("expected transaction URL scrubbed, got %q", rawURL)
+				}
+			}
+		})
 	}
 }
 

@@ -84,6 +84,9 @@ func TestTOONWriter(t *testing.T) {
 		{"u2", "Líneas: Metro, Metrobús"},
 	})
 	w.WriteTable("sin_datos", []string{"id"}, nil)
+	w.WriteTable("externos", []string{"id", "nombre,completo", "col{1}", "meta:v"}, [][]string{
+		{"1", "CDMX", "a", "b"},
+	})
 
 	want := strings.Join([]string{
 		"fuente: datamx.io",
@@ -97,6 +100,8 @@ func TestTOONWriter(t *testing.T) {
 		"  u1,Rutas CDMX",
 		`  u2,"Líneas: Metro, Metrobús"`,
 		"sin_datos[0]:",
+		`externos[1]{id,"nombre,completo","col{1}","meta:v"}:`,
+		`  "1",CDMX,a,b`,
 	}, "\n")
 
 	if got := w.String(); got != want {
