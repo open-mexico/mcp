@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/getsentry/sentry-go"
 )
 
 const (
@@ -50,7 +53,23 @@ var (
 	ErrUnsafeURL = errors.New("unsafe or disallowed target url")
 )
 
-var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+var blockedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),       // "this" network
+	netip.MustParsePrefix("100.64.0.0/10"),   // CGNAT (RFC 6598)
+	netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments
+	netip.MustParsePrefix("192.0.2.0/24"),    // TEST-NET-1
+	netip.MustParsePrefix("198.18.0.0/15"),   // benchmarking
+	netip.MustParsePrefix("198.51.100.0/24"), // TEST-NET-2
+	netip.MustParsePrefix("203.0.113.0/24"),  // TEST-NET-3
+	netip.MustParsePrefix("240.0.0.0/4"),     // reserved / future use
+	netip.MustParsePrefix("255.255.255.255/32"),
+	netip.MustParsePrefix("64:ff9b::/96"),   // NAT64 well-known prefix
+	netip.MustParsePrefix("64:ff9b:1::/48"), // NAT64 local-use prefix
+	netip.MustParsePrefix("100::/64"),       // discard-only IPv6
+	netip.MustParsePrefix("2001::/32"),      // Teredo tunneling
+	netip.MustParsePrefix("2001:db8::/32"),  // documentation IPv6
+	netip.MustParsePrefix("2002::/16"),      // 6to4
+}
 
 // Options configures a resilient HTTP Client with retry and in-memory caching.
 type Options struct {
@@ -60,6 +79,7 @@ type Options struct {
 	UserAgent                string
 	CacheTTL                 time.Duration
 	CacheMaxEntries          int
+	CacheMaxBytes            int64
 	Logger                   *slog.Logger
 	HTTPClient               *http.Client
 	AllowPrivatePreviewHosts bool
@@ -120,9 +140,14 @@ func New(opts Options) *Client {
 		logger = slog.New(slog.DiscardHandler)
 	}
 
+	cacheMaxBytes := opts.CacheMaxBytes
+	if cacheMaxBytes == 0 {
+		cacheMaxBytes = DefaultCacheMaxBytes
+	}
+
 	httpClient := opts.HTTPClient
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: timeout}
+		httpClient = newMainHTTPClient(timeout, opts.AllowPrivatePreviewHosts)
 	}
 
 	previewClient := newPreviewHTTPClient(timeout, opts.AllowPrivatePreviewHosts)
@@ -130,7 +155,7 @@ func New(opts Options) *Client {
 	return &Client{
 		httpClient:               httpClient,
 		previewClient:            previewClient,
-		cache:                    NewCache(opts.CacheTTL, opts.CacheMaxEntries),
+		cache:                    NewCacheWithLimits(opts.CacheTTL, opts.CacheMaxEntries, cacheMaxBytes),
 		logger:                   logger,
 		timeout:                  timeout,
 		maxAttempts:              maxAttempts,
@@ -138,6 +163,46 @@ func New(opts Options) *Client {
 		userAgent:                userAgent,
 		allowPrivatePreviewHosts: opts.AllowPrivatePreviewHosts,
 		now:                      time.Now,
+	}
+}
+
+func newMainHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client {
+	transport := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          64,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   timeout,
+		ResponseHeaderTimeout: timeout,
+		TLSClientConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+		},
+	}
+
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxPreviewRedirects {
+				return fmt.Errorf("%w: too many redirects (max %d)", ErrUnsafeURL, maxPreviewRedirects)
+			}
+			if req.URL == nil {
+				return fmt.Errorf("%w: empty redirect url", ErrUnsafeURL)
+			}
+			scheme := strings.ToLower(req.URL.Scheme)
+			if scheme != "http" && scheme != "https" {
+				return fmt.Errorf("%w: unsupported redirect scheme %q", ErrUnsafeURL, req.URL.Scheme)
+			}
+			if req.URL.User != nil {
+				return fmt.Errorf("%w: redirect url must not contain credentials", ErrUnsafeURL)
+			}
+			if !allowPrivate && len(via) > 0 && !strings.EqualFold(req.URL.Hostname(), via[0].URL.Hostname()) {
+				if _, err := resolvePublicIP(req.Context(), req.URL.Hostname()); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
 	}
 }
 
@@ -154,6 +219,9 @@ func newPreviewHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client
 		IdleConnTimeout:       30 * time.Second,
 		TLSHandshakeTimeout:   timeout,
 		ResponseHeaderTimeout: timeout,
+		TLSClientConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+		},
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if allowPrivate {
 				return dialer.DialContext(ctx, network, addr)
@@ -177,12 +245,12 @@ func newPreviewHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client
 			if len(via) >= maxPreviewRedirects {
 				return fmt.Errorf("%w: too many redirects (max %d)", ErrUnsafeURL, maxPreviewRedirects)
 			}
-			return validatePreviewURL(req.URL)
+			return validatePreviewURL(req.URL, allowPrivate)
 		},
 	}
 }
 
-func validatePreviewURL(u *url.URL) error {
+func validatePreviewURL(u *url.URL, allowPrivate bool) error {
 	if u == nil {
 		return fmt.Errorf("%w: empty url", ErrUnsafeURL)
 	}
@@ -193,7 +261,23 @@ func validatePreviewURL(u *url.URL) error {
 	if strings.TrimSpace(u.Hostname()) == "" {
 		return fmt.Errorf("%w: missing host", ErrUnsafeURL)
 	}
+	if u.User != nil {
+		return fmt.Errorf("%w: url must not contain credentials", ErrUnsafeURL)
+	}
+	if !allowPrivate {
+		if port := u.Port(); port != "" && port != "80" && port != "443" {
+			return fmt.Errorf("%w: disallowed port %q", ErrUnsafeURL, port)
+		}
+	}
 	return nil
+}
+
+func redactedHostPath(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "invalid-url"
+	}
+	return u.Scheme + "://" + u.Host + u.Path
 }
 
 func resolvePublicIP(ctx context.Context, host string) (netip.Addr, error) {
@@ -236,13 +320,21 @@ func isBlockedIP(addr netip.Addr) bool {
 		return true
 	}
 	addr = addr.Unmap()
-	return addr.IsLoopback() ||
+	if !addr.IsGlobalUnicast() ||
+		addr.IsLoopback() ||
 		addr.IsPrivate() ||
 		addr.IsLinkLocalUnicast() ||
 		addr.IsLinkLocalMulticast() ||
 		addr.IsMulticast() ||
-		addr.IsUnspecified() ||
-		cgnatPrefix.Contains(addr)
+		addr.IsUnspecified() {
+		return true
+	}
+	for _, prefix := range blockedPrefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 // GetJSON fetches rawURL and unmarshals the JSON response into dst.
@@ -301,9 +393,14 @@ func (c *Client) FetchPrefix(ctx context.Context, rawURL string, maxBytes int64)
 	if err != nil {
 		return nil, false, "", fmt.Errorf("%w: invalid url", ErrUnsafeURL)
 	}
-	if err := validatePreviewURL(parsed); err != nil {
+	if err := validatePreviewURL(parsed, c.allowPrivatePreviewHosts); err != nil {
 		return nil, false, "", err
 	}
+
+	span := sentry.StartSpan(ctx, "http.client")
+	span.Description = "GET " + redactedHostPath(parsed.String())
+	defer span.Finish()
+	ctx = span.Context()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
@@ -325,6 +422,7 @@ func (c *Client) FetchPrefix(ctx context.Context, rawURL string, maxBytes int64)
 		return nil, false, "", fmt.Errorf("preview request failed: %w", err)
 	}
 	defer resp.Body.Close()
+	span.SetData("http.status_code", resp.StatusCode)
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
@@ -388,6 +486,11 @@ func (c *Client) fetchWithRetry(ctx context.Context, rawURL string) ([]byte, err
 }
 
 func (c *Client) doOnce(ctx context.Context, rawURL string) ([]byte, bool, time.Duration, error) {
+	span := sentry.StartSpan(ctx, "http.client")
+	span.Description = "GET " + redactedHostPath(rawURL)
+	defer span.Finish()
+	ctx = span.Context()
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, false, 0, fmt.Errorf("build request for %s: %w", rawURL, err)
@@ -406,6 +509,7 @@ func (c *Client) doOnce(ctx context.Context, rawURL string) ([]byte, bool, time.
 		return nil, true, 0, fmt.Errorf("request %s: %w", rawURL, err)
 	}
 	defer resp.Body.Close()
+	span.SetData("http.status_code", resp.StatusCode)
 
 	body, err := readBodyLimited(resp.Body, maxBodyBytes)
 	if err != nil {

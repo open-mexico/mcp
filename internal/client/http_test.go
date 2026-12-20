@@ -450,12 +450,58 @@ func TestIsBlockedIP(t *testing.T) {
 	if !isBlockedIP(netip.Addr{}) {
 		t.Error("expected invalid addr to be blocked")
 	}
-	for _, s := range []string{"127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fe80::1"} {
+	blocked := []string{
+		"0.0.0.0", "0.0.0.1", "127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1",
+		"169.254.169.254", "100.64.0.1", "192.0.0.1", "192.0.2.1", "198.18.0.1",
+		"198.51.100.1", "203.0.113.1", "240.0.0.1", "255.255.255.255",
+		"::1", "fe80::1", "64:ff9b::169.254.169.254", "64:ff9b:1::1",
+		"100::1", "2001::1", "2001:db8::1", "2002:7f00:0001::",
+	}
+	for _, s := range blocked {
 		if !isBlockedIP(netip.MustParseAddr(s)) {
 			t.Errorf("expected %s to be blocked", s)
 		}
 	}
 	if isBlockedIP(netip.MustParseAddr("1.1.1.1")) {
 		t.Error("expected public IP 1.1.1.1 to be allowed")
+	}
+}
+
+func TestFetchPrefixBlocksPortsAndUserinfo(t *testing.T) {
+	safeClient := New(Options{Timeout: 2 * time.Second})
+	for _, raw := range []string{
+		"http://1.1.1.1:22/banner",
+		"http://1.1.1.1:6379/",
+		"http://1.1.1.1:8080/data.csv",
+		"http://user:pass@example.com/data.csv",
+		"https://example.com:8443/data.csv",
+	} {
+		if _, _, _, err := safeClient.FetchPrefix(context.Background(), raw, 1024); !errors.Is(err, ErrUnsafeURL) {
+			t.Errorf("FetchPrefix(%q): expected ErrUnsafeURL, got %v", raw, err)
+		}
+	}
+}
+
+func TestMainHTTPClientRedirectLimit(t *testing.T) {
+	var hops atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hops.Add(1)
+		http.Redirect(w, r, "/next", http.StatusFound)
+		_ = n
+	}))
+	defer srv.Close()
+
+	c := New(Options{
+		Timeout:                  2 * time.Second,
+		MaxAttempts:              1,
+		AllowPrivatePreviewHosts: true,
+	})
+	var out samplePayload
+	err := c.GetJSON(context.Background(), srv.URL+"/start", &out)
+	if !errors.Is(err, ErrUnsafeURL) {
+		t.Fatalf("expected ErrUnsafeURL for excessive redirects, got %v", err)
+	}
+	if hops.Load() > maxPreviewRedirects {
+		t.Fatalf("followed too many redirects: %d", hops.Load())
 	}
 }

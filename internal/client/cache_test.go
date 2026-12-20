@@ -147,3 +147,44 @@ func TestCacheConcurrency(t *testing.T) {
 		t.Fatalf("cache exceeded maxEntries: %d", c.Len())
 	}
 }
+
+func TestCacheByteBudgetAndEntryCap(t *testing.T) {
+	// Total budget 40 bytes -> entryCap = min(2 MiB, 40/4) = 10 bytes.
+	c := NewCacheWithLimits(time.Minute, 100, 40)
+
+	// Entry > 10 bytes must be skipped.
+	c.Set("big", []byte("0123456789X"))
+	if c.Len() != 0 || c.Bytes() != 0 {
+		t.Fatalf("expected oversized entry skipped, got len=%d bytes=%d", c.Len(), c.Bytes())
+	}
+
+	// Fill 4 entries of 10 bytes = 40 bytes.
+	for i := range 4 {
+		c.Set(fmt.Sprintf("k%d", i), []byte("0123456789"))
+	}
+	if c.Len() != 4 || c.Bytes() != 40 {
+		t.Fatalf("expected 4 entries / 40 bytes, got len=%d bytes=%d", c.Len(), c.Bytes())
+	}
+
+	// Adding a 5th entry evicts oldest (k0) to keep totalBytes <= 40.
+	c.Set("k4", []byte("0123456789"))
+	if _, ok := c.Get("k0"); ok {
+		t.Fatal("expected k0 evicted due to byte budget")
+	}
+	if c.Len() != 4 || c.Bytes() != 40 {
+		t.Fatalf("expected len=4 bytes=40 after eviction, got len=%d bytes=%d", c.Len(), c.Bytes())
+	}
+
+	// Delete updates Bytes() accurately.
+	c.Delete("k4")
+	if c.Bytes() != 30 {
+		t.Fatalf("expected 30 bytes after Delete, got %d", c.Bytes())
+	}
+
+	// Disabled when maxBytes <= 0.
+	disabled := NewCacheWithLimits(time.Minute, 10, 0)
+	disabled.Set("a", []byte("1"))
+	if disabled.Bytes() != 0 || disabled.Len() != 0 {
+		t.Fatal("expected zero-byte cache to be disabled")
+	}
+}
