@@ -1,0 +1,177 @@
+package telemetry
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/getsentry/sentry-go"
+
+	"github.com/open-mexico/mcp-mexico/internal/client"
+)
+
+type mockTransport struct {
+	mu     sync.Mutex
+	events []*sentry.Event
+}
+
+func (m *mockTransport) Configure(sentry.ClientOptions) {}
+
+func (m *mockTransport) SendEvent(ev *sentry.Event) {
+	m.mu.Lock()
+	m.events = append(m.events, ev)
+	m.mu.Unlock()
+}
+
+func (m *mockTransport) Flush(time.Duration) bool              { return true }
+func (m *mockTransport) FlushWithContext(context.Context) bool { return true }
+func (m *mockTransport) Close()                                {}
+func (m *mockTransport) Events() []*sentry.Event {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]*sentry.Event, len(m.events))
+	copy(out, m.events)
+	return out
+}
+
+func initMockSentry(t *testing.T) *mockTransport {
+	t.Helper()
+	tr := &mockTransport{}
+	if err := sentry.Init(sentry.ClientOptions{
+		Dsn:                   "http://public@example.com/1",
+		Transport:             tr,
+		BeforeSend:            scrubEvent,
+		BeforeSendTransaction: scrubEvent,
+		EnableTracing:         true,
+		TracesSampleRate:      1.0,
+	}); err != nil {
+		t.Fatalf("sentry.Init mock failed: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = sentry.Init(sentry.ClientOptions{})
+	})
+	return tr
+}
+
+func TestInitDisabledAndValidation(t *testing.T) {
+	flush, err := Init(Config{DSN: ""})
+	if err != nil {
+		t.Fatalf("expected nil error for empty DSN, got %v", err)
+	}
+	flush()
+
+	if _, err := Init(Config{DSN: "http://public@example.com/1", TracesSampleRate: 1.5}); err == nil {
+		t.Fatal("expected error for invalid traces sample rate")
+	}
+}
+
+func TestScrubEventStripsPIIAndSecrets(t *testing.T) {
+	ev := &sentry.Event{
+		User: sentry.User{
+			ID:        "u1",
+			Email:     "secret@example.mx",
+			IPAddress: "203.0.113.10",
+		},
+		Request: &sentry.Request{
+			URL:         "https://user:pass@datamx.io/api/3/action/package_search?q=secreto#frag",
+			QueryString: "q=secreto",
+			Cookies:     "sid=abc",
+			Data:        `{"secret":"value"}`,
+			Env:         map[string]string{"TOKEN": "xyz"},
+			Headers: map[string]string{
+				"Authorization":   "Bearer secret",
+				"Cookie":          "session=123",
+				"X-Forwarded-For": "198.51.100.1",
+				"Content-Type":    "application/json",
+			},
+		},
+		Tags: map[string]string{
+			"url": "https://datamx.io/search?token=abc",
+		},
+		Breadcrumbs: []*sentry.Breadcrumb{
+			{Data: map[string]any{"url": "https://datamx.io/item?id=secret"}},
+		},
+	}
+
+	got := scrubEvent(ev, nil)
+	if got.User.ID != "" || got.User.Email != "" || got.User.IPAddress != "" || got.User.Data != nil {
+		t.Fatalf("expected user to be cleared, got %+v", got.User)
+	}
+	if got.Request.Cookies != "" || got.Request.Data != "" || got.Request.QueryString != "" || got.Request.Env != nil {
+		t.Fatalf("expected sensitive request fields cleared: %+v", got.Request)
+	}
+	if got.Request.URL != "https://datamx.io/api/3/action/package_search" {
+		t.Fatalf("expected sanitized request URL, got %q", got.Request.URL)
+	}
+	if _, ok := got.Request.Headers["Authorization"]; ok {
+		t.Error("expected Authorization header stripped")
+	}
+	if _, ok := got.Request.Headers["Cookie"]; ok {
+		t.Error("expected Cookie header stripped")
+	}
+	if _, ok := got.Request.Headers["X-Forwarded-For"]; ok {
+		t.Error("expected X-Forwarded-For header stripped")
+	}
+	if got.Request.Headers["Content-Type"] != "application/json" {
+		t.Error("expected non-sensitive Content-Type header preserved")
+	}
+	if got.Tags["url"] != "https://datamx.io/search" {
+		t.Fatalf("expected tag url stripped, got %q", got.Tags["url"])
+	}
+	if got.Breadcrumbs[0].Data["url"] != "https://datamx.io/item" {
+		t.Fatalf("expected breadcrumb url stripped, got %v", got.Breadcrumbs[0].Data["url"])
+	}
+}
+
+func TestCaptureUpstreamErrorFiltering(t *testing.T) {
+	tr := initMockSentry(t)
+
+	// Ignored errors must not emit Sentry events.
+	CaptureUpstreamError(context.Background(), "op", nil)
+	CaptureUpstreamError(context.Background(), "op", context.Canceled)
+	CaptureUpstreamError(context.Background(), "op", client.ErrUnsafeURL)
+	CaptureUpstreamError(context.Background(), "op", &client.HTTPError{StatusCode: 404, URL: "https://datamx.io"})
+	CaptureUpstreamError(context.Background(), "op", &client.HTTPError{StatusCode: 429, URL: "https://datamx.io"})
+	if got := len(tr.Events()); got != 0 {
+		t.Fatalf("expected 0 events for ignored errors, got %d", got)
+	}
+
+	// Captured upstream faults.
+	CaptureUpstreamError(context.Background(), "search", &client.HTTPError{StatusCode: 502, URL: "https://datamx.io"})
+	CaptureUpstreamError(context.Background(), "search", fmt.Errorf("wrap: %w", client.ErrTimeout))
+	CaptureUpstreamError(context.Background(), "search", client.ErrInvalidJSON)
+	CaptureUpstreamError(context.Background(), "search", client.ErrBodyTooLarge)
+	CaptureUpstreamError(context.Background(), "search", errors.New("connection reset"))
+
+	events := tr.Events()
+	if len(events) != 5 {
+		t.Fatalf("expected 5 captured upstream events, got %d", len(events))
+	}
+	wantKinds := []string{"http_502", "timeout", "invalid_json", "body_too_large", "network"}
+	for i, kind := range wantKinds {
+		if events[i].Tags["error_kind"] != kind {
+			t.Errorf("event %d: got error_kind=%q, want %q", i, events[i].Tags["error_kind"], kind)
+		}
+	}
+}
+
+func TestCapturePanic(t *testing.T) {
+	tr := initMockSentry(t)
+	CapturePanic(context.Background(), nil, "test")
+	CapturePanic(context.Background(), "boom panic", "mcp_middleware")
+
+	events := tr.Events()
+	if len(events) != 1 {
+		t.Fatalf("expected 1 panic event, got %d", len(events))
+	}
+	if events[0].Level != sentry.LevelFatal || events[0].Tags["component"] != "mcp_middleware" {
+		t.Fatalf("unexpected panic event metadata: level=%s tags=%+v", events[0].Level, events[0].Tags)
+	}
+	if !strings.Contains(events[0].Message, "boom panic") && len(events[0].Exception) == 0 {
+		t.Fatalf("expected panic payload in event: %+v", events[0])
+	}
+}
