@@ -29,7 +29,7 @@ const (
 	defaultReadinessTimeout    = 3 * time.Second
 	defaultReadinessCacheTTL   = 5 * time.Second
 	defaultDiscoveryCacheTTLMs = 300_000 // 5 minutes for discovery / lists / static resources
-	defaultCatalogPortalCount  = 18
+	defaultCatalogPortalCount  = 20
 	maxCompletionValues        = 100
 	maxToolNameLogRunes        = 64
 	maxLandingCacheEntries     = 16
@@ -145,7 +145,7 @@ func defaultInstructionsForPortals(portalCount int) string {
 		portalWord = "portal"
 	}
 	return "Servidor MCP unificado y federado de datos abiertos de México (catálogo activo en expansión: " +
-		strconv.Itoa(portalCount) + " " + portalWord + " CKAN v3 y DKAN nacional, federal, estatales, municipales y académicos). " +
+		strconv.Itoa(portalCount) + " " + portalWord + " CKAN v3, DKAN y GeoNode nacional, federal, estatales, municipales y académicos). " +
 		"Herramientas: (1) buscar_conjuntos_datos para búsqueda paralela federada con filtros, facetas y cursor de paginación (pasa portal para enfocar un portal específico), " +
 		"(2) listar_portales para ver IDs, plataformas y ámbitos, " +
 		"(3) listar_organizaciones para descubrir instituciones publicadoras y su organizacion_id exacto, " +

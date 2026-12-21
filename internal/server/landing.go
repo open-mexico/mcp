@@ -50,6 +50,7 @@ type landingViewData struct {
 	PortalCount  int
 	CKANCount    int
 	DKANCount    int
+	GeoNodeCount int
 	Portals      []PortalSummary
 	PortalGroups []portalGroup
 	FAQs         []landingFAQ
@@ -236,17 +237,19 @@ func (s *Server) groupedPortals() []portalGroup {
 	return out
 }
 
-func (s *Server) portalPlatformCounts() (total, ckan, dkan int) {
+func (s *Server) portalPlatformCounts() (total, ckan, dkan, geonode int) {
 	total = len(s.portals)
 	for _, p := range s.portals {
 		switch strings.ToLower(strings.TrimSpace(p.Platform)) {
 		case "dkan1", "dkan2":
 			dkan++
+		case "geonode1", "geonode2":
+			geonode++
 		default:
 			ckan++
 		}
 	}
-	return total, ckan, dkan
+	return total, ckan, dkan, geonode
 }
 
 func (s *Server) resolvePublicBaseURL(r *http.Request) string {
@@ -391,7 +394,7 @@ func buildLandingJSONLD(baseURL, mcpEndpoint, version string, portalCount int, f
 				"image":               imageObj,
 				"author":              map[string]string{"@id": authorID},
 				"publisher":           map[string]string{"@id": orgID},
-				"description":         fmt.Sprintf("Servidor Model Context Protocol (MCP) en Go para consultar datos abiertos publicados en México (%d portales activos CKAN v3 y DKAN en expansión continua).", portalCount),
+				"description":         fmt.Sprintf("Servidor Model Context Protocol (MCP) en Go para consultar datos abiertos publicados en México (%d portales activos CKAN v3, DKAN y GeoNode en expansión continua).", portalCount),
 				"offers": map[string]any{
 					"@type":         "Offer",
 					"price":         "0",
@@ -518,7 +521,7 @@ func (s *Server) getOrBuildLandingAssets(baseURL string) (cachedLandingAssets, e
 
 func (s *Server) renderLandingAssets(baseURL string) (cachedLandingAssets, error) {
 	mcpEndpoint := baseURL + "/mcp"
-	total, ckanCount, dkanCount := s.portalPlatformCounts()
+	total, ckanCount, dkanCount, geonodeCount := s.portalPlatformCounts()
 	faqs := s.landingFAQs(mcpEndpoint)
 
 	data := landingViewData{
@@ -529,6 +532,7 @@ func (s *Server) renderLandingAssets(baseURL string) (cachedLandingAssets, error
 		PortalCount:  total,
 		CKANCount:    ckanCount,
 		DKANCount:    dkanCount,
+		GeoNodeCount: geonodeCount,
 		Portals:      s.portals,
 		PortalGroups: s.groupedPortals(),
 		FAQs:         faqs,
@@ -546,7 +550,7 @@ func (s *Server) renderLandingAssets(baseURL string) (cachedLandingAssets, error
 		return cachedLandingAssets{}, fmt.Errorf("render landing html: %w", err)
 	}
 
-	llmsRaw := s.buildLLMsTxtBytes(baseURL, mcpEndpoint, total, ckanCount, dkanCount)
+	llmsRaw := s.buildLLMsTxtBytes(baseURL, mcpEndpoint, total, ckanCount, dkanCount, geonodeCount)
 	robotsRaw := []byte(fmt.Sprintf("User-agent: *\nAllow: /\nDisallow: /mcp\nDisallow: /healthz\nDisallow: /readyz\n\nSitemap: %s/sitemap.xml\n", baseURL))
 
 	doc := sitemapURLSet{
@@ -573,14 +577,14 @@ func (s *Server) renderLandingAssets(baseURL string) (cachedLandingAssets, error
 	}, nil
 }
 
-func (s *Server) buildLLMsTxtBytes(baseURL, mcpEndpoint string, total, ckanCount, dkanCount int) []byte {
+func (s *Server) buildLLMsTxtBytes(baseURL, mcpEndpoint string, total, ckanCount, dkanCount, geonodeCount int) []byte {
 	var b strings.Builder
 	b.WriteString("# mcp-mexico — Servidor MCP de Datos Abiertos de México\n\n")
 	fmt.Fprintf(&b, "> Servidor Model Context Protocol (MCP) unificado y de código abierto (MIT) hecho por **Open México** (autor: %s %s, %s) para consultar todos los datos abiertos publicados en México desde un solo punto.\n\n", authorName, authorHandle, authorGitHubURL)
 	fmt.Fprintf(&b, "- **Endpoint MCP (Streamable HTTP stateless):** %s\n", mcpEndpoint)
 	b.WriteString("- **Protocolos soportados:** MCP `2025-03-26`, `2025-11-25` y `2026-07-28` (`server/discover` sessionless)\n")
 	fmt.Fprintf(&b, "- **Versión:** %s\n", s.version)
-	fmt.Fprintf(&b, "- **Catálogo activo:** %d portales verificados (%d CKAN v3 + %d DKAN), en expansión continua\n", total, ckanCount, dkanCount)
+	fmt.Fprintf(&b, "- **Catálogo activo:** %d portales verificados (%d CKAN v3 + %d DKAN + %d GeoNode), en expansión continua\n", total, ckanCount, dkanCount, geonodeCount)
 	fmt.Fprintf(&b, "- **Repositorio:** %s\n\n", repoGitHubURL)
 
 	b.WriteString("## Instalación rápida en LLMs\n\n")

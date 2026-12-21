@@ -15,7 +15,7 @@
   <meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)">
   <meta name="application-name" content="mcp-mexico">
   <meta name="apple-mobile-web-app-title" content="mcp-mexico">
-  <meta name="keywords" content="MCP México, Model Context Protocol, datos abiertos México, Open México, CKAN, DKAN, Claude Desktop, Cursor, VS Code, ChatGPT, WebMCP, formato TOON, datamx.io, IMSS, CDMX">
+  <meta name="keywords" content="MCP México, Model Context Protocol, datos abiertos México, Open México, CKAN, DKAN, GeoNode, Claude Desktop, Cursor, VS Code, ChatGPT, WebMCP, formato TOON, datamx.io, IMSS, CDMX, SEDATU, SIEG CDMX">
   <link rel="canonical" href="{{.BaseURL}}/">
   <link rel="author" href="https://github.com/macarthuror">
   <link rel="alternate" type="text/markdown" href="/llms.txt" title="Resumen para modelos de lenguaje (llms.txt)">
@@ -482,7 +482,7 @@ make build
         <div class="tech-details-body">
           <ul>
             <li><strong>Stack minimalista:</strong> servidor en Go 1.27+ con solo 3 dependencias directas (<code>go-sdk</code>, <code>jsonschema-go</code> y <code>sentry-go</code> opt-in).</li>
-            <li><strong>Herramientas MCP:</strong> <code>listar_portales</code>, <code>buscar_conjuntos_datos</code>, <code>listar_organizaciones</code>, <code>obtener_conjunto_datos</code>, <code>previsualizar_recurso</code>, <code>consultar_datos</code> y <code>resumir_recurso</code> sobre {{.CKANCount}} portales CKAN v3 y {{.DKANCount}} DKAN.</li>
+            <li><strong>Herramientas MCP:</strong> <code>listar_portales</code>, <code>buscar_conjuntos_datos</code>, <code>listar_organizaciones</code>, <code>obtener_conjunto_datos</code>, <code>previsualizar_recurso</code>, <code>consultar_datos</code> y <code>resumir_recurso</code> sobre {{.CKANCount}} portales CKAN v3, {{.DKANCount}} DKAN y {{.GeoNodeCount}} GeoNode.</li>
             <li><strong>Recursos y prompts:</strong> URIs <code>mexico://portales</code>, <code>mexico://portal/{portal}</code>, <code>mexico://conjunto/{portal}/{id}</code>, prompts guiados y autocompletado nativo.</li>
             <li><strong>Formatos de salida:</strong> <code>TOON</code> por defecto (compacto para ahorrar tokens), además de <code>JSON</code> y <code>Markdown</code>.</li>
             <li><strong>Seguridad y WebMCP:</strong> protección SSRF en clientes HTTP, validación de origen/CSRF, límites de tasa, sanitización Unicode anti-<span lang="en">prompt injection</span> y soporte declarativo/imperativo para WebMCP en esta página.</li>

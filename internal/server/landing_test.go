@@ -20,6 +20,7 @@ func samplePortals() []PortalSummary {
 	return []PortalSummary{
 		{ID: "datamx", Name: "Datamx.io", Platform: "ckan", Scope: "nacional", Entity: "Nacional", BaseURL: "https://datamx.io"},
 		{ID: "puebla", Name: "Datos Abiertos Puebla", Platform: "dkan2", Scope: "estatal", Entity: "Puebla", BaseURL: "https://datosabiertos.puebla.gob.mx"},
+		{ID: "sedatu", Name: "IDE SEDATU", Platform: "geonode2", Scope: "federal", Entity: "Nacional", BaseURL: "https://ide.sedatu.gob.mx"},
 	}
 }
 
