@@ -128,8 +128,9 @@
             </div>
           </li>
         </ol>
-        <div class="panel-cta">
-          <button type="button" class="btn btn-primary" data-copy-text="{{.MCPEndpoint}}">Copiar enlace para Claude</button>
+        <div class="panel-url-bar">
+          <code class="endpoint-url" id="claude-endpoint-url" aria-label="Enlace MCP para Claude">{{.MCPEndpoint}}</code>
+          <button type="button" class="btn btn-primary" data-copy-target="claude-endpoint-url">Copiar enlace para Claude</button>
         </div>
       </div>
 
@@ -157,8 +158,9 @@
             </div>
           </li>
         </ol>
-        <div class="panel-cta">
-          <button type="button" class="btn btn-primary" data-copy-text="{{.MCPEndpoint}}">Copiar enlace para ChatGPT</button>
+        <div class="panel-url-bar">
+          <code class="endpoint-url" id="chatgpt-endpoint-url" aria-label="Enlace MCP para ChatGPT">{{.MCPEndpoint}}</code>
+          <button type="button" class="btn btn-primary" data-copy-target="chatgpt-endpoint-url">Copiar enlace para ChatGPT</button>
         </div>
       </div>
 

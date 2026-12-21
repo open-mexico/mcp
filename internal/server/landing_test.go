@@ -115,6 +115,8 @@ func TestLandingPageSEOAEOWebMCPAndStrictCSP(t *testing.T) {
 		`id="tab-claude"`,
 		`id="tab-chatgpt"`,
 		`id="tab-dev"`,
+		`id="claude-endpoint-url"`,
+		`id="chatgpt-endpoint-url"`,
 		`data-example-query="calidad del aire"`,
 		`data-copy-text="`,
 		"Nacional y federal",

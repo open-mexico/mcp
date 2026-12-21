@@ -576,10 +576,16 @@ h3 {
   color: var(--text-muted);
 }
 
-.panel-cta {
-  margin-top: 1.5rem;
-  padding-top: 1.15rem;
-  border-top: 1px solid var(--border);
+.panel-url-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem 0.9rem;
+  margin-top: 1.4rem;
+  padding: 0.6rem 0.7rem 0.6rem 1rem;
+  background-color: var(--bg);
+  border: 1.5px solid var(--border-strong);
+  border-radius: var(--radius-sm);
 }
 
 .dev-intro {
@@ -1027,6 +1033,7 @@ details p {
 
 @media (forced-colors: active) {
   .endpoint-bar,
+  .panel-url-bar,
   .tablist,
   .tabpanel,
   .card,
