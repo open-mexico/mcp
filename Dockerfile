@@ -24,7 +24,7 @@ FROM gcr.io/distroless/static-debian12:nonroot
 ARG VERSION=dev
 
 LABEL org.opencontainers.image.title="mcp-mexico" \
-      org.opencontainers.image.description="Go MCP server exposing Mexican open-data APIs (datamx.io / CKAN v3)" \
+      org.opencontainers.image.description="Unified Go MCP server for Mexican public open data (15 federated CKAN v3 portals and expanding)" \
       org.opencontainers.image.source="https://github.com/open-mexico/mcp-mexico" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.version="${VERSION}"

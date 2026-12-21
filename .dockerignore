@@ -2,7 +2,12 @@
 .gitignore
 .github/
 bin/
+logs/
 coverage.out
+*.out
+*.test
+.env
+.env.*
 .DS_Store
 scripts/
 AGENTS.md

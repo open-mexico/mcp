@@ -17,7 +17,7 @@ DEV_QUERY_LOG    ?= $(DEV_LOGS_DIR)/mcp-queries.jsonl
 DEV_UPSTREAM_LOG ?= $(DEV_LOGS_DIR)/upstream-api.jsonl
 GOPATH_BIN       := $(shell go env GOPATH)/bin
 
-.PHONY: help build dev dev-mock dev-inspect run-stdio run-http smoke check test vet tidy docker-build clean
+.PHONY: help build dev dev-mock dev-inspect run-stdio run-http smoke check lint vuln precommit test vet tidy docker-build clean
 
 help:
 	@echo "mcp-mexico development & verification commands:"
@@ -27,7 +27,10 @@ help:
 	@echo "  make dev-mock     Start local offline HTTP dev server backed by a mock CKAN API"
 	@echo "  make dev-inspect  Launch interactive MCP Inspector over stdio (requires npx)"
 	@echo "  make smoke        Run deterministic offline smoke test (stdio + http + 2026-07-28 + healthcheck)"
-	@echo "  make check        Run gofmt, go vet, go mod verify, staticcheck, govulncheck (if installed), go test -race"
+	@echo "  make check        Run gofmt, go vet, go mod verify, staticcheck/golangci-lint/govulncheck (if installed), go test -race"
+	@echo "  make lint         Run go vet, gofmt, staticcheck, golangci-lint (if installed), and Python syntax check"
+	@echo "  make vuln         Run mandatory govulncheck vulnerability scan against dependencies & stdlib"
+	@echo "  make precommit    Run full pre-commit gate (staging hygiene, tidy -diff, lint, vuln, test -race, smoke)"
 	@echo "  make build        Build stripped binary to ./$(BIN_PATH)"
 	@echo "  make run-stdio    Run server in stdio mode"
 	@echo "  make run-http     Run server in HTTP mode on PORT=$(PORT)"
@@ -108,6 +111,11 @@ check: vet
 	else \
 		echo "note: staticcheck not found in PATH or $(GOPATH_BIN); skipping"; \
 	fi
+	@if command -v golangci-lint >/dev/null 2>&1; then \
+		golangci-lint run ./...; \
+	elif [ -x "$(GOPATH_BIN)/golangci-lint" ]; then \
+		"$(GOPATH_BIN)/golangci-lint" run ./...; \
+	fi
 	@if command -v govulncheck >/dev/null 2>&1; then \
 		govulncheck ./...; \
 	elif [ -x "$(GOPATH_BIN)/govulncheck" ]; then \
@@ -116,6 +124,65 @@ check: vet
 		echo "note: govulncheck not found in PATH or $(GOPATH_BIN); skipping"; \
 	fi
 	go test -race -covermode=atomic ./...
+
+lint: vet
+	@echo "==> Checking Go formatting (gofmt)..."
+	@unformatted="$$(gofmt -l .)"; \
+	if [ -n "$$unformatted" ]; then \
+		echo "Unformatted Go files:"; \
+		echo "$$unformatted"; \
+		exit 1; \
+	fi
+	@echo "==> Running staticcheck..."
+	@if command -v staticcheck >/dev/null 2>&1; then \
+		staticcheck ./...; \
+	elif [ -x "$(GOPATH_BIN)/staticcheck" ]; then \
+		"$(GOPATH_BIN)/staticcheck" ./...; \
+	else \
+		go run honnef.co/go/tools/cmd/staticcheck@latest ./...; \
+	fi
+	@if command -v golangci-lint >/dev/null 2>&1; then \
+		echo "==> Running golangci-lint..."; \
+		golangci-lint run ./...; \
+	elif [ -x "$(GOPATH_BIN)/golangci-lint" ]; then \
+		echo "==> Running golangci-lint..."; \
+		"$(GOPATH_BIN)/golangci-lint" run ./...; \
+	fi
+	@echo "==> Checking Python scripts syntax..."
+	@python3 -B -m py_compile scripts/smoke.py
+
+vuln:
+	@echo "==> Scanning dependencies & stdlib for vulnerabilities (govulncheck)..."
+	@if command -v govulncheck >/dev/null 2>&1; then \
+		govulncheck ./...; \
+	elif [ -x "$(GOPATH_BIN)/govulncheck" ]; then \
+		"$(GOPATH_BIN)/govulncheck" ./...; \
+	else \
+		go run golang.org/x/vuln/cmd/govulncheck@latest ./...; \
+	fi
+
+precommit:
+	@echo "==> [1/6] Checking git staging hygiene (.env / trace logs)..."
+	@if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then \
+		forbidden="$$(git ls-files --cached | grep -E '(^|/)\.env(\..+)?$$|^logs/' || true)"; \
+		if [ -n "$$forbidden" ]; then \
+			echo "Refusing commit: sensitive or local log files staged/tracked:"; \
+			echo "$$forbidden"; \
+			exit 1; \
+		fi; \
+	fi
+	@echo "==> [2/6] Verifying go.mod / go.sum integrity and tidiness..."
+	go mod verify
+	go mod tidy -diff
+	@echo "==> [3/6] Running formatters and static linters..."
+	$(MAKE) lint
+	@echo "==> [4/6] Auditing dependency vulnerabilities..."
+	$(MAKE) vuln
+	@echo "==> [5/6] Running unit & integration tests with race detector..."
+	go test -race -covermode=atomic ./...
+	@echo "==> [6/6] Running build & deterministic E2E smoke test (stdio + HTTP)..."
+	$(MAKE) smoke
+	@echo "✅ precommit passed: safe to commit."
 
 test:
 	go test -race -v ./...
@@ -130,4 +197,4 @@ docker-build:
 	docker build --build-arg VERSION=$(VERSION) -t $(DOCKER_TAG) .
 
 clean:
-	rm -rf $(BIN_DIR) coverage.out
+	rm -rf $(BIN_DIR) coverage.out *.test

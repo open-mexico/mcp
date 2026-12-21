@@ -41,9 +41,10 @@ jobs:
         run: go mod verify
 
       - name: Verify go.mod and go.sum are tidy
-        run: |
-          go mod tidy
-          git diff --exit-code go.mod go.sum
+        run: go mod tidy -diff
+
+      - name: Check Python smoke script syntax
+        run: python3 -B -m py_compile scripts/smoke.py
 
       - name: Run go vet
         run: go vet ./...
