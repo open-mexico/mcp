@@ -242,7 +242,7 @@ func New(cfg Config) (*Server, error) {
 		Title:       "MCP México — Datos Abiertos",
 		Description: "Servidor MCP unificado de datos abiertos de México",
 		Version:     version,
-		WebsiteURL:  "https://github.com/open-mexico/mcp-mexico",
+		WebsiteURL:  "https://github.com/open-mexico/mcp",
 	}, &mcp.ServerOptions{
 		Instructions:      instructions,
 		Logger:            logger,

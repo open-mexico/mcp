@@ -138,6 +138,8 @@ func TestLandingPageSEOAEOWebMCPAndStrictCSP(t *testing.T) {
 		"Open México",
 		"https://mcp.openmexico.example/mcp",
 		"https://github.com/macarthuror",
+		"https://github.com/open-mexico/mcp",
+		"git clone https://github.com/open-mexico/mcp.git",
 		"datamx",
 		"puebla",
 		`toolname="buscar_conjuntos_datos"`,
@@ -162,6 +164,9 @@ func TestLandingPageSEOAEOWebMCPAndStrictCSP(t *testing.T) {
 	// Every copy button must expose a role="status" feedback bubble next to it.
 	if copyBtns, tips := strings.Count(body, `btn-copy"`), strings.Count(body, `class="copy-tip"`); copyBtns == 0 || copyBtns != tips {
 		t.Errorf("expected one copy-tip per copy button, got %d buttons and %d tips", copyBtns, tips)
+	}
+	if strings.Contains(body, "https://github.com/open-mexico/mcp-mexico") {
+		t.Errorf("landing HTML must use canonical repo URL https://github.com/open-mexico/mcp, not /mcp-mexico")
 	}
 
 	// Verify header contains author attribution.
@@ -296,7 +301,7 @@ func TestLandingCompanionEndpointsAndGzipAnd404Preservation(t *testing.T) {
 	if llmsRec.Code != http.StatusOK || !strings.HasPrefix(llmsRec.Header().Get("Content-Type"), "text/markdown") {
 		t.Fatalf("GET /llms.txt unexpected response: code=%d ct=%q", llmsRec.Code, llmsRec.Header().Get("Content-Type"))
 	}
-	if !strings.Contains(llmsRec.Body.String(), "# mcp-mexico") || !strings.Contains(llmsRec.Body.String(), "https://mcp.openmexico.example/mcp") {
+	if !strings.Contains(llmsRec.Body.String(), "# mcp-mexico") || !strings.Contains(llmsRec.Body.String(), "https://mcp.openmexico.example/mcp") || !strings.Contains(llmsRec.Body.String(), "https://github.com/open-mexico/mcp") || strings.Contains(llmsRec.Body.String(), "https://github.com/open-mexico/mcp-mexico") {
 		t.Fatalf("unexpected /llms.txt content: %s", llmsRec.Body.String())
 	}
 

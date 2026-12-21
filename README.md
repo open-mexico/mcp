@@ -208,8 +208,8 @@ En su cobertura actual, consume endpoints públicos de solo lectura de **CKAN v3
 
 ```bash
 # Clonar el repositorio
-git clone https://github.com/open-mexico/mcp-mexico.git
-cd mcp-mexico
+git clone https://github.com/open-mexico/mcp.git
+cd mcp
 
 # Compilar binario en ./bin/mcp-mexico
 make build

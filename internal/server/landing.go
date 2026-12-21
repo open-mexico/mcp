@@ -28,7 +28,7 @@ const (
 	authorGitHubURL        = "https://github.com/macarthuror"
 	orgName                = "Open México"
 	orgGitHubURL           = "https://github.com/open-mexico"
-	repoGitHubURL          = "https://github.com/open-mexico/mcp-mexico"
+	repoGitHubURL          = "https://github.com/open-mexico/mcp"
 	themeInitJS            = `try{var s=localStorage.getItem("color-scheme");if(s==="light"||s==="dark")document.querySelector('meta[name="color-scheme"]').content=s;}catch(e){}`
 )
 
