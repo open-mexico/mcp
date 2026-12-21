@@ -8,7 +8,7 @@
 
 [![Go Version](https://img.shields.io/badge/Go-1.27%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
 [![MCP Protocol](https://img.shields.io/badge/MCP-2025--11--25%20%7C%202026--07--28-6B46C1?style=flat-square)](https://modelcontextprotocol.io)
-[![Portales activos](https://img.shields.io/badge/Fuentes%20activas-20%20portales%20%28en%20expansi%C3%B3n%29-16A34A?style=flat-square)](#fuente-de-datos)
+[![Portales activos](https://img.shields.io/badge/Fuentes%20activas-27%20portales%20%28en%20expansi%C3%B3n%29-16A34A?style=flat-square)](#fuente-de-datos)
 [![Transports](https://img.shields.io/badge/Transports-stdio%20%7C%20Streamable%20HTTP-0F766E?style=flat-square)](#instalacion-y-uso)
 
 <br />
@@ -18,14 +18,14 @@
   <p>
     <strong>Un solo servidor MCP para consultar todos los datos abiertos publicados en México desde tu asistente de IA.</strong>
     <br />
-    Conecta Claude Desktop, Cursor, VS Code o clientes HTTP con <strong>20 portales públicos verificados</strong> —sin registro, sin API keys y en expansión continua.
+    Conecta Claude Desktop, Cursor, VS Code o clientes HTTP con <strong>27 fuentes públicas verificadas</strong> —sin registro, sin API keys y en expansión continua.
   </p>
   <p>
     <a href="#instalacion-y-uso">🚀 Cómo empezar</a>
     ·
     <a href="#que-puedes-preguntar">💬 Ejemplos</a>
     ·
-    <a href="#fuente-de-datos">📊 20 Portales</a>
+    <a href="#fuente-de-datos">📊 27 Fuentes</a>
     ·
     <a href="https://github.com/open-mexico/mcp/issues">🐛 Reportar error</a>
     ·
@@ -46,7 +46,7 @@
 
 **`mcp-mexico`** is an open-source, production-hardened **Model Context Protocol (MCP)** server written in **Go 1.27+** designed to serve as a **single unified entry point to discover and query all public open data published across Mexico** from Large Language Models (LLMs) and AI agents (Claude Desktop, Cursor, VS Code, and remote HTTP clients). Rather than configuring separate integrations for every government portal, `mcp-mexico` continuously expands its catalog through modular `ToolProvider` integrations across federal, state, municipal, autonomous, and academic open-data sites.
 
-Built with minimal dependencies on the official [`github.com/modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk), its current active catalog provides **federated parallel search** (with opaque cursor pagination, k-way sorting, and facets), institution discovery, automatic multi-portal dataset resolution, tabular filtering/projection/deduplication, statistical column profiling, and bounded resource previews (`DataStore`, `CSV`, `TSV`, `JSON`, `GeoJSON`, `XLSX`, `ZIP`, with automatic `Windows-1252`/`UTF-16` → `UTF-8` transcoding) across **20 verified Mexican open-data portals (15 CKAN v3 + 3 DKAN + 2 GeoNode)** (`datamx.io`, IMSS, CDMX, Nuevo León, Jalisco, San Luis Potosí, Sonora, Coahuila, Quintana Roo, Veracruz, Xalapa, CentroGeo, UNISON, Puebla, Puebla Capital, Zapopan, IDE SEDATU, and SIEG CDMX). The server supports dual transports (**`stdio`** and stateless **Streamable HTTP** compatible with MCP `2025-11-25` and `2026-07-28`), token-efficient **`TOON`**, `JSON`, and `Markdown` outputs, opt-in PII-scrubbed Sentry observability, and defense-in-depth protections against SSRF, HTTP DoS, CSRF/Origin abuse, and indirect prompt injection.
+Built with minimal dependencies on the official [`github.com/modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk), its current active catalog provides **federated parallel search** (with opaque cursor pagination, k-way sorting, and facets), institution discovery, automatic multi-portal dataset resolution, tabular filtering/projection/deduplication, statistical column profiling, and bounded resource previews (`DataStore`, `CSV`, `TSV`, `JSON`, `GeoJSON`, `XLSX`, `ZIP`, with automatic `Windows-1252`/`UTF-16` → `UTF-8` transcoding) across **27 verified Mexican open-data sources (16 CKAN v3 + 3 DKAN + 3 GeoNode + 1 ArcGIS Hub + 1 OGC WFS + 1 Tesseract OLAP + 2 OpenAPI REST APIs)** (`datamx.io`, `datos.gob.mx`, IMSS, CDMX, Nuevo León, Jalisco, San Luis Potosí, Sonora, Coahuila, Quintana Roo, Veracruz, Xalapa, CentroGeo, UNISON, Puebla, Puebla Capital, Zapopan, IDE SEDATU, SIEG CDMX, ADMIDE Monterrey, CIGA UNAM, GEMA SECIHTI, Data México, SEI Puebla, and SPED Puebla). The server supports dual transports (**`stdio`** and stateless **Streamable HTTP** compatible with MCP `2025-11-25` and `2026-07-28`), token-efficient **`TOON`**, `JSON`, and `Markdown` outputs, opt-in PII-scrubbed Sentry observability, and defense-in-depth protections against SSRF, HTTP DoS, CSRF/Origin abuse, and indirect prompt injection.
 
 ---
 
@@ -57,7 +57,7 @@ Buscar datos públicos en México suele significar abrir decenas de portales dis
 
 **`mcp-mexico`** resuelve eso con una idea simple: **un solo servidor MCP para consultar todos los datos abiertos publicados en México** directamente desde tu asistente de IA. Ya seas periodista de datos, investigador, estudiante, desarrollador cívico o simplemente quieras consultar información oficial, puedes hacer preguntas en lenguaje natural y dejar que tu IA busque, filtre y resuma los datos en vivo.
 
-El catálogo está vivo y crece de forma continua mediante una arquitectura modular en **Go** (sin frameworks web externos y con solo 3 dependencias directas: [`go-sdk`](https://github.com/modelcontextprotocol/go-sdk), [`jsonschema-go`](https://github.com/google/jsonschema-go) y [`sentry-go`](https://github.com/getsentry/sentry-go) opcional). Hoy conecta **20 portales públicos verificados (15 CKAN v3, 3 DKAN y 2 GeoNode)** y está preparado para sumar progresivamente más fuentes oficiales del país.
+El catálogo está vivo y crece de forma continua mediante una arquitectura modular en **Go** (sin frameworks web externos y con solo 3 dependencias directas: [`go-sdk`](https://github.com/modelcontextprotocol/go-sdk), [`jsonschema-go`](https://github.com/google/jsonschema-go) y [`sentry-go`](https://github.com/getsentry/sentry-go) opcional). Hoy conecta **27 fuentes públicas verificadas (16 CKAN v3, 3 DKAN, 3 GeoNode, 1 ArcGIS Hub, 1 OGC WFS, 1 Tesseract OLAP y 2 APIs REST OpenAPI)** y está preparado para sumar progresivamente más fuentes oficiales del país.
 
 ### Ficha técnica rápida
 
@@ -66,7 +66,7 @@ El catálogo está vivo y crece de forma continua mediante una arquitectura modu
 | **Lenguaje** | Go `1.27+` (binario estático, imagen Docker `distroless/static` non-root) |
 | **Protocolo** | Model Context Protocol (`2025-03-26`, `2025-11-25` y `2026-07-28` sessionless) |
 | **Transportes** | `stdio` (local por defecto) y Streamable HTTP stateless (`/mcp`, `/healthz`, `/readyz`) |
-| **Fuentes activas** | **20 portales integrados** (15 CKAN v3 + 3 DKAN + 2 GeoNode) *(catálogo vivo en expansión continua)* |
+| **Fuentes activas** | **27 fuentes integradas** (16 CKAN v3 + 3 DKAN + 3 GeoNode + 1 ArcGIS Hub + 1 OGC WFS + 1 Tesseract + 2 REST APIs) *(catálogo vivo en expansión continua)* |
 | **Herramientas MCP** | `listar_portales`, `buscar_conjuntos_datos`, `listar_organizaciones`, `obtener_conjunto_datos`, `previsualizar_recurso`, `consultar_datos`, `resumir_recurso` |
 | **Formatos tabulares** | `DataStore` (CKAN/DKAN), `CSV`, `TSV`, `JSON`, `GeoJSON`, `XLSX` y `ZIP` (transcodificación automática `Windows-1252` / `UTF-16` → `UTF-8`) |
 | **Formatos de salida** | `toon` (por defecto, compacto para ahorrar tokens), `json` y `markdown` |
@@ -94,7 +94,7 @@ Una vez conectado `mcp-mexico` a Claude Desktop, Cursor o VS Code, puedes pedirl
 
 El objetivo central de **`mcp-mexico`** es permitir **consultar todos los datos abiertos publicados en México desde un solo servidor MCP**, sin obligar a las personas ni a los agentes de IA a conocer y configurar decenas de portales dispersos.
 
-1. **Concentrar los datos públicos de México en un único punto de acceso:** sumar progresivamente portales nacionales, federales, estatales, municipales, organismos autónomos, estadísticos y académicos (integrando hoy 20 portales CKAN v3, DKAN y GeoNode federados y ampliando la cobertura hacia nuevas plataformas y APIs públicas).
+1. **Concentrar los datos públicos de México en un único punto de acceso:** sumar progresivamente portales nacionales, federales, estatales, municipales, organismos autónomos, estadísticos y académicos (integrando hoy 27 fuentes CKAN v3, DKAN, GeoNode, ArcGIS Hub, OGC WFS, Tesseract OLAP y OpenAPI REST federadas y ampliando la cobertura hacia nuevas plataformas y APIs públicas).
 2. **Ahorrar tokens en cada consulta:** usar el formato tabular compacto **`TOON`** por defecto (además de `JSON` y `Markdown`) y vistas previas acotadas para no saturar la ventana de contexto del LLM.
 3. **Seguridad por defecto en producción:** proteger al operador y al modelo frente a SSRF, inyección de prompts indirecta en metadatos públicos, ataques DoS/CSRF y fugas de PII.
 4. **Arquitectura limpia, auditable y extensible:** facilitar la incorporación de nuevas fuentes oficiales de México (como INEGI, Banxico, datos.gob.mx u otros catálogos estatales y municipales) mediante `server.ToolProvider` sin cambiar la configuración del usuario final.
@@ -104,7 +104,7 @@ El objetivo central de **`mcp-mexico`** es permitir **consultar todos los datos 
 <a id="caracteristicas"></a>
 ## 🔍 Características
 
-- 🔎 **Búsqueda federada en paralelo:** consulta simultáneamente los **20 portales activos** (o filtra por `ambito`, `formato_recurso` y rango de fechas) con ordenamiento *k-way* o *round-robin*, cursores opacos (`cursor` / `siguiente_cursor`), `incluir_facetas`, `conteo_por_portal` y reporte sanitizado de `errores_portales`.
+- 🔎 **Búsqueda federada en paralelo:** consulta simultáneamente las **27 fuentes activas** (o filtra por `ambito`, `formato_recurso` y rango de fechas) con ordenamiento *k-way* o *round-robin*, cursores opacos (`cursor` / `siguiente_cursor`), `incluir_facetas`, `conteo_por_portal` y reporte sanitizado de `errores_portales`.
 - 🏛️ **Descubrimiento institucional y auto-resolución:** encuentra dependencias publicadoras con `listar_organizaciones` y consulta datasets o recursos usando `portal:id` o dejando que el servidor resuelva automáticamente el portal propietario en paralelo.
 - 📊 **Análisis cuantitativo sin salir del chat:** filtra filas, proyecta columnas, ordena, extrae valores únicos (`consultar_datos`) y perfila tipos, nulos, rangos, promedios y top valores (`resumir_recurso`) sobre `DataStore`, `CSV`, `TSV`, `JSON`, `GeoJSON`, `XLSX` y `ZIP` con transcodificación automática `Windows-1252` / `UTF-16` → `UTF-8`.
 - ⚡ **Optimizado para LLMs (`TOON`, `JSON` y `Markdown`):** salida **`toon`** por defecto para reducir el consumo de tokens, `json` para integración programática y `markdown` para lectura humana directa.
@@ -167,14 +167,18 @@ El objetivo central de **`mcp-mexico`** es permitir **consultar todos los datos 
 │   │   ├── devlog.go           # Escritor JSONL concurrente-seguro (0600 + rotación de 64 MiB) para trazas locales
 │   │   └── sentry.go           # Inicialización Sentry, scrubbing recursivo de PII y clasificador multi-error
 │   └── tools/
-│       ├── adapter.go          # Interfaz unificada catalogAdapter (CKAN v3, DKAN 1/2 y GeoNode v1/v2)
+│       ├── adapter.go          # Interfaz unificada catalogAdapter (CKAN v3, DKAN 1/2, GeoNode 1/2, ArcGIS Hub, WFS, Tesseract y Puebla REST)
 │       ├── mcp_helpers.go      # Registro genérico registerTool[In,Out], schemas, anotaciones, progreso y errores
 │       ├── sanitize.go         # Sanitización Unicode Cf/URL/HTML y transcodificación Windows-1252/UTF-16 -> UTF-8
-│       ├── portals.go          # Catálogo de los 20 portales (15 CKAN v3 + 3 DKAN + 2 GeoNode) y renderizado de listar_portales
+│       ├── portals.go          # Catálogo de las 27 fuentes activas y renderizado de listar_portales
 │       ├── dkan.go             # Adaptadores DKAN 2 (API v1) y DKAN 1 (Drupal 7) para búsqueda, detalle y DataStore
 │       ├── dkan_test.go        # Pruebas unitarias DKAN 1/2 y búsqueda federada mixta
-│       ├── geonode.go          # Adaptadores GeoNode v2 (REST API v2) y GeoNode v1 (Tastypie) con recursos WFS CSV/GeoJSON
+│       ├── geonode.go          # Adaptadores GeoNode v2 (REST API v2 + ows_url) y GeoNode v1 (Tastypie) con recursos WFS CSV/GeoJSON
 │       ├── geonode_test.go     # Pruebas unitarias GeoNode v1/v2 y búsqueda federada mixta
+│       ├── arcgishub.go        # Adaptador ArcGIS Hub (DCAT-US 1.1 + Hub Download API v1 CSV/GeoJSON)
+│       ├── wfs.go              # Adaptador OGC Web Feature Service (GetCapabilities XML + GetFeature CSV/GeoJSON)
+│       ├── tesseract.go        # Adaptador Tesseract OLAP multidimensional (Data México /cubes y /data.csv|.jsonrecords)
+│       ├── puebla_api.go       # Adaptadores REST JSON OpenAPI para SEI Puebla (Fichas/XLSX) y SPED Puebla (series anuales)
 │       ├── ckan_models.go      # Estructuras JSON CKAN, flexSize, aliases de formato y extracción de errores 4xx/409
 │       ├── ckan_render.go      # Renderizado TOON / JSON / Markdown para búsqueda, facetas y detalle
 │       ├── ckan_provider.go    # Proveedor federado CKAN/DKAN, cursores, k-way merge, filtros y resolución multi-portal
@@ -330,7 +334,7 @@ make dist
 | `--public-url` | `""` | Env: `MCP_PUBLIC_URL`. URL pública base para canonical, sitemap, `llms.txt` y snippets de instalación (vacío = autodetectar de forma segura). |
 | `--format` | `toon` | Env: `MCP_FORMAT`. Formato de salida por defecto: `toon`, `json` o `markdown`. |
 | `--datamx-url` | `https://datamx.io` | Env: `DATAMX_BASE_URL`. Sobrescribe la URL base del portal `datamx` (validada fail-fast). |
-| `--portals` | `""` | Env: `MCP_PORTALS`. IDs de portales de datos abiertos (CKAN/DKAN/GeoNode) a habilitar separados por coma (vacío = los 20 portales). |
+| `--portals` | `""` | Env: `MCP_PORTALS`. IDs de fuentes de datos abiertos a habilitar separados por coma (vacío = las 27 fuentes activas). |
 | `--federated-timeout` | `8s` | Timeout máximo para búsquedas y resoluciones federadas en múltiples portales. |
 | `--http-timeout` | `15s` | Timeout por petición HTTP hacia APIs públicas (no se reintenta). |
 | `--http-retries` | `3` | Número máximo de intentos HTTP ante errores transitorios. |
@@ -361,8 +365,8 @@ Todas las herramientas son de solo lectura, devuelven errores en español como `
 
 | Herramienta | ¿Para qué sirve? |
 | :--- | :--- |
-| `listar_portales` | Lista los portales de datos abiertos (CKAN v3, DKAN y GeoNode) habilitados en el servidor. |
-| `buscar_conjuntos_datos` | Busca datasets en paralelo en los 20 portales (o en uno solo) con filtros por ámbito, organización, etiqueta, formato, fechas, cursores y facetas. |
+| `listar_portales` | Lista las fuentes públicas de datos abiertos habilitadas en el servidor. |
+| `buscar_conjuntos_datos` | Busca datasets en paralelo en las 27 fuentes (o en una sola) con filtros por ámbito, organización, etiqueta, formato, fechas, cursores y facetas. |
 | `listar_organizaciones` | Descubre secretarías, dependencias e instituciones publicadoras con su slug (`organizacion_id`) y conteo de datasets. |
 | `obtener_conjunto_datos` | Obtiene la ficha completa de un dataset (metadatos, licencia, etiquetas y recursos con `datastore_activo`), con auto-resolución multi-portal. |
 | `previsualizar_recurso` | Devuelve una muestra tabular acotada (máx. 50 columnas × 50 filas) desde `DataStore` o archivo directo (`CSV`, `TSV`, `JSON`, `GeoJSON`, `XLSX`, `ZIP`). |
@@ -468,13 +472,14 @@ Perfila estructural y estadísticamente un recurso tabular: infiere el tipo de c
 
 `mcp-mexico` sigue un **modelo de catálogo incremental**: su propósito es integrar progresivamente los distintos sitios y APIs de datos públicos de México dentro del mismo servidor MCP (incluyendo futuros providers para instituciones estadísticas, financieras, federales, estatales, municipales y organismos autónomos como INEGI, Banxico u otros portales públicos) para que siempre accedas a más datos sin cambiar de servidor.
 
-En su cobertura actual, consume endpoints públicos de solo lectura de **CKAN v3** (`package_search`, `package_show`, `resource_show`, `datastore_search` y `status_show`), **DKAN 2.x** (`/api/1/search`, `/api/1/metastore/schemas/dataset/items/{id}`, `/api/1/metastore/schemas/distribution/items/{id}` y `/api/1/datastore/query/{id}`), **DKAN 1.x** (`current_package_list_with_resources`, `package_show`, `resource_show` y `/api/action/datastore/search.json`), **GeoNode v2** (`/api/v2/datasets/`, `/api/v2/datasets/{pk}`, `/api/v2/groups/` y GeoServer WFS) y **GeoNode v1** (`/api/layers/`, `/api/layers/{id}/`, `/api/groups/` y GeoServer WFS).
+En su cobertura actual, consume endpoints públicos de solo lectura de **CKAN v3** (`package_search`, `package_show`, `resource_show`, `datastore_search`, `/datastore/dump/{id}` y `status_show`), **DKAN 2.x** (`/api/1/search`, `/api/1/metastore/schemas/dataset/items/{id}`, `/api/1/metastore/schemas/distribution/items/{id}` y `/api/1/datastore/query/{id}`), **DKAN 1.x** (`current_package_list_with_resources`, `package_show`, `resource_show` y `/api/action/datastore/search.json`), **GeoNode v2** (`/api/v2/datasets/`, `/api/v2/datasets/{pk}`, `/api/v2/groups/` y GeoServer WFS incluyendo `ows_url` externo), **GeoNode v1** (`/api/layers/`, `/api/layers/{id}/`, `/api/groups/` y GeoServer WFS), **ArcGIS Hub** (`/api/feed/dcat-us/1.1.json`, `/api/search/v1/collections/dataset` y `/api/download/v1/items/{id}/csv`), **OGC WFS** (`GetCapabilities` XML y `GetFeature` CSV/GeoJSON), **Tesseract OLAP** (`/cubes`, `/data.csv` y `/data.jsonrecords`) y **APIs REST OpenAPI estatales** (`/api/v1/metadata`, `/api/v1/indicadores` y exportaciones `.xlsx`).
 
-### Catálogo integrado actualmente (20 portales: 15 CKAN v3 + 3 DKAN + 2 GeoNode)
+### Catálogo integrado actualmente (27 fuentes: 16 CKAN v3 + 3 DKAN + 3 GeoNode + 1 ArcGIS Hub + 1 OGC WFS + 1 Tesseract + 2 APIs REST)
 
 | ID (`portal`) | Nombre | Plataforma | Ámbito | Entidad | URL base |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `datamx` | Datamx.io | `ckan` | Nacional | Nacional | `https://datamx.io` |
+| `datos_gob_mx` | datos.gob.mx — Plataforma Nacional de Datos Abiertos (ATDT) | `ckan` | Federal | Nacional | `https://www.datos.gob.mx` |
 | `imss` | IMSS — Portal de Datos Abiertos | `ckan` | Federal | Nacional | `https://datos.imss.gob.mx` |
 | `cdmx` | Portal de Datos Abiertos CDMX | `ckan` | Estatal | Ciudad de México | `https://datos.cdmx.gob.mx` |
 | `ciudadanos_cdmx` | Datos Ciudadanos CDMX | `ckan` | Estatal | Ciudad de México | `https://datos.ciudadanos.cdmx.gob.mx` |
@@ -494,13 +499,33 @@ En su cobertura actual, consume endpoints públicos de solo lectura de **CKAN v3
 | `zapopan` | Datos Abiertos Zapopan | `dkan1` | Municipal | Zapopan, Jalisco | `https://datos.zapopan.gob.mx` |
 | `sedatu` | IDE SEDATU — Infraestructura de Datos Espaciales | `geonode2` | Federal | Nacional | `https://ide.sedatu.gob.mx` |
 | `sieg_cdmx` | SIEG CDMX — Sistema de Información Estadística y Geográfica | `geonode1` | Estatal | Ciudad de México | `https://sieg.cdmx.gob.mx` |
+| `monterrey_ide` | ADMIDE Monterrey — Infraestructura de Datos Espaciales | `geonode2` | Municipal | Monterrey, Nuevo León | `https://admide.monterrey.gob.mx` |
+| `ciga_unam` | CIGA UNAM — Geoportal Epidemiológico y Territorial | `arcgishub` | Académico | Nacional (UNAM) | `https://ciga-coronavirus-mexico-ciga-unam.hub.arcgis.com` |
+| `gema` | GEMA — Geoportal Socioambiental (SECIHTI / CONAHCYT) | `wfs` | Federal | Nacional | `https://gema.conahcyt.mx` |
+| `datamexico` | Data México — Secretaría de Economía | `tesseract` | Federal | Nacional | `https://www.economia.gob.mx/apidatamexico/tesseract` |
+| `sei_puebla` | SEI Puebla — Sistema Estatal de Información (Fichas Municipales) | `puebla_sei` | Estatal | Puebla | `https://sei.puebla.gob.mx/fichas` |
+| `sped_puebla` | SPED Puebla — Indicadores de Planeación y Evaluación del Desarrollo | `puebla_sped` | Estatal | Puebla | `https://sped.puebla.gob.mx` |
 
 <details>
-<summary><strong>ℹ️ URLs evaluadas y excluidas temporalmente del catálogo</strong></summary>
+<summary><strong>ℹ️ URLs evaluadas y excluidas temporalmente del catálogo (auditoría de 78 sitios nacionales)</strong></summary>
 
-- `https://transformaciondigital.sonora.gob.mx/direcciones/analisis-de-datos-y-estadistica`: no es un servidor CKAN independiente; incrusta un `<iframe src="https://datos.sonora.gob.mx/">` (ya cubierto por `sonora`).
-- `https://indicadores.cdmx.gob.mx/`: omite el certificado TLS intermedio (*GoDaddy Secure Certificate Authority - G2*), por lo que clientes con validación TLS estricta lo rechazan; se omite hasta que el upstream corrija su cadena TLS.
-- `https://datos.guadalajara.gob.mx/`: actualmente redirige a `https://declaracion.guadalajara.gob.mx/login` y devuelve `404 Not Found` en todos los endpoints CKAN v3, DKAN 1/2 y DCAT (`/data.json`); se omite hasta que el municipio restablezca una API pública.
+- **Redundantes o ya cubiertas por una fuente activa:**
+  - `https://transformaciondigital.sonora.gob.mx/direcciones/analisis-de-datos-y-estadistica`: incrusta o remite a `datos.sonora.gob.mx` (cubierto por `sonora`).
+  - `https://datosabiertos.nl.gob.mx/`: portada institucional VÍA vinculada a `catalogodatos.nl.gob.mx` (cubierto por `nl`).
+  - `https://repodatos.atdt.gob.mx/`: almacenamiento de archivos de `datos.gob.mx` (`403` Akamai en raíz; sus datos se consultan vía `datastore_search` y `/datastore/dump/{id}` en `datos_gob_mx`).
+  - `https://datos.inah.gob.mx/datos-abiertos/`: descargas CSV estáticas sin API (`/data.json` `404`), federadas en `datos_gob_mx`.
+  - `https://app.semovi.cdmx.gob.mx/visor_sitp/`: consumidor de `datos.cdmx.gob.mx` (`404 Not Found` en nginx).
+- **Requieren token personal de registro (fuera del catálogo por defecto sin API keys):**
+  - `https://www.inegi.org.mx/app/descarga/default.html`: el navegador de descarga masiva no expone catálogo DCAT público y las APIs REST BIE/BISE y DENUE requieren token personal de desarrollador.
+- **Inaccesibles, TLS inválido, suspendidas o dadas de baja:**
+  - `https://indicadores.cdmx.gob.mx/`: cadena TLS incompleta (falta certificado intermedio *GoDaddy G2*), rechazada por validación TLS estricta.
+  - `https://datos.guadalajara.gob.mx/`: responde `401 Unauthenticated` en raíz y `404` en rutas CKAN, DKAN y DCAT (`mapas.guadalajara.gob.mx` sin DNS).
+  - `https://pal-coneval.hub.arcgis.com/`: `410 Gone` en API v3, `404` en DCAT y `401 Unauthorized` en OGC Search tras la transición CONEVAL → INEGI.
+  - `https://nuevoleon.opendatasoft.com/`: `404` (*"This domain could not be found - Huwise"*).
+  - `https://historico.datos.gob.mx/` y `https://bicentenario.scjn.gob.mx/`: bloqueados con `403` por WAF (Akamai / Imperva Incapsula).
+  - `https://datos.jalisco.gob.mx/` (`NXDOMAIN`), `https://mide.jalisco.gob.mx/` (`500`), `https://seplan.app.jalisco.gob.mx/indicadores` (`404`), `https://datos.bcs.gob.mx/` (`suspendedpage.cgi`), `http://datos.edomex.gob.mx/` (timeout TCP) y `http://datos.morelos.gob.mx/` (redirige a `/access-denied`).
+- **Portales web o repositorios de descarga directa sin API pública de catálogo (34 sitios):**
+  - `datos.hidalgo.gob.mx` (ruteo `/api/public` devuelve HTML estático con `0` datasets cargados), `sinav30.conagua.gob.mx:8080` (puerto no estándar `:8080` sin API abierta), `datos.monterrey.gob.mx` (SPA sin API abierta; la IDE municipal opera en `monterrey_ide`), `serviciosatlas.sgirpc.cdmx.gob.mx` (`atlas.cdmx.gob.mx`), `sgm.gob.mx/GeoInfoMexGobMx`, `transparenciapresupuestaria.gob.mx/Datos-Abiertos`, `cuentapublica.hacienda.gob.mx`, `comprasmx.buengobierno.gob.mx`, `plataformadetransparencia.org.mx`, `gob.mx/sesnsp`, `dgis.salud.gob.mx`, `sniiv.sedatu.gob.mx`, `consultapublicarnpdno.segob.gob.mx`, `portal.ine.mx`, `ine.mx`, `dgej.cjf.gob.mx`, `te.gob.mx/pie`, `labpoliticas.hidalgo.gob.mx`, `transparenciafiscal.jalisco.gob.mx`, `datosabiertos.queretaro.gob.mx`, `oaxaca.gob.mx` (transparencia y SEMOVI), `transparencia.yucatan.gob.mx`, `evaluacion.puebla.gob.mx`, `transparencia.sinaloa.gob.mx`, `bajacalifornia.gob.mx/sei`, `paz.guanajuato.gob.mx`, `transparencia.guanajuato.gob.mx`, `sicipms.chihuahua.gob.mx`, `portal.secogem.gob.mx`, `veracruz.gob.mx` (participación y finanzas PAE), `tizayuca.gob.mx/datos-abiertos` y `atotonilcodetula.gob.mx`.
 
 </details>
 
@@ -510,9 +535,9 @@ En su cobertura actual, consume endpoints públicos de solo lectura de **CKAN v3
 ## ❓ Preguntas Frecuentes (FAQ)
 
 - **¿Se agregarán más portales y fuentes de datos públicos de México?**
-  Sí. La meta de `mcp-mexico` es que puedas consultar **todos los datos abiertos publicados en México desde un solo servidor MCP**. Los 20 portales actuales (15 CKAN v3, 3 DKAN y 2 GeoNode) forman parte de un catálogo vivo al que se suman progresivamente nuevos portales y APIs públicas mexicanas sin cambiar tu configuración de cliente.
+  Sí. La meta de `mcp-mexico` es que puedas consultar **todos los datos abiertos publicados en México desde un solo servidor MCP**. Las 27 fuentes actuales (16 CKAN v3, 3 DKAN, 3 GeoNode, 1 ArcGIS Hub, 1 OGC WFS, 1 Tesseract OLAP y 2 APIs REST OpenAPI) forman parte de un catálogo vivo al que se suman progresivamente nuevos portales y APIs públicas mexicanas sin cambiar tu configuración de cliente.
 - **¿Necesito una API key o cuenta para usar `mcp-mexico`?**
-  No. Los 20 portales configurados (CKAN v3, DKAN y GeoNode) son públicos y de solo lectura; solo requieres una cuenta externa si decides activar opcionalmente `SENTRY_DSN` para monitoreo.
+  No. Las 27 fuentes configuradas por defecto son públicas y de solo lectura; solo requieres una cuenta externa si decides activar opcionalmente `SENTRY_DSN` para monitoreo.
 - **¿Qué formato de salida consume menos tokens en Claude, Cursor o ChatGPT?**
   `toon` (activo por defecto) serializa tablas y metadatos de forma más compacta que `json` o `markdown`, reduciendo el consumo de contexto del LLM.
 - **¿Puedo limitar el servidor a un subconjunto de portales?**

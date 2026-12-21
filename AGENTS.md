@@ -4,7 +4,7 @@ Open-source instructions for AI coding agents working on **`mcp-mexico`**. Keep 
 
 ## Project Overview & Tech Stack
 
-- **Purpose:** Single, continuously expanding Go MCP (Model Context Protocol) server designed to let LLMs and AI agents discover and query **all public open data published in Mexico from one unified server**. New Mexican open-data portals and public APIs (federal, state, municipal, autonomous bodies, academic, and statistical sources beyond CKAN) are added incrementally via modular `ToolProvider`s; the current active catalog integrates 20 verified Mexican open-data portals (15 CKAN v3 + 3 DKAN + 2 GeoNode: `datamx.io`, IMSS, CDMX, Nuevo León, Jalisco, SLP, Sonora, Veracruz, Xalapa, Coahuila, Quintana Roo, CentroGeo, UNISON, Puebla, Puebla Capital, Zapopan, IDE SEDATU, and SIEG CDMX) via federated search and automatic multi-portal resolution.
+- **Purpose:** Single, continuously expanding Go MCP (Model Context Protocol) server designed to let LLMs and AI agents discover and query **all public open data published in Mexico from one unified server**. New Mexican open-data portals and public APIs (federal, state, municipal, autonomous bodies, academic, and statistical sources beyond CKAN) are added incrementally via modular `ToolProvider`s; the current active catalog integrates 27 verified Mexican open-data sources (16 CKAN v3 + 3 DKAN + 3 GeoNode + 1 ArcGIS Hub + 1 OGC WFS + 1 Tesseract OLAP + 2 OpenAPI REST APIs: `datamx.io`, `datos.gob.mx`, IMSS, CDMX, Nuevo León, Jalisco, SLP, Sonora, Veracruz, Xalapa, Coahuila, Quintana Roo, CentroGeo, UNISON, Puebla, Puebla Capital, Zapopan, IDE SEDATU, SIEG CDMX, ADMIDE Monterrey, CIGA UNAM, GEMA SECIHTI, Data México, SEI Puebla, and SPED Puebla) via federated search and automatic multi-portal resolution.
 - **Module:** `github.com/open-mexico/mcp-mexico`
 - **Language:** Go `1.27.5+` (MIT license)
 - **Direct Dependencies (minimal, zero web frameworks):**
@@ -69,9 +69,9 @@ make docker-build
 cmd/mcp-mexico/          CLI flags & fail-fast URL/CORS/CIDR validation (config.go), Sentry init, slog->stderr, ReadinessChecks wiring (main.go), tests
 internal/server/         MCP server setup (server.go), Sentry tool/method spans & dev query log (observability.go), Streamable HTTP router & draining shutdown (http.go), cached /readyz & /healthz (readiness.go), memoized landing page & WebMCP/SEO/AEO routes (landing.go, web/), draining stdio (stdio.go), LRU rate limit/CORS/concurrency/headers (middleware.go)
 internal/telemetry/      Optional Sentry SDK init, recursive PII/header/query scrubbing, multi-error classifier (sentry.go), 0600-enforced size-rotating JSONL writer for local dev trace logs (devlog.go)
-internal/client/         Reusable HTTP GET client (Proxy: nil, TLS 1.2+, retries, singleflight coalescing, timeouts, redirect host/port validation, SSRF-safe FetchPrefix with socket ControlContext, Sentry spans), entry+byte-bounded LRU+TTL cache (cache.go), cache telemetry (telemetry.go)
+internal/client/         Reusable HTTP GET client (Proxy: nil, TLS 1.2+, retries, singleflight coalescing, timeouts, redirect host/port validation, GetJSONConditional/GetBytesConditional, SSRF-safe FetchPrefix with socket ControlContext, Sentry spans), entry+byte-bounded LRU+TTL cache (cache.go), cache telemetry (telemetry.go)
 internal/format/         Zero-dependency output formatters: toon (default), json, markdown (with Markdown/HTML injection escaping)
-internal/tools/          Shared MCP helpers (mcp_helpers.go), Unicode Cf/URL/HTML sanitization & Windows-1252/UTF-16->UTF-8 transcoding (sanitize.go), unified catalogAdapter (adapter.go), 20-portal CKAN v3 + DKAN 1/2 + GeoNode 1/2 catalog (portals.go, dkan.go, geonode.go), models/rendering (ckan_models.go, ckan_render.go), federated search/detail (ckan_provider.go), CSV/TSV/JSON/GeoJSON/XLSX/ZIP parser (ckan_tabular.go), preview (ckan_preview.go), org discovery (ckan_orgs.go), tabular query/filter (ckan_query.go), column profiling (ckan_summary.go), resources/prompts/completions (ckan_resources.go)
+internal/tools/          Shared MCP helpers (mcp_helpers.go), Unicode Cf/URL/HTML sanitization & Windows-1252/UTF-16->UTF-8 transcoding (sanitize.go), unified catalogAdapter (adapter.go), 27-source CKAN v3 + DKAN 1/2 + GeoNode 1/2 + ArcGIS Hub + OGC WFS + Tesseract + Puebla REST catalog (portals.go, dkan.go, geonode.go, arcgishub.go, wfs.go, tesseract.go, puebla_api.go), models/rendering (ckan_models.go, ckan_render.go), federated search/detail (ckan_provider.go), CSV/TSV/JSON/GeoJSON/XLSX/ZIP parser with CKAN /datastore/dump fallback (ckan_tabular.go), preview (ckan_preview.go), org discovery (ckan_orgs.go), tabular query/filter (ckan_query.go), column profiling (ckan_summary.go), resources/prompts/completions (ckan_resources.go)
 scripts/smoke.py         Deterministic offline smoke test (stdio + HTTP 2025-11-25/2026-07-28 + 7 tools + --serve mock)
 ```
 
@@ -110,7 +110,7 @@ Package DAG: `internal/format` → none; `internal/client` → `sentry-go`; `int
 - Any `http.ResponseWriter` wrapper around `/mcp` must implement `http.Flusher` (marking `wroteHeader = true` on `Flush()`), `Unwrap() http.ResponseWriter`, intercept `Write([]byte)` to track `wroteHeader`, and guard `WriteHeader` against duplicate calls.
 
 ### 4. HTTP Resilience, Caching & SSRF Defense
-- Fetch all upstream APIs through `*client.Client` (`GetJSONConditional` / `FetchPrefix`). Do not use `http.DefaultClient` or `http.Get` (including inside `*_test.go`).
+- Fetch all upstream APIs through `*client.Client` (`GetJSONConditional` / `GetBytesConditional` / `FetchPrefix`). Do not use `http.DefaultClient` or `http.Get` (including inside `*_test.go`).
 - Keep `Proxy: nil`, TLS `MinVersion: tls.VersionTLS12`, and redirect caps (`max 3 hops`, `http`/`https` only, no `userinfo`, and standard `80`/`443` or same-host origin port on `httpClient`) on both `httpClient` and `previewClient`. Pre-validate `rawURL` in `doOnce` (`validateJSONTargetURL`) as well as `FetchPrefix`.
 - Keep `Cache` bounded by **both** `maxEntries` (`500`) and `maxBytes` (`32 MiB`), skipping individual entries above `2 MiB` (or `maxBytes/4`). Zero `dst` via `resetDecodeTarget` before refetching if a cached JSON entry fails decoding. Use `client.Options.CacheDisabled` when any CLI cache limit is explicitly `0`.
 - Coalesce concurrent identical `GET` requests in `GetJSONConditional` via `fetchCoalesced` (stdlib ref-counted singleflight canceling upstream only when all waiting callers cancel) and keep `MaxIdleConnsPerHost: 16` / `MaxConnsPerHost: 32` on `httpClient` (`8` / `16` on `previewClient`).
@@ -151,7 +151,7 @@ Package DAG: `internal/format` → none; `internal/client` → `sentry-go`; `int
 - Route all application logs strictly to `os.Stderr`.
 - Support `toon`, `json`, and `markdown` outputs in every new tool.
 - Update `README.md`, `AGENTS.md`, and `CHANGELOG.md` in the same change when flags, endpoints, or architecture change. Follow `SECURITY.md` and `CONTRIBUTING.md`.
-- Frame `mcp-mexico` in docs, tool descriptions, and server metadata as a **single unified, continuously expanding MCP server for all Mexican public open data** — present currently integrated portals (e.g., the 20 CKAN v3 + DKAN + GeoNode portals) as the active catalog in progress, never as a closed scope.
+- Frame `mcp-mexico` in docs, tool descriptions, and server metadata as a **single unified, continuously expanding MCP server for all Mexican public open data** — present currently integrated portals (e.g., the 27 CKAN v3 + DKAN + GeoNode + ArcGIS Hub + OGC WFS + Tesseract + REST API sources) as the active catalog in progress, never as a closed scope.
 
 ### Ask First
 - Adding any new external dependency to `go.mod`.
