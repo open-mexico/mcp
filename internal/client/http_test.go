@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -512,7 +513,7 @@ func TestMainHTTPClientRedirectLimit(t *testing.T) {
 	if !errors.Is(err, ErrUnsafeURL) {
 		t.Fatalf("expected ErrUnsafeURL for excessive redirects, got %v", err)
 	}
-	if hops.Load() > maxPreviewRedirects {
+	if hops.Load() > maxRedirects {
 		t.Fatalf("followed too many redirects: %d", hops.Load())
 	}
 }
@@ -937,5 +938,32 @@ func TestClientCoalescesConcurrentIdenticalRequestsAndCancellation(t *testing.T)
 	case <-canceled:
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("expected upstream request to cancel once all coalesced callers canceled")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestFetchPrefixTransportCanceledWithActiveContext(t *testing.T) {
+	c := New(Options{
+		Timeout:                  2 * time.Second,
+		MaxAttempts:              1,
+		AllowPrivatePreviewHosts: true,
+	})
+	c.previewClient = &http.Client{
+		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			return nil, fmt.Errorf("aborted: %w", context.Canceled)
+		}),
+	}
+
+	_, _, _, err := c.FetchPrefix(context.Background(), "https://example.com/file.csv", 1024)
+	if err == nil {
+		t.Fatal("expected non-nil error when transport returns context.Canceled with active caller context")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected error wrapping context.Canceled, got %v", err)
 	}
 }

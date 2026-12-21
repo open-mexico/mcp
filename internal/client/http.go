@@ -42,7 +42,7 @@ const (
 	maxSnippetRunes       = 256
 	maxRetryAfter         = 10 * time.Second
 	minHTTPDateRetryAfter = 1 * time.Second
-	maxPreviewRedirects   = 3
+	maxRedirects          = 3
 )
 
 var (
@@ -94,16 +94,17 @@ type UpstreamLogEvent struct {
 
 // Options configures a resilient HTTP Client with retry and in-memory caching.
 type Options struct {
-	Timeout                  time.Duration
-	MaxAttempts              int
-	BaseBackoff              time.Duration
-	UserAgent                string
-	CacheTTL                 time.Duration
-	CacheMaxEntries          int
-	CacheMaxBytes            int64
-	CacheDisabled            bool
-	Logger                   *slog.Logger
-	HTTPClient               *http.Client
+	Timeout         time.Duration
+	MaxAttempts     int
+	BaseBackoff     time.Duration
+	UserAgent       string
+	CacheTTL        time.Duration
+	CacheMaxEntries int
+	CacheMaxBytes   int64
+	CacheDisabled   bool
+	Logger          *slog.Logger
+	HTTPClient      *http.Client
+	// AllowPrivatePreviewHosts disables SSRF IP/port blocking for local unit tests (httptest.NewServer) only.
 	AllowPrivatePreviewHosts bool
 	AllowedLoopbackHosts     []string
 	UpstreamLogHook          func(UpstreamLogEvent)
@@ -256,8 +257,8 @@ func newMainHTTPClient(timeout time.Duration, allowPrivate bool, allowedLoopback
 		Timeout:   timeout,
 		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= maxPreviewRedirects {
-				return fmt.Errorf("%w: too many redirects (max %d)", ErrUnsafeURL, maxPreviewRedirects)
+			if len(via) >= maxRedirects {
+				return fmt.Errorf("%w: too many redirects (max %d)", ErrUnsafeURL, maxRedirects)
 			}
 			return validateJSONTargetURL(req.URL)
 		},
@@ -294,8 +295,8 @@ func newPreviewHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client
 		Timeout:   timeout,
 		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= maxPreviewRedirects {
-				return fmt.Errorf("%w: too many redirects (max %d)", ErrUnsafeURL, maxPreviewRedirects)
+			if len(via) >= maxRedirects {
+				return fmt.Errorf("%w: too many redirects (max %d)", ErrUnsafeURL, maxRedirects)
 			}
 			return validatePreviewURL(req.URL, allowPrivate)
 		},
@@ -610,8 +611,11 @@ func (c *Client) FetchPrefix(ctx context.Context, rawURL string, maxBytes int64)
 
 	resp, doErr := c.previewClient.Do(req)
 	if doErr != nil {
-		if ctx.Err() != nil || errors.Is(doErr, context.Canceled) {
+		if ctx.Err() != nil {
 			return nil, false, "", ctx.Err()
+		}
+		if errors.Is(doErr, context.Canceled) {
+			return nil, false, "", redactNetErr(doErr)
 		}
 		if errors.Is(doErr, ErrUnsafeURL) {
 			return nil, false, "", doErr
