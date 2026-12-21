@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- GeoNode v2 (`geonode2`) and GeoNode v1 (`geonode1`) catalog adapters (`internal/tools/geonode.go`, `internal/tools/geonode_test.go`) expanding the active catalog from 18 to 20 verified Mexican open-data portals by adding `sedatu` (`https://ide.sedatu.gob.mx`, GeoNode API v2) and `sieg_cdmx` (`https://sieg.cdmx.gob.mx`, GeoNode API v1 / Tastypie), including synthesized WFS `CSV` and `GEOJSON` resources (`<pk>-csv`, `<pk>-geojson`) for direct tabular preview/query/profiling and dynamic GeoNode counts on the landing page and `/llms.txt`.
 - Three new read-only discovery and analytical MCP tools (`toon`, `json`, `markdown` + `OutputSchema` / `StructuredContent` SEP-2106, zero external dependencies):
   - `listar_organizaciones` (`internal/tools/ckan_orgs.go`): lists publishing agencies/ministries per portal with exact `id` slugs and dataset counts, sorted by volume and filterable via accent-insensitive `busqueda`.
   - `consultar_datos` (`internal/tools/ckan_query.go`): filters rows by column equality (`filtros`) and free text (`consulta`), projects columns (`campos`), sorts numerically/lexicographically (`orden`), and deduplicates (`distintos`) across CKAN/DKAN DataStores (with `safeDatastoreColumnRx` SQL-injection protection) and direct tabular files.
