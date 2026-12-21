@@ -1082,3 +1082,69 @@ func TestHardeningProxyBypassBlockedIPsRetriesAndCacheReset(t *testing.T) {
 		t.Fatalf("expected dirty target struct zeroed before fresh decode, got %+v", dirty)
 	}
 }
+
+func TestGetBytesConditionalCachingAndValidation(t *testing.T) {
+	t.Parallel()
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path == "/invalid" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("not-xml"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = w.Write([]byte("<WFS_Capabilities><FeatureTypeList/></WFS_Capabilities>"))
+	}))
+	defer srv.Close()
+
+	var events []UpstreamLogEvent
+	var mu sync.Mutex
+	c := New(Options{
+		Timeout:                  2 * time.Second,
+		MaxAttempts:              1,
+		CacheTTL:                 time.Minute,
+		CacheMaxEntries:          16,
+		AllowPrivatePreviewHosts: true,
+		UpstreamLogHook: func(ev UpstreamLogEvent) {
+			mu.Lock()
+			events = append(events, ev)
+			mu.Unlock()
+		},
+	})
+
+	validateWFS := func(b []byte) error {
+		if !strings.Contains(string(b), "WFS_Capabilities") {
+			return ErrInvalidJSON
+		}
+		return nil
+	}
+
+	// 1. Validation failure must not be cached.
+	if _, _, err := c.GetBytesConditional(context.Background(), srv.URL+"/invalid", validateWFS); !errors.Is(err, ErrInvalidJSON) {
+		t.Fatalf("expected ErrInvalidJSON on invalid payload, got %v", err)
+	}
+	if _, ok := c.cache.Get(srv.URL + "/invalid"); ok {
+		t.Fatal("invalid payload should not be cached")
+	}
+
+	// 2. Valid payload caches cleanly and returns defensive copy.
+	hits.Store(0)
+	b1, hit1, err := c.GetBytesConditional(context.Background(), srv.URL+"/caps", validateWFS)
+	if err != nil || hit1 || !strings.Contains(string(b1), "WFS_Capabilities") {
+		t.Fatalf("unexpected first GetBytesConditional: hit=%v err=%v body=%q", hit1, err, string(b1))
+	}
+	b1[0] = 'X' // mutate caller slice; cache must remain intact
+	b2, hit2, err := c.GetBytesConditional(context.Background(), srv.URL+"/caps", validateWFS)
+	if err != nil || !hit2 || b2[0] != '<' || hits.Load() != 1 {
+		t.Fatalf("expected immutable cached hit on second call: hit=%v hits=%d body=%q err=%v", hit2, hits.Load(), string(b2), err)
+	}
+
+	// 3. Corrupt cache entry is evicted and refetched.
+	c.cache.Set(srv.URL+"/caps", []byte("corrupted"))
+	b3, hit3, err := c.GetBytesConditional(context.Background(), srv.URL+"/caps", validateWFS)
+	if err != nil || hit3 || !strings.Contains(string(b3), "WFS_Capabilities") || hits.Load() != 2 {
+		t.Fatalf("expected corrupt cache eviction + refetch: hit=%v hits=%d err=%v", hit3, hits.Load(), err)
+	}
+}

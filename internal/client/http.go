@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -619,6 +620,51 @@ func (c *Client) GetJSONConditional(ctx context.Context, rawURL string, dst any,
 	}
 	RecordCacheStatus(ctx, false)
 	return false, nil
+}
+
+// GetBytesConditional fetches rawURL using the resilient cached/coalesced client, validates the
+// response payload when validate is non-nil, and caches valid payloads within cache size bounds.
+func (c *Client) GetBytesConditional(ctx context.Context, rawURL string, validate func([]byte) error) ([]byte, bool, error) {
+	start := c.now()
+	if cached, ok := c.cache.Get(rawURL); ok {
+		if validate == nil || validate(cached) == nil {
+			RecordCacheStatus(ctx, true)
+			c.logger.Debug("cache hit", "url", RedactURL(rawURL))
+			if c.upstreamLogHook != nil {
+				bodyVal, totalBytes, truncated := formatLogBody(cached, c.upstreamLogMaxBodyBytes)
+				c.emitUpstreamLog(UpstreamLogEvent{
+					RequestID:         RequestIDFromContext(ctx),
+					Kind:              "raw_api",
+					Method:            http.MethodGet,
+					URL:               stripURLUserInfo(rawURL),
+					CacheHit:          true,
+					StatusCode:        http.StatusOK,
+					DurationMs:        c.now().Sub(start).Milliseconds(),
+					ResponseBytes:     totalBytes,
+					ResponseTruncated: truncated,
+					ResponseBody:      bodyVal,
+				})
+			}
+			return bytes.Clone(cached), true, nil
+		}
+		c.cache.Delete(rawURL)
+		c.logger.Warn("cache entry failed validation; refetching", "url", RedactURL(rawURL))
+	}
+
+	body, err := c.fetchCoalesced(ctx, rawURL)
+	if err != nil {
+		RecordCacheStatus(ctx, false)
+		return nil, false, err
+	}
+	if validate != nil {
+		if err := validate(body); err != nil {
+			RecordCacheStatus(ctx, false)
+			return nil, false, err
+		}
+	}
+	c.cache.Set(rawURL, body)
+	RecordCacheStatus(ctx, false)
+	return bytes.Clone(body), false, nil
 }
 
 // CheckEndpoint performs a single uncached GET request and verifies a 2xx status code.
