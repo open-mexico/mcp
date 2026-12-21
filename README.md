@@ -40,7 +40,27 @@
 
 ### 🧭 Índice rápido
 
-[Abstract (English)](#abstract) · [Descripción](#descripcion) · [¿Qué puedes preguntar?](#que-puedes-preguntar) · [Objetivo](#objetivo) · [Características](#caracteristicas) · [Instalación y Uso](#instalacion-y-uso) · [Herramientas MCP](#herramientas-mcp) · [Fuente de Datos](#fuente-de-datos) · [FAQ](#faq) · [Ecosistema Open México](#ecosistema-open-mexico) · [Palabras Clave](#palabras-clave) · [Contribuir](#contribuir) · [Licencias](#licencias) · [Patrocinadores](#patrocinadores)
+[¿Cómo funciona?](#como-funciona) · [Abstract (English)](#abstract) · [Descripción](#descripcion) · [¿Qué puedes preguntar?](#que-puedes-preguntar) · [Objetivo](#objetivo) · [Características](#caracteristicas) · [Instalación y Uso](#instalacion-y-uso) · [Herramientas MCP](#herramientas-mcp) · [Fuente de Datos](#fuente-de-datos) · [FAQ](#faq) · [Ecosistema Open México](#ecosistema-open-mexico) · [Palabras Clave](#palabras-clave) · [Contribuir](#contribuir) · [Licencias](#licencias) · [Patrocinadores](#patrocinadores)
+
+---
+
+<a id="como-funciona"></a>
+## ⚡ ¿Cómo funciona?
+
+En lugar de entrar portal por portal y descargar archivos pesados a mano, conectas tu asistente de IA una sola vez a **`mcp-mexico`** y haces preguntas en español:
+
+```mermaid
+flowchart LR
+    U["👤 Tu pregunta"] --> AI["🤖 Tu Asistente de IA (Claude, ChatGPT, Cursor, VS Code)"]
+    AI <-->|"MCP (HTTP o stdio)"| MCP["🇲🇽 mcp-mexico — Busca, filtra y resume"]
+    subgraph MX["27 fuentes oficiales de México (en expansión)"]
+        direction TB
+        F1["🏛️ Nacionales y Federales (datos.gob.mx, IMSS, Data México...)"]
+        F2["🏙️ Estatales y Municipales (CDMX, Jalisco, Nuevo León, Puebla...)"]
+        F3["🗺️ Geoespaciales y Académicas (SEDATU, UNAM, CentroGeo...)"]
+    end
+    MCP <-->|"Consulta en paralelo"| MX
+```
 
 ---
 
