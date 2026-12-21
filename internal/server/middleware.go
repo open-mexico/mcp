@@ -161,6 +161,21 @@ func (e ipExtractor) clientIP(r *http.Request) string {
 	return peerAddr.String()
 }
 
+func (e ipExtractor) isTrustedPeer(r *http.Request) bool {
+	if len(e.trustedProxies) == 0 {
+		return false
+	}
+	peerRaw := r.RemoteAddr
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && host != "" {
+		peerRaw = host
+	}
+	peerAddr, err := netip.ParseAddr(strings.TrimSpace(peerRaw))
+	if err != nil {
+		return false
+	}
+	return e.isTrusted(peerAddr.Unmap())
+}
+
 func (e ipExtractor) isTrusted(addr netip.Addr) bool {
 	for _, prefix := range e.trustedProxies {
 		if prefix.Contains(addr) {

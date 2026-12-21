@@ -1,0 +1,416 @@
+package server
+
+import (
+	"compress/gzip"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/xml"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+func samplePortals() []PortalSummary {
+	return []PortalSummary{
+		{ID: "datamx", Name: "Datamx.io", Platform: "ckan", Scope: "nacional", Entity: "Nacional", BaseURL: "https://datamx.io"},
+		{ID: "puebla", Name: "Datos Abiertos Puebla", Platform: "dkan2", Scope: "estatal", Entity: "Puebla", BaseURL: "https://datosabiertos.puebla.gob.mx"},
+	}
+}
+
+func TestLandingPageSEOAEOWebMCPAndStrictCSP(t *testing.T) {
+	srv, err := New(Config{
+		Name:      "mcp-mexico",
+		Version:   "v1.2.3",
+		PublicURL: "https://mcp.openmexico.example",
+		Portals:   samplePortals(),
+	})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	handler := srv.HTTPHandler()
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET / expected 200, got %d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "text/html; charset=utf-8" {
+		t.Fatalf("unexpected Content-Type: %q", ct)
+	}
+	if coop := rec.Header().Get("Cross-Origin-Opener-Policy"); coop != "same-origin" {
+		t.Fatalf("expected COOP same-origin, got %q", coop)
+	}
+	cc := rec.Header().Get("Cache-Control")
+	if !strings.Contains(cc, "max-age=") || strings.Contains(cc, "no-store") {
+		t.Fatalf("expected bfcache-friendly Cache-Control on /, got %q", cc)
+	}
+
+	csp := rec.Header().Get("Content-Security-Policy")
+	if !strings.HasPrefix(csp, "default-src 'none'") || !strings.Contains(csp, "script-src 'self'") || strings.Contains(csp, "unsafe-inline") {
+		t.Fatalf("unexpected CSP on /: %q", csp)
+	}
+
+	body := rec.Body.String()
+
+	// No inline style attributes (blocked by strict CSP without unsafe-inline).
+	if strings.Contains(body, ` style="`) {
+		t.Fatalf("landing HTML must not contain inline style attributes under strict CSP")
+	}
+
+	// Verify rendered <style> matches the exact SHA-256 hash advertised in CSP.
+	styleRe := regexp.MustCompile(`(?s)<style>(.*?)</style>`)
+	styleMatch := styleRe.FindStringSubmatch(body)
+	if len(styleMatch) != 2 {
+		t.Fatalf("expected exactly one inline <style> block")
+	}
+	sum := sha256.Sum256([]byte(styleMatch[1]))
+	wantHashToken := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+	if !strings.Contains(csp, wantHashToken) {
+		t.Fatalf("CSP missing matching style hash %s; csp=%q", wantHashToken, csp)
+	}
+
+	// Verify rendered inline theme-init <script> matches the exact SHA-256 hash in CSP.
+	scriptRe := regexp.MustCompile(`(?s)<script>(.*?)</script>`)
+	scriptMatch := scriptRe.FindStringSubmatch(body)
+	if len(scriptMatch) != 2 {
+		t.Fatalf("expected exactly one inline theme-init <script> block")
+	}
+	scriptSum := sha256.Sum256([]byte(scriptMatch[1]))
+	wantScriptHash := "'sha256-" + base64.StdEncoding.EncodeToString(scriptSum[:]) + "'"
+	if !strings.Contains(csp, wantScriptHash) {
+		t.Fatalf("CSP missing matching script hash %s; csp=%q", wantScriptHash, csp)
+	}
+
+	// Verify order: LLM installation section appears BEFORE project description.
+	idxInstall := strings.Index(body, `id="instalar"`)
+	idxProject := strings.Index(body, `id="proyecto"`)
+	if idxInstall < 0 || idxProject < 0 || idxInstall >= idxProject {
+		t.Fatalf("expected #instalar (%d) to appear before #proyecto (%d)", idxInstall, idxProject)
+	}
+
+	// Verify author attribution, canonical URL, Open México branding, and portals.
+	for _, needle := range []string{
+		`<html lang="es-MX">`,
+		`<meta name="color-scheme" content="light dark">`,
+		`<meta name="author" content="Arturo Ortega (@macarthuror)">`,
+		`<link rel="author" href="https://github.com/macarthuror">`,
+		`<link rel="canonical" href="https://mcp.openmexico.example/">`,
+		`<link rel="alternate" type="text/markdown" href="/llms.txt"`,
+		`<link rel="apple-touch-icon" href="/logo.png?v=`,
+		`<meta name="application-name" content="mcp-mexico">`,
+		`<meta name="apple-mobile-web-app-title" content="mcp-mexico">`,
+		`<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">`,
+		`<meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)">`,
+		`id="theme-toggle"`,
+		"Modo oscuro",
+		"Modo claro",
+		`id="tab-claude"`,
+		`id="tab-chatgpt"`,
+		`id="tab-dev"`,
+		`data-example-query="calidad del aire"`,
+		`data-copy-text="`,
+		"Nacional y federal",
+		"Gobiernos estatales",
+		`class="tech-details"`,
+		`<meta property="og:image" content="https://mcp.openmexico.example/og-image.jpeg?v=`,
+		`<meta property="og:image:url" content="https://mcp.openmexico.example/og-image.jpeg?v=`,
+		`<meta property="og:image:secure_url" content="https://mcp.openmexico.example/og-image.jpeg?v=`,
+		`<meta property="og:image:type" content="image/jpeg">`,
+		`<meta property="og:image:width" content="2400">`,
+		`<meta property="og:image:height" content="1260">`,
+		`<meta property="og:image:alt" content="Open México — Código Abierto, Datos Libres (github.com/open-mexico)">`,
+		`<meta name="twitter:card" content="summary_large_image">`,
+		`<meta name="twitter:url" content="https://mcp.openmexico.example/">`,
+		`<meta name="twitter:image" content="https://mcp.openmexico.example/og-image.jpeg?v=`,
+		`<meta name="twitter:image:alt" content="Open México — Código Abierto, Datos Libres (github.com/open-mexico)">`,
+		`src="/logo.png?v=`,
+		"Arturo Ortega (@macarthuror)",
+		"Open México",
+		"https://mcp.openmexico.example/mcp",
+		"https://github.com/macarthuror",
+		"datamx",
+		"puebla",
+		`toolname="buscar_conjuntos_datos"`,
+		`tooldescription="`,
+		"toolautosubmit",
+		`toolparamdescription="`,
+	} {
+		if !strings.Contains(body, needle) {
+			t.Errorf("landing HTML missing expected substring %q", needle)
+		}
+	}
+
+	// Verify header contains author attribution.
+	headerRe := regexp.MustCompile(`(?s)<header class="site-header">(.*?)</header>`)
+	headerMatch := headerRe.FindStringSubmatch(body)
+	if len(headerMatch) != 2 || !strings.Contains(headerMatch[1], "Arturo Ortega") || !strings.Contains(headerMatch[1], "@macarthuror") {
+		t.Fatalf("expected author Arturo Ortega (@macarthuror) in <header>")
+	}
+
+	// Verify hero omits raw version/commit hash clutter for everyday users.
+	heroRe := regexp.MustCompile(`(?s)<section class="hero"[^>]*>(.*?)</section>`)
+	heroMatch := heroRe.FindStringSubmatch(body)
+	if len(heroMatch) != 2 {
+		t.Fatalf("expected hero section")
+	}
+	if strings.Contains(heroMatch[1], "v1.2.3") {
+		t.Fatalf("hero should not display raw version string v1.2.3")
+	}
+
+	// Parse and validate JSON-LD @graph.
+	ldRe := regexp.MustCompile(`(?s)<script type="application/ld\+json">(.*?)</script>`)
+	ldMatch := ldRe.FindStringSubmatch(body)
+	if len(ldMatch) != 2 {
+		t.Fatalf("expected JSON-LD script block")
+	}
+	var graph struct {
+		Context string           `json:"@context"`
+		Graph   []map[string]any `json:"@graph"`
+	}
+	if err := json.Unmarshal([]byte(ldMatch[1]), &graph); err != nil {
+		t.Fatalf("invalid JSON-LD: %v\nraw=%s", err, ldMatch[1])
+	}
+	if graph.Context != "https://schema.org" {
+		t.Fatalf("unexpected JSON-LD @context: %q", graph.Context)
+	}
+	seenTypes := map[string]bool{}
+	for _, node := range graph.Graph {
+		if tp, ok := node["@type"].(string); ok {
+			seenTypes[tp] = true
+			if tp == "Organization" {
+				if logo, ok := node["logo"].(map[string]any); !ok || !strings.Contains(logo["url"].(string), "/logo.png?v=") {
+					t.Errorf("Organization JSON-LD missing logo ImageObject: %+v", node["logo"])
+				}
+			}
+			if tp == "WebPage" || tp == "SoftwareApplication" {
+				if img, ok := node["image"].(map[string]any); !ok || !strings.Contains(img["url"].(string), "/og-image.jpeg?v=") {
+					t.Errorf("%s JSON-LD missing image ImageObject: %+v", tp, node["image"])
+				}
+			}
+		}
+	}
+	for _, wantType := range []string{"Person", "Organization", "WebSite", "WebPage", "SoftwareApplication", "HowTo", "FAQPage"} {
+		if !seenTypes[wantType] {
+			t.Errorf("JSON-LD @graph missing @type %q (got %v)", wantType, seenTypes)
+		}
+	}
+}
+
+func TestLandingCompanionEndpointsAndGzipAnd404Preservation(t *testing.T) {
+	srv, err := New(Config{
+		Name:      "mcp-mexico",
+		Version:   "v1.2.3",
+		PublicURL: "https://mcp.openmexico.example",
+		Portals:   samplePortals(),
+	})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	handler := srv.HTTPHandler()
+
+	// Verify /app.js (gzipped + WebMCP imperative API without duplicate buscar_conjuntos_datos).
+	jsReq := httptest.NewRequest(http.MethodGet, "/app.js", nil)
+	jsReq.Header.Set("Accept-Encoding", "gzip")
+	jsRec := httptest.NewRecorder()
+	handler.ServeHTTP(jsRec, jsReq)
+	if jsRec.Code != http.StatusOK || jsRec.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("GET /app.js expected 200 gzip, got code=%d enc=%q", jsRec.Code, jsRec.Header().Get("Content-Encoding"))
+	}
+	if !strings.Contains(jsRec.Header().Get("Cache-Control"), "immutable") {
+		t.Fatalf("expected immutable Cache-Control on /app.js, got %q", jsRec.Header().Get("Cache-Control"))
+	}
+	gzReader, err := gzip.NewReader(jsRec.Body)
+	if err != nil {
+		t.Fatalf("gzip reader failed for /app.js: %v", err)
+	}
+	jsBytes, err := io.ReadAll(gzReader)
+	_ = gzReader.Close()
+	if err != nil {
+		t.Fatalf("read gzipped /app.js: %v", err)
+	}
+	jsText := string(jsBytes)
+	for _, needle := range []string{"modelContext", "registerTool", "agentInvoked", "respondWith", "obtener_configuracion_instalacion", "sc.conjuntos", "item.actualizado", "theme-toggle", "color-scheme", "data-example-query", "data-copy-text"} {
+		if !strings.Contains(jsText, needle) {
+			t.Errorf("/app.js missing %q", needle)
+		}
+	}
+	if strings.Contains(jsText, "sc.resultados") {
+		t.Errorf("/app.js must read sc.conjuntos (matching SearchDatasetsOutput JSON), not sc.resultados")
+	}
+	if strings.Contains(jsText, "name: 'buscar_conjuntos_datos'") {
+		t.Errorf("/app.js must not re-register declarative tool buscar_conjuntos_datos imperatively")
+	}
+
+	// Verify /favicon.svg.
+	iconRec := httptest.NewRecorder()
+	handler.ServeHTTP(iconRec, httptest.NewRequest(http.MethodGet, "/favicon.svg", nil))
+	if iconRec.Code != http.StatusOK || iconRec.Header().Get("Content-Type") != "image/svg+xml" || iconRec.Header().Get("Cross-Origin-Resource-Policy") != "cross-origin" {
+		t.Fatalf("GET /favicon.svg unexpected response: code=%d ct=%q corp=%q", iconRec.Code, iconRec.Header().Get("Content-Type"), iconRec.Header().Get("Cross-Origin-Resource-Policy"))
+	}
+
+	// Verify /logo.png (binary, immutable, cross-origin CORP, no gzip).
+	logoReq := httptest.NewRequest(http.MethodGet, "/logo.png", nil)
+	logoReq.Header.Set("Accept-Encoding", "gzip")
+	logoRec := httptest.NewRecorder()
+	handler.ServeHTTP(logoRec, logoReq)
+	if logoRec.Code != http.StatusOK || logoRec.Header().Get("Content-Type") != "image/png" || logoRec.Header().Get("Cross-Origin-Resource-Policy") != "cross-origin" || logoRec.Header().Get("Content-Encoding") != "" || !strings.Contains(logoRec.Header().Get("Cache-Control"), "immutable") {
+		t.Fatalf("GET /logo.png unexpected headers: code=%d headers=%+v", logoRec.Code, logoRec.Header())
+	}
+
+	// Verify /og-image.jpeg (binary, immutable, cross-origin CORP, no gzip).
+	ogReq := httptest.NewRequest(http.MethodGet, "/og-image.jpeg", nil)
+	ogReq.Header.Set("Accept-Encoding", "gzip")
+	ogRec := httptest.NewRecorder()
+	handler.ServeHTTP(ogRec, ogReq)
+	if ogRec.Code != http.StatusOK || ogRec.Header().Get("Content-Type") != "image/jpeg" || ogRec.Header().Get("Cross-Origin-Resource-Policy") != "cross-origin" || ogRec.Header().Get("Content-Encoding") != "" || !strings.Contains(ogRec.Header().Get("Cache-Control"), "immutable") {
+		t.Fatalf("GET /og-image.jpeg unexpected headers: code=%d headers=%+v", ogRec.Code, ogRec.Header())
+	}
+
+	// Verify /llms.txt.
+	llmsRec := httptest.NewRecorder()
+	handler.ServeHTTP(llmsRec, httptest.NewRequest(http.MethodGet, "/llms.txt", nil))
+	if llmsRec.Code != http.StatusOK || !strings.HasPrefix(llmsRec.Header().Get("Content-Type"), "text/markdown") {
+		t.Fatalf("GET /llms.txt unexpected response: code=%d ct=%q", llmsRec.Code, llmsRec.Header().Get("Content-Type"))
+	}
+	if !strings.Contains(llmsRec.Body.String(), "# mcp-mexico") || !strings.Contains(llmsRec.Body.String(), "https://mcp.openmexico.example/mcp") {
+		t.Fatalf("unexpected /llms.txt content: %s", llmsRec.Body.String())
+	}
+
+	// Verify /robots.txt.
+	robotsRec := httptest.NewRecorder()
+	handler.ServeHTTP(robotsRec, httptest.NewRequest(http.MethodGet, "/robots.txt", nil))
+	if robotsRec.Code != http.StatusOK || !strings.Contains(robotsRec.Body.String(), "Sitemap: https://mcp.openmexico.example/sitemap.xml") {
+		t.Fatalf("GET /robots.txt unexpected: code=%d body=%s", robotsRec.Code, robotsRec.Body.String())
+	}
+
+	// Verify /sitemap.xml parses cleanly.
+	smRec := httptest.NewRecorder()
+	handler.ServeHTTP(smRec, httptest.NewRequest(http.MethodGet, "/sitemap.xml", nil))
+	if smRec.Code != http.StatusOK || !strings.HasPrefix(smRec.Header().Get("Content-Type"), "application/xml") {
+		t.Fatalf("GET /sitemap.xml unexpected: code=%d ct=%q", smRec.Code, smRec.Header().Get("Content-Type"))
+	}
+	var parsed sitemapURLSet
+	if err := xml.Unmarshal(smRec.Body.Bytes(), &parsed); err != nil {
+		t.Fatalf("invalid sitemap.xml: %v", err)
+	}
+	if len(parsed.URLs) != 2 || parsed.URLs[0].Loc != "https://mcp.openmexico.example/" {
+		t.Fatalf("unexpected sitemap URLs: %+v", parsed.URLs)
+	}
+
+	// Exact-root route {$} must NOT swallow unknown paths or removed debug endpoints.
+	for _, path := range []string{"/metrics", "/debug/pprof/", "/does-not-exist"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s expected 404, got %d", path, rec.Code)
+		}
+	}
+}
+
+func TestResolvePublicBaseURLSecurity(t *testing.T) {
+	srv, err := New(Config{
+		Name:           "mcp-mexico",
+		Version:        "test",
+		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
+	})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+
+	// 1. Untrusted peer cannot spoof X-Forwarded-Proto: https.
+	r1 := httptest.NewRequest(http.MethodGet, "/", nil)
+	r1.Host = "datos.local:8080"
+	r1.RemoteAddr = "203.0.113.10:1234"
+	r1.Header.Set("X-Forwarded-Proto", "https")
+	if got := srv.resolvePublicBaseURL(r1); got != "http://datos.local:8080" {
+		t.Fatalf("untrusted XFP should be ignored, got %q", got)
+	}
+
+	// 2. Trusted proxy honors X-Forwarded-Proto: https.
+	r2 := httptest.NewRequest(http.MethodGet, "/", nil)
+	r2.Host = "mcp.mexico.example"
+	r2.RemoteAddr = "10.0.0.2:4321"
+	r2.Header.Set("X-Forwarded-Proto", "https, http")
+	if got := srv.resolvePublicBaseURL(r2); got != "https://mcp.mexico.example" {
+		t.Fatalf("trusted XFP should produce https URL, got %q", got)
+	}
+
+	// 3. Direct TLS request uses https.
+	r3 := httptest.NewRequest(http.MethodGet, "/", nil)
+	r3.Host = "mcp.mexico.example"
+	r3.TLS = &tls.ConnectionState{}
+	if got := srv.resolvePublicBaseURL(r3); got != "https://mcp.mexico.example" {
+		t.Fatalf("TLS request should produce https URL, got %q", got)
+	}
+
+	// 4. Malformed Host header falls back safely.
+	r4 := httptest.NewRequest(http.MethodGet, "/", nil)
+	r4.Host = "evil.example/path@inject"
+	if got := srv.resolvePublicBaseURL(r4); got != defaultFallbackBaseURL {
+		t.Fatalf("malformed host should fall back, got %q", got)
+	}
+
+	// 5. Explicit PublicURL always takes precedence.
+	srvExplicit, err := New(Config{Name: "mcp-mexico", Version: "test", PublicURL: "https://canonical.example.mx"})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	if got := srvExplicit.resolvePublicBaseURL(r4); got != "https://canonical.example.mx" {
+		t.Fatalf("explicit PublicURL must override request Host, got %q", got)
+	}
+}
+
+func TestLandingLiveSearchMCPEndpointContract(t *testing.T) {
+	ckan := newMockCKANServer(t)
+	srv := newTestServer(t, ckan.URL)
+	handler := srv.HTTPHandler()
+
+	// Exact same-origin request shape sent by /app.js #buscar-datos-form.
+	payload := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":"buscar_conjuntos_datos","arguments":{"consulta":"aire","limite":5,"formato":"json"}}}`
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(payload))
+	req.Host = "127.0.0.1:8080"
+	req.Header.Set("Origin", "http://127.0.0.1:8080")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("MCP-Protocol-Version", "2026-07-28")
+	req.Header.Set("Mcp-Method", "tools/call")
+	req.Header.Set("Mcp-Name", "buscar_conjuntos_datos")
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("live search POST /mcp expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	frame := parseMCPResponseBody(t, rec.Body.String(), rec.Header().Get("Content-Type"))
+	result, ok := frame["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing result in MCP response: %+v", frame)
+	}
+	sc, ok := result["structuredContent"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing structuredContent in live search response: %+v", result)
+	}
+	conjuntos, ok := sc["conjuntos"].([]any)
+	if !ok || len(conjuntos) == 0 {
+		t.Fatalf("expected non-empty structuredContent.conjuntos, got %#v", sc)
+	}
+	first, ok := conjuntos[0].(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected conjunto item: %#v", conjuntos[0])
+	}
+	for _, field := range []string{"titulo", "nombre", "portal", "organizacion", "actualizado", "url"} {
+		if v, exists := first[field].(string); !exists || v == "" {
+			t.Errorf("conjunto[0] missing non-empty field %q: %+v", field, first)
+		}
+	}
+}

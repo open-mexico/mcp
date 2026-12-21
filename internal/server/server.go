@@ -77,11 +77,25 @@ type QueryLogEvent struct {
 	Canceled    bool      `json:"canceled,omitempty"`
 }
 
+// PortalSummary describes a single enabled open-data portal for the landing page
+// and discovery endpoints without coupling internal/server to internal/tools.
+type PortalSummary struct {
+	ID          string
+	Name        string
+	Platform    string
+	Scope       string
+	Entity      string
+	BaseURL     string
+	Description string
+}
+
 // Config configures the MCP server instance.
 type Config struct {
 	Name                  string
 	Version               string
 	Instructions          string
+	PublicURL             string
+	Portals               []PortalSummary
 	Logger                *slog.Logger
 	Providers             []ToolProvider
 	ReadinessCheck        func(ctx context.Context) error
@@ -100,6 +114,8 @@ type Config struct {
 type Server struct {
 	name                  string
 	version               string
+	publicURL             string
+	portals               []PortalSummary
 	logger                *slog.Logger
 	mcp                   *mcp.Server
 	readinessCheck        func(ctx context.Context) error
@@ -176,6 +192,8 @@ func New(cfg Config) (*Server, error) {
 	srv := &Server{
 		name:                  name,
 		version:               version,
+		publicURL:             strings.TrimRight(strings.TrimSpace(cfg.PublicURL), "/"),
+		portals:               slices.Clone(cfg.Portals),
 		logger:                logger,
 		readinessCheck:        cfg.ReadinessCheck,
 		readinessChecks:       cfg.ReadinessChecks,
@@ -597,7 +615,9 @@ func (s *Server) MCPServer() *mcp.Server {
 	return s.mcp
 }
 
-// HTTPHandler returns an http.Handler serving /mcp (stateless Streamable HTTP), /healthz, and /readyz.
+// HTTPHandler returns an http.Handler serving / (public landing page & WebMCP explorer),
+// /app.js, /favicon.svg, /logo.png, /og-image.jpeg, /llms.txt, /robots.txt, /sitemap.xml,
+// /mcp (stateless Streamable HTTP), /healthz, and /readyz.
 func (s *Server) HTTPHandler() http.Handler {
 	mux := http.NewServeMux()
 
@@ -622,6 +642,14 @@ func (s *Server) HTTPHandler() http.Handler {
 		originAndCORSMiddleware(s.corsAllowedOrigins, mcpProtected),
 	)
 
+	mux.HandleFunc("GET /{$}", s.handleLandingPage)
+	mux.HandleFunc("GET /app.js", s.handleLandingJS)
+	mux.HandleFunc("GET /favicon.svg", s.handleFaviconSVG)
+	mux.HandleFunc("GET /logo.png", s.handleLogoPNG)
+	mux.HandleFunc("GET /og-image.jpeg", s.handleOGImageJPEG)
+	mux.HandleFunc("GET /llms.txt", s.handleLLMsTxt)
+	mux.HandleFunc("GET /robots.txt", s.handleRobotsTxt)
+	mux.HandleFunc("GET /sitemap.xml", s.handleSitemapXML)
 	mux.Handle("/mcp", mcpPipeline)
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.Handle("GET /readyz", s.rateLimitMiddleware(http.HandlerFunc(s.handleReadyz)))

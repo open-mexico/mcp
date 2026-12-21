@@ -30,6 +30,7 @@ type config struct {
 	transport             string
 	host                  string
 	port                  int
+	publicURL             string
 	defaultFormat         format.Format
 	datamxURL             string
 	portalIDs             []string
@@ -62,6 +63,7 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 
 	defaultTransport := envOrDefault("MCP_TRANSPORT", "stdio")
 	defaultHost := strings.TrimSpace(os.Getenv("MCP_HOST"))
+	defaultPublicURL := strings.TrimSpace(os.Getenv("MCP_PUBLIC_URL"))
 	defaultFormat := envOrDefault("MCP_FORMAT", string(format.FormatTOON))
 	defaultLogLevel := envOrDefault("MCP_LOG_LEVEL", "info")
 	defaultLogFormat := envOrDefault("MCP_LOG_FORMAT", "text")
@@ -101,6 +103,7 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 		transport             = fs.String("transport", defaultTransport, "Transporte MCP: stdio (default) o http (env: MCP_TRANSPORT)")
 		host                  = fs.String("host", defaultHost, "Host de escucha en modo http (env: MCP_HOST; default: todas las interfaces)")
 		port                  = fs.Int("port", defaultPort, "Puerto de escucha en modo http (env: PORT)")
+		rawPublicURL          = fs.String("public-url", defaultPublicURL, "URL pública base del servidor para la página raíz, canonical, sitemap y snippets de instalación (env: MCP_PUBLIC_URL; vacío = autodetectar)")
 		rawFormat             = fs.String("format", defaultFormat, "Formato de salida por defecto: toon, json o markdown (env: MCP_FORMAT)")
 		datamxURL             = fs.String("datamx-url", defaultDataMXURL, "URL base de la instancia CKAN principal datamx (env: DATAMX_BASE_URL)")
 		rawPortals            = fs.String("portals", defaultPortalsRaw, "IDs de portales de datos abiertos (CKAN/DKAN) a habilitar separados por coma (env: MCP_PORTALS; vacío = todos los portales)")
@@ -138,6 +141,13 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 	validatedURL, err := validateBaseURL(*datamxURL)
 	if err != nil {
 		return config{}, fmt.Errorf("valor inválido para --datamx-url: %w", err)
+	}
+	var validatedPublicURL string
+	if trimmedPublicURL := strings.TrimSpace(*rawPublicURL); trimmedPublicURL != "" {
+		validatedPublicURL, err = validateBaseURL(trimmedPublicURL)
+		if err != nil {
+			return config{}, fmt.Errorf("valor inválido para --public-url: %w", err)
+		}
 	}
 	var portalIDs []string
 	if trimmedPortals := strings.TrimSpace(*rawPortals); trimmedPortals != "" {
@@ -212,6 +222,7 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 		transport:             t,
 		host:                  strings.TrimSpace(*host),
 		port:                  *port,
+		publicURL:             validatedPublicURL,
 		defaultFormat:         outFmt,
 		datamxURL:             validatedURL,
 		portalIDs:             portalIDs,

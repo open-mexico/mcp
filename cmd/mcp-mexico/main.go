@@ -138,11 +138,30 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Logger:           logger,
 	})
 
+	portalSummaries := make([]server.PortalSummary, 0, len(portals))
+	for _, p := range portals {
+		platform := strings.TrimSpace(p.Plataforma)
+		if platform == "" {
+			platform = tools.PlatformCKAN
+		}
+		portalSummaries = append(portalSummaries, server.PortalSummary{
+			ID:          p.ID,
+			Name:        p.Nombre,
+			Platform:    platform,
+			Scope:       p.Ambito,
+			Entity:      p.Entidad,
+			BaseURL:     p.BaseURL,
+			Description: p.Descripcion,
+		})
+	}
+
 	writeTimeout := max(60*time.Second, cfg.httpTimeout*2, cfg.federatedTimeout*2)
 
 	srv, err := server.New(server.Config{
 		Name:      "mcp-mexico",
 		Version:   version,
+		PublicURL: cfg.publicURL,
+		Portals:   portalSummaries,
 		Logger:    logger,
 		Providers: []server.ToolProvider{ckanProvider},
 		ReadinessChecks: map[string]func(context.Context) error{

@@ -19,6 +19,7 @@ import (
 
 func TestParseFlagsDefaultsAndEnv(t *testing.T) {
 	t.Setenv("PORT", "9091")
+	t.Setenv("MCP_PUBLIC_URL", "https://mcp.openmexico.example/")
 	t.Setenv("DATAMX_BASE_URL", "https://ckan.example.mx/")
 	t.Setenv("MCP_PORTALS", "cdmx, IMSS")
 	t.Setenv("SENTRY_DSN", "https://key@sentry.example.mx/1")
@@ -36,6 +37,9 @@ func TestParseFlagsDefaultsAndEnv(t *testing.T) {
 	}
 	if cfg.datamxURL != "https://ckan.example.mx" {
 		t.Fatalf("expected env DATAMX_BASE_URL override trimmed, got %q", cfg.datamxURL)
+	}
+	if cfg.publicURL != "https://mcp.openmexico.example" {
+		t.Fatalf("expected env MCP_PUBLIC_URL trimmed, got %q", cfg.publicURL)
 	}
 	if len(cfg.portalIDs) != 2 || cfg.portalIDs[0] != "cdmx" || cfg.portalIDs[1] != "imss" {
 		t.Fatalf("expected env MCP_PORTALS [cdmx imss], got %#v", cfg.portalIDs)
@@ -59,6 +63,7 @@ func TestParseFlagsOverrides(t *testing.T) {
 		"--transport=http",
 		"--host=127.0.0.1",
 		"--port=9090",
+		"--public-url=https://datos.openmexico.org/",
 		"--format=markdown",
 		"--datamx-url=https://datos.test",
 		"--portals=datamx,jalisco,datamx",
@@ -83,7 +88,7 @@ func TestParseFlagsOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.transport != "http" || cfg.host != "127.0.0.1" || cfg.port != 9090 || cfg.defaultFormat != format.FormatMarkdown {
+	if cfg.transport != "http" || cfg.host != "127.0.0.1" || cfg.port != 9090 || cfg.publicURL != "https://datos.openmexico.org" || cfg.defaultFormat != format.FormatMarkdown {
 		t.Fatalf("unexpected core overrides: %+v", cfg)
 	}
 	if cfg.httpTimeout != 5*time.Second || cfg.httpRetries != 2 || cfg.cacheTTL != 0 || cfg.cacheMaxEntries != 100 || cfg.cacheMaxBytes != 1048576 {
@@ -119,6 +124,8 @@ func TestParseFlagsErrors(t *testing.T) {
 		{name: "port zero", args: []string{"--port=0"}, want: "--port"},
 		{name: "port too high", args: []string{"--port=70000"}, want: "--port"},
 		{name: "bad datamx scheme", args: []string{"--datamx-url=file:///etc/passwd"}, want: "--datamx-url"},
+		{name: "bad public url scheme", args: []string{"--public-url=file:///etc/passwd"}, want: "--public-url"},
+		{name: "public url userinfo", args: []string{"--public-url=https://u:p@example.mx"}, want: "credenciales"},
 		{name: "datamx userinfo", args: []string{"--datamx-url=https://u:p@datamx.io"}, want: "credenciales"},
 		{name: "datamx no host", args: []string{"--datamx-url=https://"}, want: "host"},
 		{name: "unknown portal", args: []string{"--portals=cdmx,noexiste"}, want: "--portals"},
