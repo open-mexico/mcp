@@ -126,19 +126,41 @@ func TestScrubEventStripsPIIAndSecrets(t *testing.T) {
 		t.Fatalf("expected breadcrumb url stripped, got %v", got.Breadcrumbs[0].Data["url"])
 	}
 
-	// Inline URLs in message and exception values must also be redacted.
+	// Inline URLs in message, exception, breadcrumbs, spans, and contexts must be redacted (case-insensitive scheme).
 	ev2 := &sentry.Event{
-		Message: "failed GET https://user:pass@datamx.io/api?q=secreto#frag: timeout",
+		Message: "failed GET HTTPS://user:pass@datamx.io/api?q=secreto#frag: timeout",
 		Exception: []sentry.Exception{
 			{Value: "decode json from https://datamx.io/search?q=privado&rows=5: unexpected EOF"},
 		},
+		Breadcrumbs: []*sentry.Breadcrumb{
+			{
+				Message: "fetch HTTP://datamx.io/b?key=crumbsecret failed",
+				Data:    map[string]any{"nested": []any{"https://datamx.io/n?token=listsecret"}},
+			},
+		},
+		Spans: []*sentry.Span{
+			{
+				Description: "GET https://datamx.io/span?api_key=spansecret",
+				Tags:        map[string]string{"http.url": "https://datamx.io/t?k=tagsecret"},
+				Data:        map[string]any{"target": "https://datamx.io/d?k=datasecret"},
+			},
+		},
+		Contexts: map[string]sentry.Context{
+			"custom": {"endpoint": "HTTPS://datamx.io/ctx?token=ctxsecret"},
+		},
 	}
 	got2 := scrubEvent(ev2, nil)
-	if strings.Contains(got2.Message, "secreto") || strings.Contains(got2.Message, "user:pass") || !strings.Contains(got2.Message, "https://datamx.io/api:") {
-		t.Fatalf("expected message URL scrubbed, got %q", got2.Message)
+	if strings.Contains(got2.Message, "secreto") || strings.Contains(got2.Message, "user:pass") {
+		t.Fatalf("expected uppercase-scheme message URL scrubbed, got %q", got2.Message)
 	}
 	if strings.Contains(got2.Exception[0].Value, "privado") || !strings.Contains(got2.Exception[0].Value, "https://datamx.io/search:") {
 		t.Fatalf("expected exception URL scrubbed, got %q", got2.Exception[0].Value)
+	}
+	for _, forbidden := range []string{"crumbsecret", "listsecret", "spansecret", "tagsecret", "datasecret", "ctxsecret"} {
+		rawJSON := fmt.Sprintf("%+v %+v %+v", got2.Breadcrumbs[0], got2.Spans[0], got2.Contexts)
+		if strings.Contains(rawJSON, forbidden) {
+			t.Fatalf("expected %q scrubbed from event metadata, got %s", forbidden, rawJSON)
+		}
 	}
 }
 
@@ -187,6 +209,16 @@ func TestScrubTransactionDropsNoisyQuotaEvents(t *testing.T) {
 			drop: false,
 		},
 		{
+			name: "400 bad request tag dropped",
+			ev:   &sentry.Event{Transaction: "POST /mcp", Tags: map[string]string{"http.status_code": "400"}},
+			drop: true,
+		},
+		{
+			name: "405 method not allowed tag dropped",
+			ev:   &sentry.Event{Transaction: "DELETE /mcp", Tags: map[string]string{"http.status_code": "405"}},
+			drop: true,
+		},
+		{
 			name: "500 kept",
 			ev:   &sentry.Event{Transaction: "POST /mcp", Tags: map[string]string{"http.status_code": "500"}},
 			drop: false,
@@ -231,11 +263,21 @@ func TestCaptureUpstreamErrorFiltering(t *testing.T) {
 	CaptureUpstreamError(context.Background(), "search", client.ErrBodyTooLarge)
 	CaptureUpstreamError(context.Background(), "search", errors.New("connection reset"))
 
+	// Joined errors: 404 + Canceled must stay ignored, whereas 404 + 503 must capture http_503!
+	CaptureUpstreamError(context.Background(), "federated", errors.Join(
+		&client.HTTPError{StatusCode: 404, URL: "https://a.mx"},
+		context.Canceled,
+	))
+	CaptureUpstreamError(context.Background(), "federated", errors.Join(
+		&client.HTTPError{StatusCode: 404, URL: "https://a.mx"},
+		&client.HTTPError{StatusCode: 503, URL: "https://b.mx"},
+	))
+
 	events := tr.Events()
-	if len(events) != 5 {
-		t.Fatalf("expected 5 captured upstream events, got %d", len(events))
+	if len(events) != 6 {
+		t.Fatalf("expected 6 captured upstream events, got %d", len(events))
 	}
-	wantKinds := []string{"http_502", "timeout", "invalid_json", "body_too_large", "network"}
+	wantKinds := []string{"http_502", "timeout", "invalid_json", "body_too_large", "network", "http_503"}
 	for i, kind := range wantKinds {
 		if events[i].Tags["error_kind"] != kind {
 			t.Errorf("event %d: got error_kind=%q, want %q", i, events[i].Tags["error_kind"], kind)

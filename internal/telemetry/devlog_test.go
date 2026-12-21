@@ -90,3 +90,52 @@ func TestOpenJSONLWriterEmptyPath(t *testing.T) {
 		t.Fatalf("expected error for empty path")
 	}
 }
+
+func TestOpenJSONLWriterPermissionsAndBoundedRotation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.jsonl")
+
+	// Pre-create with overly permissive 0644 mode; OpenJSONLWriter must tighten to 0600.
+	if err := os.WriteFile(path, []byte(""), 0o644); err != nil {
+		t.Fatalf("pre-create file: %v", err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatalf("chmod 0644: %v", err)
+	}
+
+	w, err := OpenJSONLWriterWithMaxBytes(path, 80)
+	if err != nil {
+		t.Fatalf("OpenJSONLWriterWithMaxBytes failed: %v", err)
+	}
+	defer func() { _ = w.Close() }()
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat active file: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("expected active log permissions tightened to 0600, got %04o", got)
+	}
+
+	// Write enough bytes to trigger rotation to <path>.1.
+	for i := range 5 {
+		if err := w.WriteEvent(map[string]any{"seq": i, "payload": "0123456789abcdef0123456789abcdef"}); err != nil {
+			t.Fatalf("WriteEvent %d failed: %v", i, err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+
+	backupInfo, err := os.Stat(path + ".1")
+	if err != nil {
+		t.Fatalf("expected rotated backup %s.1 to exist: %v", path, err)
+	}
+	if got := backupInfo.Mode().Perm(); got != 0o600 {
+		t.Fatalf("expected backup log permissions 0600, got %04o", got)
+	}
+	activeInfo, err := os.Stat(path)
+	if err != nil || activeInfo.Size() == 0 {
+		t.Fatalf("expected active log recreated and non-empty: info=%+v err=%v", activeInfo, err)
+	}
+}

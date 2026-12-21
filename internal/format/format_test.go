@@ -60,6 +60,10 @@ func TestQuoteTOON(t *testing.T) {
 		{in: "-item", want: `"-item"`},
 		{in: "a[0]", want: `"a[0]"`},
 		{in: "a{b}", want: `"a{b}"`},
+		{in: "sep\u2028linea", want: `"sep\u2028linea"`},
+		{in: "sep\u2029parrafo", want: `"sep\u2029parrafo"`},
+		{in: "ctrl\x00nul", want: `"ctrl\u0000nul"`},
+		{in: "c1\u0085nel", want: `"c1\u0085nel"`},
 	}
 
 	for _, tc := range cases {
@@ -147,5 +151,42 @@ func TestMarshalJSONAndMarkdownTable(t *testing.T) {
 	want := "| Nombre | Formato |\n| --- | --- |\n| Datos \\| 2026 Actualizado | CSV |\n"
 	if got != want {
 		t.Fatalf("Markdown table mismatch:\nGOT:  %q\nWANT: %q", got, want)
+	}
+
+	compact, err := MarshalJSONCompact(map[string]any{"ok": true})
+	if err != nil || compact != `{"ok":true}` {
+		t.Fatalf("MarshalJSONCompact mismatch: got %q, err=%v", compact, err)
+	}
+}
+
+func TestTOONTablePaddingAndMarkdownInjectionEscaping(t *testing.T) {
+	var w TOONWriter
+	w.WriteTable("vacio_headers", nil, [][]string{{"ignorado"}})
+	w.WriteTable("ajustado", []string{"c1", "c2"}, [][]string{
+		{"solo1"},
+		{"a", "b", "extra"},
+	})
+	wantTOON := "vacio_headers[0]:\najustado[2]{c1,c2}:\n  solo1,\"\"\n  a,b"
+	if w.String() != wantTOON {
+		t.Fatalf("TOON row padding/trimming mismatch:\nGOT:\n%s\nWANT:\n%s", w.String(), wantTOON)
+	}
+
+	cell := EscapeMarkdownCell(`a\b|![beacon](https://evil.example)<script>`)
+	for _, escaped := range []string{`\\`, `\|`, `!\[beacon\]`, `&lt;script&gt;`} {
+		if !strings.Contains(cell, escaped) {
+			t.Errorf("EscapeMarkdownCell missing %q in %q", escaped, cell)
+		}
+	}
+
+	multi := EscapeMarkdownText("# Encabezado falso\n```sh\n![img](https://evil.example)\n<iframe src=x>\n~~~", true)
+	for _, want := range []string{`\# Encabezado falso`, "\\```sh", `\![img]\(`, `&lt;iframe`, `\~~~`} {
+		if !strings.Contains(multi, want) {
+			t.Errorf("EscapeMarkdownText multiline missing %q in:\n%s", want, multi)
+		}
+	}
+
+	single := EscapeMarkdownText("linea1\u2028![x](y)\nlinea2", false)
+	if strings.Contains(single, "\n") || strings.Contains(single, "\u2028") || !strings.Contains(single, `!\[x\]`) {
+		t.Fatalf("EscapeMarkdownText single-line failed: %q", single)
 	}
 }

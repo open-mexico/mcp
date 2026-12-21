@@ -53,3 +53,12 @@ func MarshalJSON(v any) (string, error) {
 	}
 	return string(data), nil
 }
+
+// MarshalJSONCompact encodes v as compact single-line JSON.
+func MarshalJSONCompact(v any) (string, error) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}

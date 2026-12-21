@@ -113,7 +113,9 @@ func (c *Cache) Set(key string, val []byte) {
 		return
 	}
 
-	c.evictExpiredLocked()
+	if len(c.items) >= c.maxEntries || c.totalBytes+entrySize > c.maxBytes {
+		c.evictExpiredLocked()
+	}
 	for len(c.items) >= c.maxEntries || c.totalBytes+entrySize > c.maxBytes {
 		back := c.order.Back()
 		if back == nil {

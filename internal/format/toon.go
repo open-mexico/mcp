@@ -1,6 +1,7 @@
 package format
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 )
@@ -12,26 +13,32 @@ func QuoteTOON(s string) string {
 		var b strings.Builder
 		b.Grow(len(s) + 2)
 		b.WriteByte('"')
-		for i := 0; i < len(s); i++ {
-			switch s[i] {
-			case '\\':
+		for _, r := range s {
+			switch {
+			case r == '\\':
 				b.WriteString(`\\`)
-			case '"':
+			case r == '"':
 				b.WriteString(`\"`)
-			case '\n':
+			case r == '\n':
 				b.WriteString(`\n`)
-			case '\r':
+			case r == '\r':
 				b.WriteString(`\r`)
-			case '\t':
+			case r == '\t':
 				b.WriteString(`\t`)
+			case isTOONControlOrLineSep(r):
+				fmt.Fprintf(&b, `\u%04x`, r)
 			default:
-				b.WriteByte(s[i])
+				b.WriteRune(r)
 			}
 		}
 		b.WriteByte('"')
 		return b.String()
 	}
 	return s
+}
+
+func isTOONControlOrLineSep(r rune) bool {
+	return r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == 0x2028 || r == 0x2029
 }
 
 func needsTOONQuoting(s string) bool {
@@ -50,8 +57,11 @@ func needsTOONQuoting(s string) bool {
 	if _, err := strconv.ParseFloat(s, 64); err == nil {
 		return true
 	}
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
+	for _, r := range s {
+		if isTOONControlOrLineSep(r) {
+			return true
+		}
+		switch r {
 		case ',', ':', '"', '\\', '\n', '\r', '\t', '[', ']', '{', '}':
 			return true
 		}
@@ -125,17 +135,17 @@ func (w *TOONWriter) WriteInlineList(key string, vals []string) {
 //	key[N]{h1,h2}:
 //	  r1c1,r1c2
 //
-// When rows is empty, it writes `key[0]:`.
+// When rows or headers is empty, it writes `key[0]:`.
+// Rows are padded or trimmed to match len(headers) so column arity is always exact.
 func (w *TOONWriter) WriteTable(key string, headers []string, rows [][]string) {
 	w.b.WriteString(key)
 	w.b.WriteByte('[')
-	w.b.WriteString(strconv.Itoa(len(rows)))
-	w.b.WriteByte(']')
-	if len(rows) == 0 {
-		w.b.WriteString(":\n")
+	if len(rows) == 0 || len(headers) == 0 {
+		w.b.WriteString("0]:\n")
 		return
 	}
-	w.b.WriteByte('{')
+	w.b.WriteString(strconv.Itoa(len(rows)))
+	w.b.WriteString("]{")
 	for i, h := range headers {
 		if i > 0 {
 			w.b.WriteByte(',')
@@ -146,9 +156,13 @@ func (w *TOONWriter) WriteTable(key string, headers []string, rows [][]string) {
 
 	for _, row := range rows {
 		w.b.WriteString("  ")
-		for i, cell := range row {
+		for i := range headers {
 			if i > 0 {
 				w.b.WriteByte(',')
+			}
+			var cell string
+			if i < len(row) {
+				cell = row[i]
 			}
 			w.b.WriteString(QuoteTOON(cell))
 		}

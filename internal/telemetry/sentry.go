@@ -17,7 +17,7 @@ import (
 
 const flushTimeout = 2 * time.Second
 
-var inlineURLRegex = regexp.MustCompile(`https?://[^\s"'<>]+`)
+var inlineURLRegex = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
 
 // Config configures optional Sentry error reporting and performance tracing.
 type Config struct {
@@ -33,9 +33,14 @@ var sensitiveHeaders = map[string]struct{}{
 	"proxy-authorization": {},
 	"cookie":              {},
 	"set-cookie":          {},
+	"forwarded":           {},
 	"x-forwarded-for":     {},
 	"x-real-ip":           {},
+	"x-client-ip":         {},
+	"x-cluster-client-ip": {},
 	"cf-connecting-ip":    {},
+	"true-client-ip":      {},
+	"fly-client-ip":       {},
 	"x-api-key":           {},
 }
 
@@ -117,8 +122,12 @@ func scrubEvent(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
 	}
 
 	if event.Tags != nil {
-		if rawURL, ok := event.Tags["url"]; ok {
-			event.Tags["url"] = stripURLQuery(rawURL)
+		for k, v := range event.Tags {
+			if k == "url" {
+				event.Tags[k] = stripURLQuery(v)
+			} else if v != "" {
+				event.Tags[k] = scrubInlineURLs(v)
+			}
 		}
 	}
 
@@ -133,19 +142,83 @@ func scrubEvent(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
 	}
 
 	for _, crumb := range event.Breadcrumbs {
-		if crumb == nil || crumb.Data == nil {
+		if crumb == nil {
 			continue
 		}
-		if rawURL, ok := crumb.Data["url"].(string); ok {
-			crumb.Data["url"] = stripURLQuery(rawURL)
+		if crumb.Message != "" {
+			crumb.Message = scrubInlineURLs(crumb.Message)
 		}
+		scrubMapValues(crumb.Data)
+	}
+
+	for _, sp := range event.Spans {
+		if sp == nil {
+			continue
+		}
+		if sp.Description != "" {
+			sp.Description = scrubInlineURLs(sp.Description)
+		}
+		for k, v := range sp.Tags {
+			if k == "url" {
+				sp.Tags[k] = stripURLQuery(v)
+			} else if v != "" {
+				sp.Tags[k] = scrubInlineURLs(v)
+			}
+		}
+		scrubMapValues(sp.Data)
+	}
+
+	for _, ctxMap := range event.Contexts {
+		scrubMapValues(ctxMap)
 	}
 
 	return event
 }
 
-// scrubTransaction drops noisy/abusable transactions (OPTIONS, 403, 413, 429) to
-// protect Performance Tracing quota, then applies full PII scrubbing.
+func scrubMapValues(m map[string]any) {
+	for k, val := range m {
+		m[k] = scrubAnyValue(k, val)
+	}
+}
+
+func scrubAnyValue(key string, val any) any {
+	switch v := val.(type) {
+	case string:
+		if v == "" {
+			return v
+		}
+		if key == "url" {
+			return stripURLQuery(v)
+		}
+		return scrubInlineURLs(v)
+	case map[string]any:
+		scrubMapValues(v)
+		return v
+	case []any:
+		for i, item := range v {
+			v[i] = scrubAnyValue(key, item)
+		}
+		return v
+	case []string:
+		for i, item := range v {
+			if item == "" {
+				continue
+			}
+			if key == "url" {
+				v[i] = stripURLQuery(item)
+			} else {
+				v[i] = scrubInlineURLs(item)
+			}
+		}
+		return v
+	default:
+		return val
+	}
+}
+
+// scrubTransaction drops noisy/abusable client transactions (OPTIONS and 4xx responses
+// including 400, 403, 405, 413, 415, 429) to protect Performance Tracing quota, then
+// applies full PII scrubbing.
 func scrubTransaction(event *sentry.Event, hint *sentry.EventHint) *sentry.Event {
 	if event == nil {
 		return nil
@@ -180,7 +253,7 @@ func isDroppedTransactionStatus(event *sentry.Event) bool {
 }
 
 func isDroppedHTTPCode(code int) bool {
-	return code == 403 || code == 413 || code == 429
+	return code >= 400 && code < 500
 }
 
 func statusCodeFromAny(v any) (int, bool) {
@@ -233,6 +306,37 @@ func CaptureUpstreamError(ctx context.Context, op string, err error) {
 }
 
 func classifyError(err error) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	// Unwrap multi-errors (e.g. errors.Join from federated total outages) so a single
+	// 404 or context.Canceled portal does not mask genuine 5xx/timeout upstream faults.
+	if multi, ok := err.(interface{ Unwrap() []error }); ok {
+		bestKind := ""
+		bestRank := 0
+		for _, sub := range multi.Unwrap() {
+			kind, ok := classifyError(sub)
+			if !ok {
+				continue
+			}
+			rank := errorKindPriority(kind)
+			if rank > bestRank {
+				bestRank = rank
+				bestKind = kind
+			}
+		}
+		if bestRank == 0 {
+			return "", false
+		}
+		return bestKind, true
+	}
+	// Single-wrapper chains may wrap a multi-error underneath (e.g. fmt.Errorf("...: %w", joined)).
+	if single := errors.Unwrap(err); single != nil {
+		if _, isMulti := single.(interface{ Unwrap() []error }); isMulti {
+			return classifyError(single)
+		}
+	}
+
 	if errors.Is(err, context.Canceled) {
 		return "", false
 	}
@@ -245,7 +349,7 @@ func classifyError(err error) (string, bool) {
 		if httpErr.StatusCode >= 500 {
 			return fmt.Sprintf("http_%d", httpErr.StatusCode), true
 		}
-		// Never burn Sentry quota on client/4xx errors (400, 404, 429, etc.).
+		// Never burn Sentry quota on client/4xx errors (400, 404, 409, 429, etc.).
 		return "", false
 	}
 
@@ -258,6 +362,21 @@ func classifyError(err error) (string, bool) {
 		return "body_too_large", true
 	default:
 		return "network", true
+	}
+}
+
+func errorKindPriority(kind string) int {
+	switch {
+	case strings.HasPrefix(kind, "http_5"):
+		return 5
+	case kind == "timeout":
+		return 4
+	case kind == "body_too_large":
+		return 3
+	case kind == "invalid_json":
+		return 2
+	default:
+		return 1
 	}
 }
 

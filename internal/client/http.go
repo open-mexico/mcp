@@ -13,9 +13,11 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -39,9 +41,10 @@ const (
 	DefaultUpstreamLogMaxBodyBytes = 512 << 10 // 512 KiB
 
 	maxBodyBytes          = 10 << 20 // 10 MiB safety cap per response
-	maxSnippetRunes       = 256
+	maxSnippetRunes       = 512
 	maxRetryAfter         = 10 * time.Second
 	minHTTPDateRetryAfter = 1 * time.Second
+	minPerAddrDialTimeout = 3 * time.Second
 	maxRedirects          = 3
 )
 
@@ -61,17 +64,25 @@ var blockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("100.64.0.0/10"),   // CGNAT (RFC 6598)
 	netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments
 	netip.MustParsePrefix("192.0.2.0/24"),    // TEST-NET-1
+	netip.MustParsePrefix("192.88.99.0/24"),  // 6to4 relay anycast (RFC 7526)
 	netip.MustParsePrefix("198.18.0.0/15"),   // benchmarking
 	netip.MustParsePrefix("198.51.100.0/24"), // TEST-NET-2
 	netip.MustParsePrefix("203.0.113.0/24"),  // TEST-NET-3
 	netip.MustParsePrefix("240.0.0.0/4"),     // reserved / future use
 	netip.MustParsePrefix("255.255.255.255/32"),
-	netip.MustParsePrefix("64:ff9b::/96"),   // NAT64 well-known prefix
-	netip.MustParsePrefix("64:ff9b:1::/48"), // NAT64 local-use prefix
-	netip.MustParsePrefix("100::/64"),       // discard-only IPv6
-	netip.MustParsePrefix("2001::/32"),      // Teredo tunneling
-	netip.MustParsePrefix("2001:db8::/32"),  // documentation IPv6
-	netip.MustParsePrefix("2002::/16"),      // 6to4
+	netip.MustParsePrefix("::/96"),           // deprecated IPv4-compatible IPv6 (RFC 4291)
+	netip.MustParsePrefix("::ffff:0:0/96"),   // IPv4-mapped IPv6 prefix
+	netip.MustParsePrefix("::ffff:0:0:0/96"), // IPv4-translated IPv6 SIIT (RFC 2765)
+	netip.MustParsePrefix("64:ff9b::/96"),    // NAT64 well-known prefix
+	netip.MustParsePrefix("64:ff9b:1::/48"),  // NAT64 local-use prefix
+	netip.MustParsePrefix("100::/64"),        // discard-only IPv6
+	netip.MustParsePrefix("2001::/32"),       // Teredo tunneling
+	netip.MustParsePrefix("2001:2::/48"),     // benchmarking IPv6 (RFC 5180)
+	netip.MustParsePrefix("2001:10::/28"),    // deprecated ORCHID (RFC 4843)
+	netip.MustParsePrefix("2001:20::/28"),    // ORCHIDv2 (RFC 7343)
+	netip.MustParsePrefix("2001:db8::/32"),   // documentation IPv6
+	netip.MustParsePrefix("2002::/16"),       // 6to4
+	netip.MustParsePrefix("fec0::/10"),       // deprecated site-local IPv6 (RFC 3879)
 }
 
 // UpstreamLogEvent captures a single upstream API request or cache lookup for local dev diagnostics.
@@ -103,7 +114,8 @@ type Options struct {
 	CacheMaxBytes   int64
 	CacheDisabled   bool
 	Logger          *slog.Logger
-	HTTPClient      *http.Client
+	// HTTPClient overrides the main JSON client for local unit tests only (bypasses default SSRF dialer).
+	HTTPClient *http.Client
 	// AllowPrivatePreviewHosts disables SSRF IP/port blocking for local unit tests (httptest.NewServer) only.
 	AllowPrivatePreviewHosts bool
 	AllowedLoopbackHosts     []string
@@ -220,14 +232,19 @@ func New(opts Options) *Client {
 }
 
 func newMainHTTPClient(timeout time.Duration, allowPrivate bool, allowedLoopbackHosts []string) *http.Client {
-	dialer := &net.Dialer{
+	baseDialer := &net.Dialer{
 		Timeout:   timeout,
 		KeepAlive: 30 * time.Second,
+	}
+	publicDialer := &net.Dialer{
+		Timeout:        timeout,
+		KeepAlive:      30 * time.Second,
+		ControlContext: controlPublicSocketIP,
 	}
 	allowedLoopback := normalizeLoopbackAllowlist(allowedLoopbackHosts)
 
 	transport := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
+		Proxy:                 nil, // prevent HTTP_PROXY/HTTPS_PROXY from bypassing DialContext SSRF IP validation
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          128,
 		MaxIdleConnsPerHost:   16,
@@ -240,16 +257,16 @@ func newMainHTTPClient(timeout time.Duration, allowPrivate bool, allowedLoopback
 		},
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if allowPrivate {
-				return dialer.DialContext(ctx, network, addr)
+				return baseDialer.DialContext(ctx, network, addr)
 			}
 			host, _, err := net.SplitHostPort(addr)
 			if err != nil {
 				return nil, fmt.Errorf("%w: invalid address %q", ErrUnsafeURL, addr)
 			}
 			if isAllowedLoopbackAddr(addr, host, allowedLoopback) {
-				return dialer.DialContext(ctx, network, addr)
+				return baseDialer.DialContext(ctx, network, addr)
 			}
-			return dialPublicIPs(ctx, dialer, network, addr)
+			return dialPublicIPs(ctx, publicDialer, timeout, network, addr)
 		},
 	}
 
@@ -260,7 +277,15 @@ func newMainHTTPClient(timeout time.Duration, allowPrivate bool, allowedLoopback
 			if len(via) >= maxRedirects {
 				return fmt.Errorf("%w: too many redirects (max %d)", ErrUnsafeURL, maxRedirects)
 			}
-			return validateJSONTargetURL(req.URL)
+			if err := validateJSONTargetURL(req.URL); err != nil {
+				return err
+			}
+			if !allowPrivate {
+				if err := validateRedirectPort(req.URL, via[0].URL); err != nil {
+					return err
+				}
+			}
+			return nil
 		},
 	}
 }
@@ -269,6 +294,9 @@ func newPreviewHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client
 	dialer := &net.Dialer{
 		Timeout:   timeout,
 		KeepAlive: 15 * time.Second,
+	}
+	if !allowPrivate {
+		dialer.ControlContext = controlPublicSocketIP
 	}
 
 	transport := &http.Transport{
@@ -287,7 +315,7 @@ func newPreviewHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client
 			if allowPrivate {
 				return dialer.DialContext(ctx, network, addr)
 			}
-			return dialPublicIPs(ctx, dialer, network, addr)
+			return dialPublicIPs(ctx, dialer, timeout, network, addr)
 		},
 	}
 
@@ -303,7 +331,30 @@ func newPreviewHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client
 	}
 }
 
-func dialPublicIPs(ctx context.Context, dialer *net.Dialer, network, addr string) (net.Conn, error) {
+func controlPublicSocketIP(_ context.Context, _, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return fmt.Errorf("%w: invalid socket address %q", ErrUnsafeURL, address)
+	}
+	ip, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	if err != nil || isBlockedIP(ip) {
+		return fmt.Errorf("%w: blocked destination IP", ErrUnsafeURL)
+	}
+	return nil
+}
+
+func validateRedirectPort(target, origin *url.URL) error {
+	port := target.Port()
+	if port == "" || port == "80" || port == "443" {
+		return nil
+	}
+	if origin != nil && strings.EqualFold(target.Hostname(), origin.Hostname()) && port == origin.Port() {
+		return nil
+	}
+	return fmt.Errorf("%w: disallowed redirect port %q", ErrUnsafeURL, port)
+}
+
+func dialPublicIPs(ctx context.Context, dialer *net.Dialer, totalTimeout time.Duration, network, addr string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, fmt.Errorf("%w: invalid address %q", ErrUnsafeURL, addr)
@@ -312,13 +363,25 @@ func dialPublicIPs(ctx context.Context, dialer *net.Dialer, network, addr string
 	if err != nil {
 		return nil, err
 	}
+	perAddrTimeout := totalTimeout
+	if len(ipAddrs) > 1 && totalTimeout > 0 {
+		perAddrTimeout = max(totalTimeout/time.Duration(len(ipAddrs)), min(minPerAddrDialTimeout, totalTimeout))
+	}
 	var lastErr error
 	for _, ipAddr := range ipAddrs {
-		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ipAddr.String(), port))
-		if err == nil {
+		attemptCtx := ctx
+		var cancel context.CancelFunc
+		if len(ipAddrs) > 1 && perAddrTimeout > 0 {
+			attemptCtx, cancel = context.WithTimeout(ctx, perAddrTimeout)
+		}
+		conn, dialErr := dialer.DialContext(attemptCtx, network, net.JoinHostPort(ipAddr.String(), port))
+		if cancel != nil {
+			cancel()
+		}
+		if dialErr == nil {
 			return conn, nil
 		}
-		lastErr = err
+		lastErr = dialErr
 		if ctx.Err() != nil {
 			break
 		}
@@ -423,10 +486,18 @@ func RedactURL(rawURL string) string {
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil {
-		if idx := strings.IndexByte(trimmed, '?'); idx >= 0 {
-			return trimmed[:idx]
+		idx := strings.IndexAny(trimmed, "?#")
+		if idx < 0 {
+			return "invalid-url"
 		}
-		return "invalid-url"
+		prefix := trimmed[:idx]
+		if at := strings.LastIndexByte(prefix, '@'); at >= 0 {
+			if sep := strings.Index(prefix, "://"); sep >= 0 && sep+3 <= at {
+				return prefix[:sep+3] + prefix[at+1:]
+			}
+			return "invalid-url"
+		}
+		return prefix
 	}
 	if u.Scheme == "" || u.Host == "" {
 		u.RawQuery = ""
@@ -526,7 +597,8 @@ func (c *Client) GetJSONConditional(ctx context.Context, rawURL string, dst any,
 			}
 			return true, nil
 		}
-		// Remove corrupt entry and refetch cleanly.
+		// Remove corrupt entry, zero partially decoded dst fields, and refetch cleanly.
+		resetDecodeTarget(dst)
 		c.cache.Delete(rawURL)
 		c.logger.Warn("cache entry corrupted; refetching", "url", RedactURL(rawURL))
 	}
@@ -553,6 +625,14 @@ func (c *Client) GetJSONConditional(ctx context.Context, rawURL string, dst any,
 func (c *Client) CheckEndpoint(ctx context.Context, rawURL string) error {
 	_, _, _, err := c.doOnce(ctx, rawURL, 1, false)
 	return err
+}
+
+// CacheTTL reports the active cache TTL, or 0 when caching is disabled.
+func (c *Client) CacheTTL() time.Duration {
+	if c == nil || c.cache == nil || !c.cache.enabled() {
+		return 0
+	}
+	return c.cache.ttl
 }
 
 // FetchPrefix performs an SSRF-protected GET request reading at most maxBytes from the response body.
@@ -641,11 +721,17 @@ func (c *Client) FetchPrefix(ctx context.Context, rawURL string, maxBytes int64)
 	}
 
 	data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
-	if readErr != nil && len(data) == 0 {
-		if isTimeoutError(readErr) {
-			return nil, false, contentType, fmt.Errorf("%w: %v", ErrTimeout, readErr)
+	if readErr != nil {
+		if ctx.Err() != nil {
+			return nil, false, contentType, ctx.Err()
 		}
-		return nil, false, contentType, fmt.Errorf("read preview body: %w", readErr)
+		if errors.Is(readErr, context.Canceled) {
+			return nil, false, contentType, redactNetErr(readErr)
+		}
+		if isTimeoutError(readErr) {
+			return nil, false, contentType, fmt.Errorf("%w: %v", ErrTimeout, redactNetErr(readErr))
+		}
+		return nil, false, contentType, fmt.Errorf("read preview body: %w", redactNetErr(readErr))
 	}
 
 	truncated = int64(len(data)) > maxBytes
@@ -804,11 +890,18 @@ func (c *Client) doOnce(ctx context.Context, rawURL string, attempt int, logUpst
 
 	resp, doErr := c.httpClient.Do(req)
 	if doErr != nil {
-		if ctx.Err() != nil || errors.Is(doErr, context.Canceled) {
+		if ctx.Err() != nil {
+			return nil, false, 0, ctx.Err()
+		}
+		if errors.Is(doErr, context.Canceled) {
 			return nil, false, 0, redactNetErr(doErr)
 		}
 		if errors.Is(doErr, ErrUnsafeURL) {
 			return nil, false, 0, redactNetErr(doErr)
+		}
+		var dnsErr *net.DNSError
+		if errors.As(doErr, &dnsErr) && dnsErr.IsNotFound {
+			return nil, false, 0, fmt.Errorf("request %s: %w", safeURL, redactNetErr(doErr))
 		}
 		if isTimeoutError(doErr) {
 			return nil, false, 0, fmt.Errorf("%w: request %s: %v", ErrTimeout, safeURL, redactNetErr(doErr))
@@ -825,13 +918,16 @@ func (c *Client) doOnce(ctx context.Context, rawURL string, attempt int, logUpst
 		if errors.Is(readErr, ErrBodyTooLarge) {
 			return nil, false, 0, fmt.Errorf("read body from %s: %w", safeURL, readErr)
 		}
-		if ctx.Err() != nil || errors.Is(readErr, context.Canceled) {
-			return nil, false, 0, readErr
+		if ctx.Err() != nil {
+			return nil, false, 0, ctx.Err()
+		}
+		if errors.Is(readErr, context.Canceled) {
+			return nil, false, 0, redactNetErr(readErr)
 		}
 		if isTimeoutError(readErr) {
-			return nil, false, 0, fmt.Errorf("%w: read body from %s: %v", ErrTimeout, safeURL, readErr)
+			return nil, false, 0, fmt.Errorf("%w: read body from %s: %v", ErrTimeout, safeURL, redactNetErr(readErr))
 		}
-		return nil, true, 0, fmt.Errorf("read body from %s: %w", safeURL, readErr)
+		return nil, true, 0, fmt.Errorf("read body from %s: %w", safeURL, redactNetErr(readErr))
 	}
 	logBody = body
 
@@ -845,11 +941,38 @@ func (c *Client) doOnce(ctx context.Context, rawURL string, attempt int, logUpst
 		BodySnippet: snippet(body, maxSnippetRunes),
 	}
 
-	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-		return nil, true, parseRetryAfter(resp.Header.Get("Retry-After"), c.now()), httpErr
+	if isRetryableStatusCode(resp.StatusCode) {
+		ra := parseRetryAfter(resp.Header.Get("Retry-After"), c.now())
+		if ra > maxRetryAfter {
+			return nil, false, 0, httpErr
+		}
+		return nil, true, ra, httpErr
 	}
 
 	return nil, false, 0, httpErr
+}
+
+func isRetryableStatusCode(code int) bool {
+	switch code {
+	case http.StatusTooManyRequests,
+		http.StatusInternalServerError,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+func resetDecodeTarget(dst any) {
+	if dst == nil {
+		return
+	}
+	rv := reflect.ValueOf(dst)
+	if rv.Kind() == reflect.Pointer && !rv.IsNil() {
+		rv.Elem().SetZero()
+	}
 }
 
 func (c *Client) emitUpstreamLog(ev UpstreamLogEvent) {

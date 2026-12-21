@@ -967,3 +967,118 @@ func TestFetchPrefixTransportCanceledWithActiveContext(t *testing.T) {
 		t.Fatalf("expected error wrapping context.Canceled, got %v", err)
 	}
 }
+
+func TestHardeningProxyBypassBlockedIPsRetriesAndCacheReset(t *testing.T) {
+	// 1. Proxy env vars must NEVER bypass main client SSRF DialContext.
+	var proxyHits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		proxyHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer proxySrv.Close()
+
+	t.Setenv("HTTP_PROXY", proxySrv.URL)
+	t.Setenv("HTTPS_PROXY", proxySrv.URL)
+
+	strictClient := New(Options{Timeout: time.Second, MaxAttempts: 2})
+	var p samplePayload
+	if err := strictClient.GetJSON(context.Background(), "http://127.0.0.1:80/admin", &p); !errors.Is(err, ErrUnsafeURL) {
+		t.Fatalf("expected HTTP_PROXY ignored and loopback blocked with ErrUnsafeURL, got %v", err)
+	}
+	if proxyHits.Load() != 0 {
+		t.Fatalf("expected 0 proxy hits (Proxy: nil), got %d", proxyHits.Load())
+	}
+
+	// 2. Expanded IPv4/IPv6 transition ranges must be blocked.
+	for _, addr := range []string{
+		"192.88.99.1",
+		"::ffff:0:127.0.0.1",
+		"2001:2::1",
+		"2001:10::1",
+		"2001:20::1",
+		"fec0::1",
+	} {
+		if _, err := resolvePublicIPs(context.Background(), addr); !errors.Is(err, ErrUnsafeURL) {
+			t.Errorf("resolvePublicIPs(%q): expected ErrUnsafeURL, got %v", addr, err)
+		}
+	}
+
+	// 3. RedactURL strips userinfo and fragment even on unparseable URLs.
+	redacted := RedactURL("http://admin:supersecret@bad host:xyz/api?token=abc#frag")
+	if strings.Contains(redacted, "supersecret") || strings.Contains(redacted, "token=abc") || strings.Contains(redacted, "frag") {
+		t.Fatalf("RedactURL leaked credentials/query/fragment on invalid URL: %q", redacted)
+	}
+
+	// 4. Retry-After > maxRetryAfter (10s) and 501 Not Implemented must NOT retry;
+	// cross-host redirect to non-80/443 port on main client must fail with ErrUnsafeURL.
+	var retryLongHits, status501Hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/retry-too-long":
+			retryLongHits.Add(1)
+			w.Header().Set("Retry-After", "120")
+			w.WriteHeader(http.StatusTooManyRequests)
+		case "/not-implemented":
+			status501Hits.Add(1)
+			w.WriteHeader(http.StatusNotImplemented)
+		case "/cross-port-redirect":
+			// Redirect to a different host on non-standard port 8443 (must fail validateRedirectPort before DNS/dial).
+			http.Redirect(w, r, "https://example.com:8443/ok", http.StatusFound)
+		}
+	}))
+	defer srv.Close()
+
+	testClient := New(Options{
+		Timeout:              2 * time.Second,
+		MaxAttempts:          3,
+		BaseBackoff:          time.Millisecond,
+		CacheTTL:             45 * time.Second,
+		CacheMaxEntries:      10,
+		AllowedLoopbackHosts: []string{srv.Listener.Addr().String()},
+	})
+	if testClient.CacheTTL() != 45*time.Second {
+		t.Fatalf("expected CacheTTL 45s, got %v", testClient.CacheTTL())
+	}
+
+	if err := testClient.GetJSON(context.Background(), srv.URL+"/retry-too-long", &p); err == nil {
+		t.Fatal("expected 429 error on /retry-too-long")
+	}
+	if retryLongHits.Load() != 1 {
+		t.Fatalf("expected Retry-After > 10s not to retry, got %d hits", retryLongHits.Load())
+	}
+
+	if err := testClient.GetJSON(context.Background(), srv.URL+"/not-implemented", &p); err == nil {
+		t.Fatal("expected 501 error on /not-implemented")
+	}
+	if status501Hits.Load() != 1 {
+		t.Fatalf("expected HTTP 501 not to retry, got %d hits", status501Hits.Load())
+	}
+
+	if err := testClient.GetJSON(context.Background(), srv.URL+"/cross-port-redirect", &p); !errors.Is(err, ErrUnsafeURL) {
+		t.Fatalf("expected cross-host non-80/443 redirect blocked with ErrUnsafeURL, got %v", err)
+	}
+
+	// 5. Corrupt cached bytes must reset pre-populated dst fields before falling through to fresh fetch.
+	freshSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`)) // omits "value"
+	}))
+	defer freshSrv.Close()
+
+	cacheClient := New(Options{
+		Timeout:                  2 * time.Second,
+		MaxAttempts:              1,
+		CacheTTL:                 time.Minute,
+		CacheMaxEntries:          10,
+		AllowPrivatePreviewHosts: true,
+	})
+	cacheClient.cache.Set(freshSrv.URL+"/item", []byte(`{corrupt`))
+	dirty := samplePayload{OK: false, Value: "stale-secret"}
+	if err := cacheClient.GetJSON(context.Background(), freshSrv.URL+"/item", &dirty); err != nil {
+		t.Fatalf("expected fallback fetch after corrupt cache entry to succeed, got %v", err)
+	}
+	if !dirty.OK || dirty.Value != "" {
+		t.Fatalf("expected dirty target struct zeroed before fresh decode, got %+v", dirty)
+	}
+}
