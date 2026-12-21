@@ -157,11 +157,16 @@ func TestLandingPageSEOAEOWebMCPAndStrictCSP(t *testing.T) {
 		t.Errorf("landing HTML must use canonical repo URL https://github.com/open-mexico/mcp, not /mcp-mexico")
 	}
 
-	// Verify header contains Open México attribution.
+	// Verify header renders brand identity and footer retains Open México attribution.
 	headerRe := regexp.MustCompile(`(?s)<header class="site-header">(.*?)</header>`)
 	headerMatch := headerRe.FindStringSubmatch(body)
-	if len(headerMatch) != 2 || !strings.Contains(headerMatch[1], "Open México") {
-		t.Fatalf("expected Open México attribution in <header>")
+	if len(headerMatch) != 2 || !strings.Contains(headerMatch[1], "mcp-mexico") {
+		t.Fatalf("expected mcp-mexico brand in <header>")
+	}
+	footerRe := regexp.MustCompile(`(?s)<footer class="site-footer">(.*?)</footer>`)
+	footerMatch := footerRe.FindStringSubmatch(body)
+	if len(footerMatch) != 2 || !strings.Contains(footerMatch[1], "Open México") {
+		t.Fatalf("expected Open México attribution in <footer>")
 	}
 
 	// Verify hero omits raw version/commit hash clutter for everyday users.
