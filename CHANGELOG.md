@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Set `https://mcp.open-mexico.com` (`server.CanonicalPublicURL`) as the official canonical production URL across MCP server metadata (`Implementation.WebsiteURL`), landing JSON-LD (`Organization.sameAs`), `Dockerfile` OCI labels (`org.opencontainers.image.url` and `org.opencontainers.image.documentation`), CLI `--public-url` documentation, zero-install remote client setup guides in `README.md` (`https://mcp.open-mexico.com/mcp`), and unit/smoke test suites.
+
 ## [1.0.0] - 2026-12-21
 
 ### Added

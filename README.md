@@ -8,6 +8,7 @@
 
 [![Go Version](https://img.shields.io/badge/Go-1.27%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
 [![MCP Protocol](https://img.shields.io/badge/MCP-2025--11--25%20%7C%202026--07--28-6B46C1?style=flat-square)](https://modelcontextprotocol.io)
+[![Servidor en vivo](https://img.shields.io/badge/Servidor%20en%20vivo-mcp.open--mexico.com-2563EB?style=flat-square)](https://mcp.open-mexico.com)
 [![Portales activos](https://img.shields.io/badge/Fuentes%20activas-27%20portales%20%28en%20expansi%C3%B3n%29-16A34A?style=flat-square)](#fuente-de-datos)
 [![Transports](https://img.shields.io/badge/Transports-stdio%20%7C%20Streamable%20HTTP-0F766E?style=flat-square)](#instalacion-y-uso)
 
@@ -18,9 +19,11 @@
   <p>
     <strong>Un solo servidor MCP para consultar todos los datos abiertos publicados en México desde tu asistente de IA.</strong>
     <br />
-    Conecta Claude Desktop, Cursor, VS Code o clientes HTTP con <strong>27 fuentes públicas verificadas</strong> —sin registro, sin API keys y en expansión continua.
+    Conecta Claude, ChatGPT, Cursor o VS Code en segundos con <code>https://mcp.open-mexico.com/mcp</code> (o en local por <code>stdio</code>) a <strong>27 fuentes públicas verificadas</strong> —sin registro, sin API keys y en expansión continua.
   </p>
   <p>
+    <a href="https://mcp.open-mexico.com">🌐 Servidor en vivo</a>
+    ·
     <a href="#instalacion-y-uso">🚀 Cómo empezar</a>
     ·
     <a href="#que-puedes-preguntar">💬 Ejemplos</a>
@@ -44,7 +47,7 @@
 <a id="abstract"></a>
 ## 🔑 Abstract (English)
 
-**`mcp-mexico`** is an open-source, production-hardened **Model Context Protocol (MCP)** server written in **Go 1.27+** designed to serve as a **single unified entry point to discover and query all public open data published across Mexico** from Large Language Models (LLMs) and AI agents (Claude Desktop, Cursor, VS Code, and remote HTTP clients). Rather than configuring separate integrations for every government portal, `mcp-mexico` continuously expands its catalog through modular `ToolProvider` integrations across federal, state, municipal, autonomous, and academic open-data sites.
+**`mcp-mexico`** is an open-source, production-hardened **Model Context Protocol (MCP)** server written in **Go 1.27+** designed to serve as a **single unified entry point to discover and query all public open data published across Mexico** from Large Language Models (LLMs) and AI agents (Claude, ChatGPT, Cursor, VS Code, and remote HTTP clients — hosted live at **[https://mcp.open-mexico.com](https://mcp.open-mexico.com)** with stateless MCP endpoint `https://mcp.open-mexico.com/mcp` and agent manifest [`https://mcp.open-mexico.com/llms.txt`](https://mcp.open-mexico.com/llms.txt)). Rather than configuring separate integrations for every government portal, `mcp-mexico` continuously expands its catalog through modular `ToolProvider` integrations across federal, state, municipal, autonomous, and academic open-data sites.
 
 Built with minimal dependencies on the official [`github.com/modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk), its current active catalog provides **federated parallel search** (with opaque cursor pagination, k-way sorting, and facets), institution discovery, automatic multi-portal dataset resolution, tabular filtering/projection/deduplication, statistical column profiling, and bounded resource previews (`DataStore`, `CSV`, `TSV`, `JSON`, `GeoJSON`, `XLSX`, `ZIP`, with automatic `Windows-1252`/`UTF-16` → `UTF-8` transcoding) across **27 verified Mexican open-data sources (16 CKAN v3 + 3 DKAN + 3 GeoNode + 1 ArcGIS Hub + 1 OGC WFS + 1 Tesseract OLAP + 2 OpenAPI REST APIs)** (`datamx.io`, `datos.gob.mx`, IMSS, CDMX, Nuevo León, Jalisco, San Luis Potosí, Sonora, Coahuila, Quintana Roo, Veracruz, Xalapa, CentroGeo, UNISON, Puebla, Puebla Capital, Zapopan, IDE SEDATU, SIEG CDMX, ADMIDE Monterrey, CIGA UNAM, GEMA SECIHTI, Data México, SEI Puebla, and SPED Puebla). The server supports dual transports (**`stdio`** and stateless **Streamable HTTP** compatible with MCP `2025-11-25` and `2026-07-28`), token-efficient **`TOON`**, `JSON`, and `Markdown` outputs, opt-in PII-scrubbed Sentry observability, and defense-in-depth protections against SSRF, HTTP DoS, CSRF/Origin abuse, and indirect prompt injection.
 
@@ -63,6 +66,7 @@ El catálogo está vivo y crece de forma continua mediante una arquitectura modu
 
 | Atributo | Especificación |
 | :--- | :--- |
+| **Servidor público** | [https://mcp.open-mexico.com](https://mcp.open-mexico.com) (endpoint MCP: `https://mcp.open-mexico.com/mcp` · guía LLM: [`/llms.txt`](https://mcp.open-mexico.com/llms.txt)) |
 | **Lenguaje** | Go `1.27+` (binario estático, imagen Docker `distroless/static` non-root) |
 | **Protocolo** | Model Context Protocol (`2025-03-26`, `2025-11-25` y `2026-07-28` sessionless) |
 | **Transportes** | `stdio` (local por defecto) y Streamable HTTP stateless (`/mcp`, `/healthz`, `/readyz`) |
@@ -206,13 +210,90 @@ El objetivo central de **`mcp-mexico`** es permitir **consultar todos los datos 
 <a id="cómo-usar"></a>
 ## 🚀 Instalación y Uso
 
-### Requisitos previos
+### 1. Conexión inmediata al servidor público (sin instalar nada)
 
-- **Go 1.27+** (para compilar desde código fuente).
-- **Docker** *(opcional, para despliegue en contenedor `distroless`)*.
-- **Python 3** *(opcional, solo librería estándar, para `make smoke`)* y **Node.js / `npx`** *(opcional, para `make dev-inspect`)*.
+El servidor oficial en producción está disponible de forma gratuita y sin registro en **[https://mcp.open-mexico.com](https://mcp.open-mexico.com)**:
 
-### 1. Compila el binario en segundos
+- **Endpoint MCP (Streamable HTTP stateless):** `https://mcp.open-mexico.com/mcp`
+- **Especificación compacta para agentes (`llms.txt`):** `https://mcp.open-mexico.com/llms.txt`
+
+Elige tu cliente de IA:
+
+- **Claude.ai / Claude Desktop (Conector remoto):** abre *Configuración → Conectores → Agregar conector personalizado* y pega `https://mcp.open-mexico.com/mcp` *(o en `claude_desktop_config.json` vía `mcp-remote`)*:
+
+```json
+{
+  "mcpServers": {
+    "mcp-mexico": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "https://mcp.open-mexico.com/mcp"]
+    }
+  }
+}
+```
+
+- **ChatGPT (Conector remoto):** abre *Configuración → Conectores* (o *Aplicaciones* en modo desarrollador), añade un conector personalizado y pega `https://mcp.open-mexico.com/mcp`.
+
+- **Cursor** (`.cursor/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "mcp-mexico": {
+      "url": "https://mcp.open-mexico.com/mcp"
+    }
+  }
+}
+```
+
+- **VS Code** (`.vscode/mcp.json`):
+
+```json
+{
+  "servers": {
+    "mcp-mexico": {
+      "type": "http",
+      "url": "https://mcp.open-mexico.com/mcp"
+    }
+  }
+}
+```
+
+- **Claude Code** (terminal):
+
+```bash
+claude mcp add --transport http mcp-mexico https://mcp.open-mexico.com/mcp
+```
+
+- **Gemini CLI** (`~/.gemini/settings.json`):
+
+```json
+{
+  "mcpServers": {
+    "mcp-mexico": {
+      "httpUrl": "https://mcp.open-mexico.com/mcp"
+    }
+  }
+}
+```
+
+- **Prueba rápida con `curl` (`MCP 2026-07-28`):**
+
+```bash
+curl -s https://mcp.open-mexico.com/healthz
+curl -s -X POST https://mcp.open-mexico.com/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -H 'MCP-Protocol-Version: 2026-07-28' \
+  -H 'Mcp-Method: server/discover' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'
+```
+
+---
+
+### 2. Ejecución local por `stdio` (compilando desde código fuente)
+
+Requisitos para compilar localmente: **Go 1.27+** *(opcional: Docker para contenedor `distroless`, Python 3 para `make smoke` y Node.js/`npx` para `make dev-inspect`)*.
 
 ```bash
 git clone https://github.com/open-mexico/mcp.git
@@ -220,11 +301,7 @@ cd mcp
 make build
 ```
 
-Esto genera el binario listo para usar en `./bin/mcp-mexico`.
-
-### 2. Conéctalo con tu asistente de IA (`stdio`)
-
-Reemplaza `/ruta/absoluta/a/bin/mcp-mexico` por la ruta real de tu binario compilado:
+Esto genera el binario estático en `./bin/mcp-mexico`. Reemplaza `/ruta/absoluta/a/bin/mcp-mexico` por la ruta real de tu binario:
 
 - **Claude Desktop** (`claude_desktop_config.json`) o **Cursor** (`.cursor/mcp.json`):
 
@@ -253,28 +330,37 @@ Reemplaza `/ruta/absoluta/a/bin/mcp-mexico` por la ruta real de tu binario compi
 }
 ```
 
-También puedes probarlo directamente desde terminal:
+También puedes ejecutarlo directamente desde terminal:
 
 ```bash
 ./bin/mcp-mexico --transport=stdio --format=toon
 ```
 
-### 3. Modo servidor HTTP y Docker
+### 3. Autohospedaje HTTP y Docker
 
-Si prefieres ejecutarlo como servicio remoto (con landing pública, explorador **WebMCP**, `/llms.txt` y endpoint MCP stateless):
+Si prefieres operar tu propia instancia remota (con landing pública, explorador **WebMCP**, `/llms.txt` y endpoint MCP stateless), configura `--public-url` / `MCP_PUBLIC_URL` con tu dominio público (por ejemplo `https://mcp.open-mexico.com` en producción):
 
 ```bash
-./bin/mcp-mexico --transport=http --port=8080 --trusted-proxies=127.0.0.1/32
+./bin/mcp-mexico \
+  --transport=http \
+  --port=8080 \
+  --public-url=https://mcp.open-mexico.com \
+  --trusted-proxies=127.0.0.1/32
 ```
 
 O con **Docker** (imagen multi-stage `distroless/static:nonroot` con `HEALTHCHECK` nativo):
 
 ```bash
 make docker-build
-docker run --rm -p 8080:8080 -e SENTRY_DSN="" mcp-mexico:dev
+docker run --rm -p 8080:8080 \
+  -e MCP_PUBLIC_URL="https://mcp.open-mexico.com" \
+  -e SENTRY_DSN="" \
+  mcp-mexico:dev
 ```
 
-Verificación rápida:
+*(Para pruebas locales en `http://localhost:8080`, omite `--public-url` / `MCP_PUBLIC_URL` y el servidor autodetectará el `Host` automáticamente).*
+
+Verificación local rápida:
 
 ```bash
 curl http://localhost:8080/healthz   # {"name":"mcp-mexico","status":"ok","version":"..."}
@@ -331,7 +417,7 @@ make dist
 | `--transport` | `stdio` | Env: `MCP_TRANSPORT`. Transporte MCP: `stdio` o `http`. |
 | `--host` | `""` | Env: `MCP_HOST`. Host/interfaz de escucha en modo `http` (vacío = todas). |
 | `--port` | `8080` | Env: `PORT`. Puerto de escucha en modo `http`. |
-| `--public-url` | `""` | Env: `MCP_PUBLIC_URL`. URL pública base para canonical, sitemap, `llms.txt` y snippets de instalación (vacío = autodetectar de forma segura). |
+| `--public-url` | `""` | Env: `MCP_PUBLIC_URL`. URL pública base para canonical, sitemap, `llms.txt` y snippets de instalación (ej. `https://mcp.open-mexico.com`; vacío = autodetectar de forma segura). |
 | `--format` | `toon` | Env: `MCP_FORMAT`. Formato de salida por defecto: `toon`, `json` o `markdown`. |
 | `--datamx-url` | `https://datamx.io` | Env: `DATAMX_BASE_URL`. Sobrescribe la URL base del portal `datamx` (validada fail-fast). |
 | `--portals` | `""` | Env: `MCP_PORTALS`. IDs de fuentes de datos abiertos a habilitar separados por coma (vacío = las 27 fuentes activas). |
@@ -536,8 +622,8 @@ En su cobertura actual, consume endpoints públicos de solo lectura de **CKAN v3
 
 - **¿Se agregarán más portales y fuentes de datos públicos de México?**
   Sí. La meta de `mcp-mexico` es que puedas consultar **todos los datos abiertos publicados en México desde un solo servidor MCP**. Las 27 fuentes actuales (16 CKAN v3, 3 DKAN, 3 GeoNode, 1 ArcGIS Hub, 1 OGC WFS, 1 Tesseract OLAP y 2 APIs REST OpenAPI) forman parte de un catálogo vivo al que se suman progresivamente nuevos portales y APIs públicas mexicanas sin cambiar tu configuración de cliente.
-- **¿Necesito una API key o cuenta para usar `mcp-mexico`?**
-  No. Las 27 fuentes configuradas por defecto son públicas y de solo lectura; solo requieres una cuenta externa si decides activar opcionalmente `SENTRY_DSN` para monitoreo.
+- **¿Necesito instalar algo, crear una cuenta o pedir una API key para usar `mcp-mexico`?**
+  No. Puedes conectarte directamente al servidor público oficial en `https://mcp.open-mexico.com/mcp` sin instalar nada ni registrarte. Las 27 fuentes configuradas por defecto son públicas y de solo lectura; solo requieres una cuenta externa si autohospedas y decides activar opcionalmente `SENTRY_DSN` para monitoreo.
 - **¿Qué formato de salida consume menos tokens en Claude, Cursor o ChatGPT?**
   `toon` (activo por defecto) serializa tablas y metadatos de forma más compacta que `json` o `markdown`, reduciendo el consumo de contexto del LLM.
 - **¿Puedo limitar el servidor a un subconjunto de portales?**
