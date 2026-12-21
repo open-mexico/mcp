@@ -4,7 +4,7 @@ Open-source instructions for AI coding agents working on **`mcp-mexico`**. Keep 
 
 ## Project Overview & Tech Stack
 
-- **Purpose:** Single, continuously expanding Go MCP (Model Context Protocol) server designed to let LLMs and AI agents discover and query **all public open data published in Mexico from one unified server**. New Mexican open-data portals and public APIs (federal, state, municipal, autonomous bodies, academic, and statistical sources beyond CKAN) are added incrementally via modular `ToolProvider`s; the current active catalog integrates 15 verified Mexican CKAN v3 portals (`datamx.io`, IMSS, CDMX, Nuevo León, Jalisco, SLP, Sonora, Veracruz, Xalapa, Coahuila, Quintana Roo, CentroGeo, UNISON, etc.) via federated search and automatic multi-portal resolution.
+- **Purpose:** Single, continuously expanding Go MCP (Model Context Protocol) server designed to let LLMs and AI agents discover and query **all public open data published in Mexico from one unified server**. New Mexican open-data portals and public APIs (federal, state, municipal, autonomous bodies, academic, and statistical sources beyond CKAN) are added incrementally via modular `ToolProvider`s; the current active catalog integrates 18 verified Mexican open-data portals (15 CKAN v3 + 3 DKAN: `datamx.io`, IMSS, CDMX, Nuevo León, Jalisco, SLP, Sonora, Veracruz, Xalapa, Coahuila, Quintana Roo, CentroGeo, UNISON, Puebla, Puebla Capital, and Zapopan) via federated search and automatic multi-portal resolution.
 - **Module:** `github.com/open-mexico/mcp-mexico`
 - **Language:** Go `1.27.5+` (MIT license)
 - **Direct Dependencies (minimal, zero web frameworks):**
@@ -68,7 +68,7 @@ internal/server/         MCP server setup, Sentry HTTP/tool tracing & panic reco
 internal/telemetry/      Optional Sentry SDK init, PII/header/query scrubbing, quota-safe upstream error classifier (sentry.go), concurrency-safe JSONL writer for local dev trace logs (devlog.go)
 internal/client/         Reusable HTTP GET client (TLS 1.2+, retries, singleflight coalescing, timeouts, redirect limits, SSRF-safe FetchPrefix, Sentry spans), entry+byte-bounded LRU+TTL cache (cache.go), cache telemetry (telemetry.go)
 internal/format/         Zero-dependency output formatters: toon (default), json, markdown
-internal/tools/          Shared MCP helpers (mcp_helpers.go), Unicode/URL prompt-injection sanitization (sanitize.go), and CKAN v3 provider (portals.go, ckan_models.go, ckan_render.go, ckan_provider.go, ckan_preview.go, ckan_resources.go)
+internal/tools/          Shared MCP helpers (mcp_helpers.go), Unicode/URL/HTML prompt-injection sanitization (sanitize.go), and federated CKAN v3 + DKAN 1/2 provider (portals.go, dkan.go, ckan_models.go, ckan_render.go, ckan_provider.go, ckan_preview.go, ckan_resources.go)
 scripts/smoke.py         Deterministic offline smoke test (stdio + HTTP 2025-11-25/2026-07-28 + --serve mock)
 ```
 
@@ -148,7 +148,7 @@ Package DAG: `internal/format` → none; `internal/client` → `sentry-go`; `int
 - Route all application logs strictly to `os.Stderr`.
 - Support `toon`, `json`, and `markdown` outputs in every new tool.
 - Update `README.md`, `AGENTS.md`, and `CHANGELOG.md` in the same change when flags, endpoints, or architecture change. Follow `SECURITY.md` and `CONTRIBUTING.md`.
-- Frame `mcp-mexico` in docs, tool descriptions, and server metadata as a **single unified, continuously expanding MCP server for all Mexican public open data** — present currently integrated portals (e.g., the 15 CKAN v3 portals) as the active catalog in progress, never as a closed scope.
+- Frame `mcp-mexico` in docs, tool descriptions, and server metadata as a **single unified, continuously expanding MCP server for all Mexican public open data** — present currently integrated portals (e.g., the 18 CKAN v3 + DKAN portals) as the active catalog in progress, never as a closed scope.
 
 ### Ask First
 - Adding any new external dependency to `go.mod`.

@@ -3,10 +3,10 @@
 [![Go Version](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)](go.mod)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![MCP Protocol](https://img.shields.io/badge/MCP-2025--11--25%20%7C%202026--07--28-6B46C1)](https://modelcontextprotocol.io)
-[![CKAN Portals](https://img.shields.io/badge/Fuentes%20activas-15%20portales%20CKAN%20v3%20%28en%20expansi%C3%B3n%29-16A34A)](#fuente-de-datos)
+[![Portals](https://img.shields.io/badge/Fuentes%20activas-18%20portales%20CKAN%20v3%20%2B%20DKAN%20%28en%20expansi%C3%B3n%29-16A34A)](#fuente-de-datos)
 [![Transports](https://img.shields.io/badge/Transports-stdio%20%7C%20Streamable%20HTTP-0F766E)](#cómo-usar)
 
-> **Un solo servidor MCP para consultar todos los datos abiertos publicados en México.** Conecta asistentes de IA y LLMs (Claude Desktop, Cursor, VS Code y clientes HTTP) con un catálogo vivo y en expansión continua de portales públicos mexicanos —comenzando con **15 portales CKAN v3 verificados**— mediante el estándar **Model Context Protocol (MCP)**.
+> **Un solo servidor MCP para consultar todos los datos abiertos publicados en México.** Conecta asistentes de IA y LLMs (Claude Desktop, Cursor, VS Code y clientes HTTP) con un catálogo vivo y en expansión continua de portales públicos mexicanos —actualmente **18 portales verificados (15 CKAN v3 y 3 DKAN)**— mediante el estándar **Model Context Protocol (MCP)**.
 
 ## Índice
 
@@ -24,7 +24,7 @@
 
 ## Abstract
 
-**`mcp-mexico`** is an open-source, production-hardened **Model Context Protocol (MCP)** server written in **Go 1.27+** designed to serve as a **single unified entry point to discover and query all public open data published across Mexico** from Large Language Models (LLMs) and AI agents (Claude Desktop, Cursor, VS Code, and remote HTTP clients). Rather than configuring separate integrations for every government portal, `mcp-mexico` continuously expands its catalog through modular `ToolProvider` integrations across federal, state, municipal, autonomous, and academic open-data sites. Built with minimal dependencies on the official [`github.com/modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk), its current active catalog already provides **federated parallel search**, automatic multi-portal dataset resolution, and bounded tabular resource previews (`DataStore`, `CSV`, `TSV`, `JSON`, `GeoJSON`) across **15 verified Mexican CKAN v3 portals** (`datamx.io`, IMSS, CDMX, Nuevo León, Jalisco, San Luis Potosí, Sonora, Coahuila, Quintana Roo, Veracruz, Xalapa, CentroGeo, and UNISON). The server supports dual transports (**`stdio`** and stateless **Streamable HTTP** compatible with MCP `2025-11-25` and `2026-07-28`), token-efficient **`TOON`**, `JSON`, and `Markdown` outputs, opt-in PII-scrubbed Sentry observability, and defense-in-depth protections against SSRF, HTTP DoS, CSRF/Origin abuse, and indirect prompt injection.
+**`mcp-mexico`** is an open-source, production-hardened **Model Context Protocol (MCP)** server written in **Go 1.27+** designed to serve as a **single unified entry point to discover and query all public open data published across Mexico** from Large Language Models (LLMs) and AI agents (Claude Desktop, Cursor, VS Code, and remote HTTP clients). Rather than configuring separate integrations for every government portal, `mcp-mexico` continuously expands its catalog through modular `ToolProvider` integrations across federal, state, municipal, autonomous, and academic open-data sites. Built with minimal dependencies on the official [`github.com/modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk), its current active catalog already provides **federated parallel search**, automatic multi-portal dataset resolution, and bounded tabular resource previews (`DataStore`, `CSV`, `TSV`, `JSON`, `GeoJSON`) across **18 verified Mexican open-data portals (15 CKAN v3 + 3 DKAN)** (`datamx.io`, IMSS, CDMX, Nuevo León, Jalisco, San Luis Potosí, Sonora, Coahuila, Quintana Roo, Veracruz, Xalapa, CentroGeo, UNISON, Puebla, Puebla Capital, and Zapopan). The server supports dual transports (**`stdio`** and stateless **Streamable HTTP** compatible with MCP `2025-11-25` and `2026-07-28`), token-efficient **`TOON`**, `JSON`, and `Markdown` outputs, opt-in PII-scrubbed Sentry observability, and defense-in-depth protections against SSRF, HTTP DoS, CSRF/Origin abuse, and indirect prompt injection.
 
 ---
 
@@ -32,7 +32,7 @@
 
 **`mcp-mexico`** es un servidor **MCP (Model Context Protocol)** de código abierto escrito en **Go** concebido para **consultar todos los datos abiertos de México desde un solo servidor**. Permite a agentes de inteligencia artificial y modelos de lenguaje descubrir, consultar y previsualizar información pública publicada por instituciones mexicanas en tiempo real, sin configurar múltiples servidores ni hacer scraping manual por cada sitio.
 
-A través de una arquitectura modular, el servidor va incorporando progresivamente distintos portales y APIs públicas del país (nacionales, federales, estatales, municipales, organismos autónomos y académicos) para que con un mismo MCP se pueda conocer todo lo publicado oficialmente. En su etapa actual integra **15 portales públicos mexicanos compatibles con CKAN v3**, manteniendo una base minimalista sin frameworks web externos y solo tres dependencias directas: [`github.com/modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk), [`github.com/google/jsonschema-go`](https://github.com/google/jsonschema-go) y observabilidad opcional con [`github.com/getsentry/sentry-go`](https://github.com/getsentry/sentry-go).
+A través de una arquitectura modular, el servidor va incorporando progresivamente distintos portales y APIs públicas del país (nacionales, federales, estatales, municipales, organismos autónomos y académicos) para que con un mismo MCP se pueda conocer todo lo publicado oficialmente. En su etapa actual integra **18 portales públicos mexicanos (15 CKAN v3 y 3 DKAN)**, manteniendo una base minimalista sin frameworks web externos y solo tres dependencias directas: [`github.com/modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk), [`github.com/google/jsonschema-go`](https://github.com/google/jsonschema-go) y observabilidad opcional con [`github.com/getsentry/sentry-go`](https://github.com/getsentry/sentry-go).
 
 ### Ficha técnica rápida
 
@@ -41,7 +41,7 @@ A través de una arquitectura modular, el servidor va incorporando progresivamen
 | **Lenguaje** | Go `1.27+` (binario estático, imagen Docker `distroless/static` non-root) |
 | **Protocolo** | Model Context Protocol (`2025-03-26`, `2025-11-25` y `2026-07-28` sessionless) |
 | **Transportes** | `stdio` (local por defecto) y Streamable HTTP stateless (`/mcp`, `/healthz`, `/readyz`) |
-| **Fuentes activas** | 15 portales CKAN v3 integrados actualmente *(catálogo vivo en expansión continua hacia todos los portales públicos de México)* |
+| **Fuentes activas** | 18 portales integrados actualmente (15 CKAN v3 + 3 DKAN) *(catálogo vivo en expansión continua hacia todos los portales públicos de México)* |
 | **Herramientas MCP** | `listar_portales`, `buscar_conjuntos_datos`, `obtener_conjunto_datos`, `previsualizar_recurso` |
 | **Formatos de salida** | `toon` (por defecto, compacto para LLMs), `json` y `markdown` |
 | **Observabilidad** | Sentry opt-in (`SENTRY_DSN`) sin PII; sin `/metrics` ni `/debug/pprof/` |
@@ -79,11 +79,13 @@ A través de una arquitectura modular, el servidor va incorporando progresivamen
 │   └── tools/
 │       ├── mcp_helpers.go      # Registro genérico registerTool[In,Out], schemas, anotaciones, progreso y errores
 │       ├── sanitize.go         # Sanitización Unicode/URL anti-prompt-injection y utilidades de formato
-│       ├── portals.go          # Catálogo de los 15 portales CKAN v3 y renderizado de listar_portales
+│       ├── portals.go          # Catálogo de los 18 portales (15 CKAN v3 + 3 DKAN) y renderizado de listar_portales
+│       ├── dkan.go             # Adaptadores DKAN 2 (API v1) y DKAN 1 (Drupal 7) para búsqueda, detalle y DataStore
+│       ├── dkan_test.go        # Pruebas unitarias DKAN 1/2 y búsqueda federada mixta
 │       ├── ckan_models.go      # Estructuras JSON CKAN, flexSize, aliases de formato y errores CKAN
 │       ├── ckan_render.go      # Renderizado TOON / JSON / Markdown para búsqueda y detalle
-│       ├── ckan_provider.go    # Proveedor federado CKAN, validación Solr y resolución multi-portal
-│       ├── ckan_preview.go     # Vista previa acotada (DataStore/CSV/TSV/JSON/GeoJSON)
+│       ├── ckan_provider.go    # Proveedor federado CKAN/DKAN, validación Solr y resolución multi-portal
+│       ├── ckan_preview.go     # Vista previa acotada (DataStore CKAN/DKAN, CSV/TSV/JSON/GeoJSON)
 │       └── ckan_resources.go   # Recursos (mexico://...), prompts, Complete por Ref y política de caché
 ├── scripts/
 │   └── smoke.py                # Smoke test offline (stdio + HTTP 2025-11-25/2026-07-28 + --serve mock)
@@ -103,7 +105,7 @@ El objetivo central de **`mcp-mexico`** es permitir **consultar todos los datos 
 
 En concreto, el proyecto busca:
 
-1. **Concentrar todos los datos públicos de México en un único MCP:** sumar continuamente portales nacionales, federales, estatales, municipales, organismos autónomos, estadísticos y académicos (comenzando hoy con 15 portales CKAN v3 federados y ampliando la cobertura hacia nuevas plataformas y APIs públicas).
+1. **Concentrar todos los datos públicos de México en un único MCP:** sumar continuamente portales nacionales, federales, estatales, municipales, organismos autónomos, estadísticos y académicos (integrando hoy 18 portales CKAN v3 y DKAN federados y ampliando la cobertura hacia nuevas plataformas y APIs públicas).
 2. **Optimizar el consumo por LLMs:** reducir el gasto de tokens y el ruido estructural mediante el formato compacto **`TOON`** (con soporte nativo para `JSON` y `Markdown`) y vistas previas tabulares acotadas.
 3. **Garantizar seguridad por defecto en producción:** proteger al operador y al modelo frente a SSRF, inyección de prompts indirecta en metadatos públicos, ataques DoS/CSRF y fugas de PII.
 4. **Servir como base auditable y extensible:** mantener una arquitectura limpia en Go con dependencias mínimas (`server.ToolProvider`) que facilite incorporar nuevas fuentes oficiales de México (como INEGI, Banxico, datos.gob.mx u otros catálogos estatales y municipales) sin cambiar el flujo del usuario final.
@@ -113,7 +115,7 @@ En concreto, el proyecto busca:
 ## Características
 
 ### Búsqueda federada y auto-resolución multi-portal
-- **Consulta en paralelo (*best-effort*):** `buscar_conjuntos_datos` consulta simultáneamente los 15 portales activos con intercalado *round-robin*, `conteo_por_portal` y reporte sanitizado de `errores_portales` si algún portal falla, o permite enfocar un solo portal con paginación exacta.
+- **Consulta en paralelo (*best-effort*):** `buscar_conjuntos_datos` consulta simultáneamente los 18 portales activos (CKAN v3 y DKAN) con intercalado *round-robin*, `conteo_por_portal` y reporte sanitizado de `errores_portales` si algún portal falla, o permite enfocar un solo portal con paginación exacta.
 - **Auto-resolución automática:** `obtener_conjunto_datos` y `previsualizar_recurso` resuelven automáticamente el portal propietario en paralelo (cancelando el resto al primer acierto) cuando se omite el parámetro `portal`.
 
 ### Transporte dual y protocolo MCP 2026+
@@ -142,38 +144,42 @@ En concreto, el proyecto busca:
 
 `mcp-mexico` sigue un **modelo de catálogo incremental**: su propósito es integrar progresivamente los distintos sitios y APIs de datos públicos de México dentro del mismo servidor MCP (incluyendo futuros providers para instituciones estadísticas, financieras, federales, estatales, municipales y organismos autónomos como INEGI, Banxico u otros portales públicos) para que el usuario siempre acceda a más datos sin cambiar de servidor.
 
-En su cobertura actual, consume endpoints públicos de solo lectura de la API **CKAN v3** (`package_search`, `package_show`, `resource_show`, `datastore_search` y `status_show`) y permite previsualizar recursos en formato **DataStore**, **CSV**, **TSV**, **JSON** y **GeoJSON**.
+En su cobertura actual, consume endpoints públicos de solo lectura de **CKAN v3** (`package_search`, `package_show`, `resource_show`, `datastore_search` y `status_show`), **DKAN 2.x** (`/api/1/search`, `/api/1/metastore/schemas/dataset/items/{id}`, `/api/1/metastore/schemas/distribution/items/{id}` y `/api/1/datastore/query/{id}`) y **DKAN 1.x** (`current_package_list_with_resources`, `package_show`, `resource_show` y `/api/action/datastore/search.json`), y permite previsualizar recursos en formato **DataStore**, **CSV**, **TSV**, **JSON** y **GeoJSON**.
 
-### Catálogo integrado actualmente (15 portales CKAN v3)
+### Catálogo integrado actualmente (18 portales: 15 CKAN v3 + 3 DKAN)
 
-| ID (`portal`) | Nombre | Ámbito | Entidad | URL base CKAN |
-| :--- | :--- | :--- | :--- | :--- |
-| `datamx` | Datamx.io | Nacional | Nacional | `https://datamx.io` |
-| `imss` | IMSS — Portal de Datos Abiertos | Federal | Nacional | `https://datos.imss.gob.mx` |
-| `cdmx` | Portal de Datos Abiertos CDMX | Estatal | Ciudad de México | `https://datos.cdmx.gob.mx` |
-| `ciudadanos_cdmx` | Datos Ciudadanos CDMX | Estatal | Ciudad de México | `https://datos.ciudadanos.cdmx.gob.mx` |
-| `infocdmx` | INFO CDMX — Datos Abiertos de Transparencia | Estatal | Ciudad de México | `https://datosabiertos.infocdmx.org.mx` |
-| `coahuila` | Datos Abiertos Coahuila (SEFIR) | Estatal | Coahuila | `https://datosabiertos.sefircoahuila.gob.mx` |
-| `jalisco` | IIEG Jalisco — Plataforma de Datos Abiertos | Estatal | Jalisco | `https://iieg.jalisco.gob.mx/datos-abiertos` |
-| `nl` | Catálogo de Datos Abiertos de Nuevo León | Estatal | Nuevo León | `https://catalogodatos.nl.gob.mx` |
-| `qroo` | Datos Abiertos Quintana Roo | Estatal | Quintana Roo | `http://datos.qroo.gob.mx` *(HTTP)* |
-| `slp` | Datos Abiertos San Luis Potosí | Estatal | San Luis Potosí | `https://datos.slp.gob.mx` |
-| `sonora` | Datos Abiertos Sonora | Estatal | Sonora | `https://datos.sonora.gob.mx` *(health check vía `package_search?rows=0`)* |
-| `veracruz_mun` | Datos Abiertos Municipio de Veracruz | Municipal | Veracruz (Municipio) | `https://datos.veracruzmunicipio.gob.mx` |
-| `xalapa` | Datos Abiertos Ayuntamiento de Xalapa | Municipal | Xalapa, Veracruz | `https://datosabiertos.xalapa.gob.mx` |
-| `observatoriogeo` | Repositorio del Observatorio Metropolitano CentroGeo | Académico | Nacional (CentroGeo) | `https://repositorio.observatoriogeo.mx` |
-| `unison` | Observatorio Tecnológico Mar de Cortés (UNISON) | Académico | Sonora (UNISON) | `https://ot-fmc.unison.mx` |
+| ID (`portal`) | Nombre | Plataforma | Ámbito | Entidad | URL base |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `datamx` | Datamx.io | `ckan` | Nacional | Nacional | `https://datamx.io` |
+| `imss` | IMSS — Portal de Datos Abiertos | `ckan` | Federal | Nacional | `https://datos.imss.gob.mx` |
+| `cdmx` | Portal de Datos Abiertos CDMX | `ckan` | Estatal | Ciudad de México | `https://datos.cdmx.gob.mx` |
+| `ciudadanos_cdmx` | Datos Ciudadanos CDMX | `ckan` | Estatal | Ciudad de México | `https://datos.ciudadanos.cdmx.gob.mx` |
+| `infocdmx` | INFO CDMX — Datos Abiertos de Transparencia | `ckan` | Estatal | Ciudad de México | `https://datosabiertos.infocdmx.org.mx` |
+| `coahuila` | Datos Abiertos Coahuila (SEFIR) | `ckan` | Estatal | Coahuila | `https://datosabiertos.sefircoahuila.gob.mx` |
+| `jalisco` | IIEG Jalisco — Plataforma de Datos Abiertos | `ckan` | Estatal | Jalisco | `https://iieg.jalisco.gob.mx/datos-abiertos` |
+| `nl` | Catálogo de Datos Abiertos de Nuevo León | `ckan` | Estatal | Nuevo León | `https://catalogodatos.nl.gob.mx` |
+| `qroo` | Datos Abiertos Quintana Roo | `ckan` | Estatal | Quintana Roo | `http://datos.qroo.gob.mx` *(HTTP)* |
+| `slp` | Datos Abiertos San Luis Potosí | `ckan` | Estatal | San Luis Potosí | `https://datos.slp.gob.mx` |
+| `sonora` | Datos Abiertos Sonora | `ckan` | Estatal | Sonora | `https://datos.sonora.gob.mx` *(health check vía `package_search?rows=0`)* |
+| `veracruz_mun` | Datos Abiertos Municipio de Veracruz | `ckan` | Municipal | Veracruz (Municipio) | `https://datos.veracruzmunicipio.gob.mx` |
+| `xalapa` | Datos Abiertos Ayuntamiento de Xalapa | `ckan` | Municipal | Xalapa, Veracruz | `https://datosabiertos.xalapa.gob.mx` |
+| `observatoriogeo` | Repositorio del Observatorio Metropolitano CentroGeo | `ckan` | Académico | Nacional (CentroGeo) | `https://repositorio.observatoriogeo.mx` |
+| `unison` | Observatorio Tecnológico Mar de Cortés (UNISON) | `ckan` | Académico | Sonora (UNISON) | `https://ot-fmc.unison.mx` |
+| `puebla` | Datos Abiertos Puebla | `dkan2` | Estatal | Puebla | `https://datosabiertos.puebla.gob.mx` |
+| `puebla_capital` | Datos Abiertos Puebla Capital | `dkan2` | Municipal | Puebla, Puebla | `https://datos.pueblacapital.gob.mx` |
+| `zapopan` | Datos Abiertos Zapopan | `dkan1` | Municipal | Zapopan, Jalisco | `https://datos.zapopan.gob.mx` |
 
 > **URLs evaluadas y excluidas del catálogo:**
 > - `https://transformaciondigital.sonora.gob.mx/direcciones/analisis-de-datos-y-estadistica`: no es un servidor CKAN independiente; incrusta un `<iframe src="https://datos.sonora.gob.mx/">` (ya cubierto por `sonora`).
 > - `https://indicadores.cdmx.gob.mx/`: omite el certificado TLS intermedio (*GoDaddy Secure Certificate Authority - G2*), por lo que clientes con validación TLS estricta lo rechazan; se omite hasta que el upstream corrija su cadena TLS.
+> - `https://datos.guadalajara.gob.mx/`: actualmente redirige a `https://declaracion.guadalajara.gob.mx/login` y devuelve `404 Not Found` en todos los endpoints CKAN v3, DKAN 1/2 y DCAT (`/data.json`); se omite hasta que el municipio restablezca una API pública.
 
 ---
 
 ## Palabras clave
 
-- **Español (Datos Abiertos y MCP):** todos los datos abiertos de México, un solo servidor MCP, catálogo unificado de datos públicos de México, servidor MCP México, datos abiertos México, Model Context Protocol español, API CKAN v3 México, búsqueda federada datos públicos, datamx.io, datos abiertos IMSS, datos abiertos CDMX, INFO CDMX, IIEG Jalisco, Nuevo León, Sonora, San Luis Potosí, Coahuila, Quintana Roo, Veracruz, Xalapa, CentroGeo, UNISON, gobierno abierto, transparencia, tecnología cívica, agentes de IA, Claude Desktop, Cursor, VS Code, formato TOON.
-- **English (AI Agents & Engineering):** all Mexico open data single MCP server, unified Mexican public data gateway, Mexico open data MCP server, Model Context Protocol Go server, Mexican government open data API, CKAN v3 federated search, LLM tools for public data, stateless Streamable HTTP MCP, stdio MCP server, Go 1.27, SSRF protection, indirect prompt injection defense, civic tech Mexico, TOON format.
+- **Español (Datos Abiertos y MCP):** todos los datos abiertos de México, un solo servidor MCP, catálogo unificado de datos públicos de México, servidor MCP México, datos abiertos México, Model Context Protocol español, API CKAN v3 México, API DKAN México, búsqueda federada datos públicos, datamx.io, datos abiertos IMSS, datos abiertos CDMX, INFO CDMX, IIEG Jalisco, Nuevo León, Sonora, San Luis Potosí, Coahuila, Quintana Roo, Puebla, Puebla Capital, Zapopan, Veracruz, Xalapa, CentroGeo, UNISON, gobierno abierto, transparencia, tecnología cívica, agentes de IA, Claude Desktop, Cursor, VS Code, formato TOON.
+- **English (AI Agents & Engineering):** all Mexico open data single MCP server, unified Mexican public data gateway, Mexico open data MCP server, Model Context Protocol Go server, Mexican government open data API, CKAN v3 DKAN federated search, LLM tools for public data, stateless Streamable HTTP MCP, stdio MCP server, Go 1.27, SSRF protection, indirect prompt injection defense, civic tech Mexico, TOON format.
 
 ---
 
@@ -373,7 +379,7 @@ Consulta `GET /api/3/action/resource_show?id=<recurso_id>` (con auto-resolución
 | `--port` | `8080` | Env: `PORT`. Puerto de escucha en modo `http`. |
 | `--format` | `toon` | Env: `MCP_FORMAT`. Formato de salida por defecto: `toon`, `json` o `markdown`. |
 | `--datamx-url` | `https://datamx.io` | Env: `DATAMX_BASE_URL`. Sobrescribe la URL base del portal `datamx` (validada fail-fast). |
-| `--portals` | `""` | Env: `MCP_PORTALS`. IDs de portales CKAN a habilitar separados por coma (vacío = los 15 portales). |
+| `--portals` | `""` | Env: `MCP_PORTALS`. IDs de portales de datos abiertos (CKAN/DKAN) a habilitar separados por coma (vacío = los 18 portales). |
 | `--federated-timeout` | `8s` | Timeout máximo para búsquedas y resoluciones federadas en múltiples portales. |
 | `--http-timeout` | `15s` | Timeout por petición HTTP hacia APIs públicas (no se reintenta). |
 | `--http-retries` | `3` | Número máximo de intentos HTTP ante errores transitorios. |
@@ -396,9 +402,9 @@ Consulta `GET /api/3/action/resource_show?id=<recurso_id>` (con auto-resolución
 ### Preguntas frecuentes (FAQ)
 
 - **¿Se agregarán más portales y fuentes de datos públicos de México?**
-  Sí. La meta de `mcp-mexico` es que puedas consultar **todos los datos abiertos publicados en México desde un solo servidor MCP**. Los 15 portales CKAN v3 actuales son la cobertura inicial; el proyecto está diseñado para incorporar progresivamente nuevos portales CKAN y nuevas APIs públicas mexicanas sin cambiar tu configuración de cliente.
+  Sí. La meta de `mcp-mexico` es que puedas consultar **todos los datos abiertos publicados en México desde un solo servidor MCP**. Los 18 portales actuales (15 CKAN v3 y 3 DKAN) son parte del catálogo vivo; el proyecto está diseñado para incorporar progresivamente nuevos portales y APIs públicas mexicanas sin cambiar tu configuración de cliente.
 - **¿Necesito una API key para usar `mcp-mexico`?**
-  No. Los 15 portales CKAN v3 configurados son públicos y de solo lectura; solo requieres una cuenta externa si decides activar opcionalmente `SENTRY_DSN` para monitoreo.
+  No. Los 18 portales configurados (CKAN v3 y DKAN) son públicos y de solo lectura; solo requieres una cuenta externa si decides activar opcionalmente `SENTRY_DSN` para monitoreo.
 - **¿Qué formato de salida consume menos tokens en Claude, Cursor o ChatGPT?**
   `toon` (activo por defecto) serializa tablas y metadatos de forma más compacta que `json` o `markdown`, reduciendo el consumo de contexto del LLM.
 - **¿Puedo limitar el servidor a un subconjunto de portales?**
