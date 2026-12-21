@@ -169,11 +169,11 @@ func TestLandingPageSEOAEOWebMCPAndStrictCSP(t *testing.T) {
 		t.Errorf("landing HTML must use canonical repo URL https://github.com/open-mexico/mcp, not /mcp-mexico")
 	}
 
-	// Verify header contains author attribution.
+	// Verify header contains Open México attribution.
 	headerRe := regexp.MustCompile(`(?s)<header class="site-header">(.*?)</header>`)
 	headerMatch := headerRe.FindStringSubmatch(body)
-	if len(headerMatch) != 2 || !strings.Contains(headerMatch[1], "Arturo Ortega") || !strings.Contains(headerMatch[1], "@macarthuror") {
-		t.Fatalf("expected author Arturo Ortega (@macarthuror) in <header>")
+	if len(headerMatch) != 2 || !strings.Contains(headerMatch[1], "Open México") {
+		t.Fatalf("expected Open México attribution in <header>")
 	}
 
 	// Verify hero omits raw version/commit hash clutter for everyday users.
