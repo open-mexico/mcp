@@ -24,7 +24,7 @@
 
 ## Abstract
 
-**`mcp-mexico`** is an open-source, production-hardened **Model Context Protocol (MCP)** server written in **Go 1.27+** designed to serve as a **single unified entry point to discover and query all public open data published across Mexico** from Large Language Models (LLMs) and AI agents (Claude Desktop, Cursor, VS Code, and remote HTTP clients). Rather than configuring separate integrations for every government portal, `mcp-mexico` continuously expands its catalog through modular `ToolProvider` integrations across federal, state, municipal, autonomous, and academic open-data sites. Built with minimal dependencies on the official [`github.com/modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk), its current active catalog already provides **federated parallel search**, automatic multi-portal dataset resolution, and bounded tabular resource previews (`DataStore`, `CSV`, `TSV`, `JSON`, `GeoJSON`) across **18 verified Mexican open-data portals (15 CKAN v3 + 3 DKAN)** (`datamx.io`, IMSS, CDMX, Nuevo León, Jalisco, San Luis Potosí, Sonora, Coahuila, Quintana Roo, Veracruz, Xalapa, CentroGeo, UNISON, Puebla, Puebla Capital, and Zapopan). The server supports dual transports (**`stdio`** and stateless **Streamable HTTP** compatible with MCP `2025-11-25` and `2026-07-28`), token-efficient **`TOON`**, `JSON`, and `Markdown` outputs, opt-in PII-scrubbed Sentry observability, and defense-in-depth protections against SSRF, HTTP DoS, CSRF/Origin abuse, and indirect prompt injection.
+**`mcp-mexico`** is an open-source, production-hardened **Model Context Protocol (MCP)** server written in **Go 1.27+** designed to serve as a **single unified entry point to discover and query all public open data published across Mexico** from Large Language Models (LLMs) and AI agents (Claude Desktop, Cursor, VS Code, and remote HTTP clients). Rather than configuring separate integrations for every government portal, `mcp-mexico` continuously expands its catalog through modular `ToolProvider` integrations across federal, state, municipal, autonomous, and academic open-data sites. Built with minimal dependencies on the official [`github.com/modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk), its current active catalog provides **federated parallel search** (with opaque cursor pagination, k-way sorting, and facets), institution discovery, automatic multi-portal dataset resolution, tabular filtering/projection/deduplication, statistical column profiling, and bounded resource previews (`DataStore`, `CSV`, `TSV`, `JSON`, `GeoJSON`, `XLSX`, `ZIP`, with automatic `Windows-1252`/`UTF-16` → `UTF-8` transcoding) across **18 verified Mexican open-data portals (15 CKAN v3 + 3 DKAN)** (`datamx.io`, IMSS, CDMX, Nuevo León, Jalisco, San Luis Potosí, Sonora, Coahuila, Quintana Roo, Veracruz, Xalapa, CentroGeo, UNISON, Puebla, Puebla Capital, and Zapopan). The server supports dual transports (**`stdio`** and stateless **Streamable HTTP** compatible with MCP `2025-11-25` and `2026-07-28`), token-efficient **`TOON`**, `JSON`, and `Markdown` outputs, opt-in PII-scrubbed Sentry observability, and defense-in-depth protections against SSRF, HTTP DoS, CSRF/Origin abuse, and indirect prompt injection.
 
 ---
 
@@ -42,7 +42,8 @@ A través de una arquitectura modular, el servidor va incorporando progresivamen
 | **Protocolo** | Model Context Protocol (`2025-03-26`, `2025-11-25` y `2026-07-28` sessionless) |
 | **Transportes** | `stdio` (local por defecto) y Streamable HTTP stateless (`/mcp`, `/healthz`, `/readyz`) |
 | **Fuentes activas** | 18 portales integrados actualmente (15 CKAN v3 + 3 DKAN) *(catálogo vivo en expansión continua hacia todos los portales públicos de México)* |
-| **Herramientas MCP** | `listar_portales`, `buscar_conjuntos_datos`, `obtener_conjunto_datos`, `previsualizar_recurso` |
+| **Herramientas MCP** | `listar_portales`, `buscar_conjuntos_datos`, `listar_organizaciones`, `obtener_conjunto_datos`, `previsualizar_recurso`, `consultar_datos`, `resumir_recurso` |
+| **Formatos tabulares** | `DataStore` (CKAN/DKAN), `CSV`, `TSV`, `JSON`, `GeoJSON`, `XLSX` y `ZIP` (transcodificación automática `Windows-1252` / `UTF-16` → `UTF-8`) |
 | **Formatos de salida** | `toon` (por defecto, compacto para LLMs), `json` y `markdown` |
 | **Observabilidad** | Sentry opt-in (`SENTRY_DSN`) sin PII; sin `/metrics` ni `/debug/pprof/` |
 | **Licencia** | MIT |
@@ -70,25 +71,33 @@ A través de una arquitectura modular, el servidor va incorporando progresivamen
 │   │   ├── markdown.go         # Utilidades de renderizado Markdown
 │   │   └── toon.go             # Codificador TOON sin dependencias externas
 │   ├── server/
-│   │   ├── landing.go          # Página raíz (/), /app.js, /favicon.svg, /logo.png, /og-image.jpeg, /llms.txt, /robots.txt, /sitemap.xml
-│   │   ├── middleware.go       # Rate limiter LRU+IPv6/64, TrustedProxies, CORS, concurrencia, headers
-│   │   ├── server.go           # Servidor MCP, Sentry tracing/recovery, hooks multi-proveedor, /healthz, /readyz
+│   │   ├── http.go             # Router Streamable HTTP, deadline de lectura del body, protección Host/rebinding y apagado con drenado
+│   │   ├── landing.go          # Página raíz (/) memoizada + gzip, /app.js, /favicon.svg, /logo.png, /og-image.jpeg, /llms.txt, /robots.txt, /sitemap.xml
+│   │   ├── middleware.go       # Rate limiter LRU+IPv6/64, TrustedProxies multi-XFF, CORS/Origin, concurrencia, headers
+│   │   ├── observability.go    # Spans Sentry de baja cardinalidad, recuperación de panics y trazas JSONL por método MCP
+│   │   ├── readiness.go        # Endpoints /healthz y /readyz con caché/coalescing de 5s y contexto desacoplado
+│   │   ├── server.go           # Configuración del servidor MCP, capabilities explícitas y hooks multi-proveedor
 │   │   ├── stdio.go            # Transporte stdio con drenado EOF y MaxLineLength acotado
 │   │   └── web/                # Assets embebidos: landing.html, landing.css, landing.js, favicon.svg, open-mexico-logo.png, open-mexico-og.jpeg
 │   ├── telemetry/
-│   │   ├── devlog.go           # Escritor JSONL concurrente-seguro para trazas locales de desarrollo
-│   │   └── sentry.go           # Inicialización Sentry, scrubbing de PII y filtrado de errores
+│   │   ├── devlog.go           # Escritor JSONL concurrente-seguro (0600 + rotación de 64 MiB) para trazas locales
+│   │   └── sentry.go           # Inicialización Sentry, scrubbing recursivo de PII y clasificador multi-error
 │   └── tools/
+│       ├── adapter.go          # Interfaz unificada catalogAdapter (CKAN v3, DKAN 2 y DKAN 1 con caché de índice TTL)
 │       ├── mcp_helpers.go      # Registro genérico registerTool[In,Out], schemas, anotaciones, progreso y errores
-│       ├── sanitize.go         # Sanitización Unicode/URL anti-prompt-injection y utilidades de formato
+│       ├── sanitize.go         # Sanitización Unicode Cf/URL/HTML y transcodificación Windows-1252/UTF-16 -> UTF-8
 │       ├── portals.go          # Catálogo de los 18 portales (15 CKAN v3 + 3 DKAN) y renderizado de listar_portales
 │       ├── dkan.go             # Adaptadores DKAN 2 (API v1) y DKAN 1 (Drupal 7) para búsqueda, detalle y DataStore
 │       ├── dkan_test.go        # Pruebas unitarias DKAN 1/2 y búsqueda federada mixta
-│       ├── ckan_models.go      # Estructuras JSON CKAN, flexSize, aliases de formato y errores CKAN
-│       ├── ckan_render.go      # Renderizado TOON / JSON / Markdown para búsqueda y detalle
-│       ├── ckan_provider.go    # Proveedor federado CKAN/DKAN, validación Solr y resolución multi-portal
-│       ├── ckan_preview.go     # Vista previa acotada (DataStore CKAN/DKAN, CSV/TSV/JSON/GeoJSON)
-│       └── ckan_resources.go   # Recursos (mexico://...), prompts, Complete por Ref y política de caché
+│       ├── ckan_models.go      # Estructuras JSON CKAN, flexSize, aliases de formato y extracción de errores 4xx/409
+│       ├── ckan_render.go      # Renderizado TOON / JSON / Markdown para búsqueda, facetas y detalle
+│       ├── ckan_provider.go    # Proveedor federado CKAN/DKAN, cursores, k-way merge, filtros y resolución multi-portal
+│       ├── ckan_tabular.go     # Lector tabular directo acotado para CSV, TSV, JSON, GeoJSON, XLSX y ZIP
+│       ├── ckan_preview.go     # Vista previa acotada con fallback automático DataStore -> archivo directo
+│       ├── ckan_orgs.go        # Herramienta listar_organizaciones (descubrimiento de dependencias publicadoras)
+│       ├── ckan_query.go       # Herramienta consultar_datos (filtrado, proyección, ordenamiento y valores distintos)
+│       ├── ckan_summary.go     # Herramienta resumir_recurso (perfilado de tipos, nulos, rangos, promedio y top valores)
+│       └── ckan_resources.go   # Recursos (mexico://...), 3 prompts guiados, Complete por Ref y política de caché
 ├── scripts/
 │   └── smoke.py                # Smoke test offline (stdio + HTTP 2025-11-25/2026-07-28 + --serve mock)
 ├── .dockerignore
@@ -116,19 +125,20 @@ En concreto, el proyecto busca:
 
 ## Características
 
-### Búsqueda federada y auto-resolución multi-portal
-- **Consulta en paralelo (*best-effort*):** `buscar_conjuntos_datos` consulta simultáneamente los 18 portales activos (CKAN v3 y DKAN) con intercalado *round-robin*, `conteo_por_portal` y reporte sanitizado de `errores_portales` si algún portal falla, o permite enfocar un solo portal con paginación exacta.
-- **Auto-resolución automática:** `obtener_conjunto_datos` y `previsualizar_recurso` resuelven automáticamente el portal propietario en paralelo (cancelando el resto al primer acierto) cuando se omite el parámetro `portal`.
+### Búsqueda federada, descubrimiento institucional y análisis tabular
+- **Consulta en paralelo (*best-effort*) con cursores y facetas:** `buscar_conjuntos_datos` consulta simultáneamente los 18 portales activos (o filtra por `ambito`, `formato_recurso` y rango de fechas `modificado_desde`/`modificado_hasta`) con ordenamiento federado *k-way* o intercalado *round-robin*, paginación multi-página mediante `cursor`/`siguiente_cursor`, `incluir_facetas`, `conteo_por_portal` y reporte sanitizado de `errores_portales`.
+- **Descubrimiento y auto-resolución:** `listar_organizaciones` descubre instituciones publicadoras y sus slugs (`organizacion_id`); `obtener_conjunto_datos`, `previsualizar_recurso`, `consultar_datos` y `resumir_recurso` aceptan IDs globales `portal:id` o resuelven automáticamente el portal propietario en paralelo.
+- **Análisis cuantitativo sin salir de MCP:** `consultar_datos` filtra filas exactas o por texto libre, proyecta columnas, ordena numérica/alfabéticamente y extrae valores únicos (`distintos`); `resumir_recurso` perfila tipos de columna, nulos, rangos mín/máx, promedio y valores frecuentes sobre `DataStore`, `CSV`, `TSV`, `JSON`, `GeoJSON`, `XLSX` y `ZIP` (con transcodificación automática de `Windows-1252` / `UTF-16` a `UTF-8`).
 
 ### Transporte dual y protocolo MCP 2026+
 - **Modo `stdio` (por defecto):** integración directa con clientes locales, separación estricta `stdout` (solo tramas JSON-RPC) / `stderr` (logs `log/slog`), drenado de respuestas en vuelo al cerrar `stdin` y `MaxLineLength` acotado.
-- **Modo Streamable HTTP stateless:** expone únicamente `POST /mcp`, `GET /healthz` (liveness) y `GET /readyz` (readiness con caché y deduplicación de `5 s`).
-- **Listo para MCP `2026-07-28`:** declara `Tool.Title`, `ToolAnnotations` (`readOnlyHint`, `idempotentHint`, `destructiveHint: false`, `openWorldHint`), `OutputSchema` y `StructuredContent` tipado (`SEP-2106`) en las 4 herramientas, restricciones `pattern` en `InputSchema`, notificaciones `notifications/progress` en búsquedas federadas, recursos y plantillas URI (`mexico://portales`, `mexico://portal/{portal}`, `mexico://conjunto/{portal}/{id}`), prompts guiados (`explorar_tema_datos_abiertos`, `auditar_conjunto_datos`), autocompletado (`completion/complete`), `ServerCapabilities` explícitas sin `logging` deprecado (SEP-2577), soporte verificado para `server/discover` sessionless y `SetCacheable` (`5m` descubrimiento/estáticos, `1m` conjuntos).
+- **Modo Streamable HTTP stateless:** expone `GET /` (landing y explorador WebMCP), `POST /mcp`, `GET /healthz` (liveness) y `GET /readyz` (readiness con fallback multi-portal, contexto desacoplado y caché de `5 s`), además de drenado limpio de peticiones en vuelo durante `SIGTERM`.
+- **Listo para MCP `2026-07-28`:** declara `Tool.Title`, `ToolAnnotations` (`readOnlyHint`, `idempotentHint`, `destructiveHint: false`, `openWorldHint`), `OutputSchema` y `StructuredContent` tipado (`SEP-2106`) en las 7 herramientas, restricciones `pattern` en `InputSchema`, notificaciones `notifications/progress` en búsquedas federadas, recursos y plantillas URI (`mexico://portales`, `mexico://portal/{portal}`, `mexico://conjunto/{portal}/{id}`), 3 prompts guiados (`explorar_tema_datos_abiertos`, `auditar_conjunto_datos`, `consultar_datos_cuantitativos`), autocompletado (`portal`, `formato`, `ambito`), `ServerCapabilities` explícitas sin `logging` deprecado (SEP-2577), soporte verificado para `server/discover` sessionless y `SetCacheable` (`5m` descubrimiento/estáticos, `1m` conjuntos).
 
 ### Seguridad y defensa en profundidad
-- **Protección SSRF en ambos clientes HTTP:** tanto el cliente principal CKAN JSON como las descargas de vista previa validan cada IP resuelta en `DialContext`, bloqueando rangos no globales IPv4/IPv6 (`0.0.0.0/8`, privadas, loopback, link-local/metadata, CGNAT, NAT64, 6to4, Teredo, documentación y benchmarking), rechazando `userinfo` y limitando descargas directas a puertos `80`/`443` y `256 KiB`.
-- **Defensa contra Prompt Injection indirecto:** directiva explícita en `Instructions` que trata todo contenido externo como no confiable, sanitización Unicode (controles, Soft Hyphen `U+00AD`, BiDi, invisibles/Word Joiner `U+2060–U+2064`, Variation Selectors `U+FE00–U+FE0F` / `U+E0100–U+E01EF`, Interlinear Annotations `U+FFF9–U+FFFB`, Unicode Tags `U+E0000–U+E007F`), validación de URLs (`http`/`https`) y topes estrictos de longitud y columnas (`máx. 50`).
-- **Endurecimiento HTTP DoS y CSRF/Origin:** timeouts estrictos (`ReadHeaderTimeout: 10s`, `ReadTimeout: 15s`, `IdleTimeout: 60s`), `MaxHeaderBytes: 64 KiB`, `MaxRequestBodyBytes` (`413`), recuperación de panics segura para streams SSE, semáforo de concurrencia (`503`), rate limiting por IP con evicción LRU y bucketing IPv6 `/64`, `X-Forwarded-For` solo desde `--trusted-proxies`, `http.CrossOriginProtection` (`403 Forbidden`) y headers de seguridad (`CSP`, `CORP`, `Permissions-Policy`, `nosniff`, `DENY`, `no-referrer`, `Vary: Origin`).
+- **Protección SSRF en ambos clientes HTTP:** tanto el cliente principal JSON como las descargas tabulares desactivan variables de proxy (`Proxy: nil`), validan cada IP resuelta en `DialContext` y verifican el socket conectado en `ControlContext`, bloqueando rangos no globales IPv4/IPv6 (`0.0.0.0/8`, privadas, loopback, link-local/metadata, CGNAT, 6to4 relay `192.88.99.0/24`, NAT64, `::/96`, SIIT `::ffff:0:0:0/96`, 6to4, Teredo, ORCHID, site-local `fec0::/10`, documentación y benchmarking), rechazando `userinfo` y restringiendo puertos y tamaños (`256 KiB` texto, `2 MiB` comprimido con límites anti-*zip-bomb* en `XLSX`/`ZIP`).
+- **Defensa contra Prompt Injection y exfiltración Markdown:** directiva explícita en `Instructions` que trata todo contenido externo como no confiable, sanitización completa de caracteres Unicode `Cf`/invisibles/BiDi, escape de imágenes/enlaces/HTML en `Markdown` (`EscapeMarkdownCell` / `EscapeMarkdownText`) y separadores `U+2028`/`U+2029` en `TOON`, validación SQL-safe de columnas en `DataStore`, validación de URLs (`http`/`https`) y topes estrictos de longitud y columnas (`máx. 50`).
+- **Endurecimiento HTTP DoS y CSRF/Origin:** `ReadHeaderTimeout: 10s`, deadline de lectura acotado exclusivamente a la subida del body (`ResponseController.SetReadDeadline`, sin abortar herramientas lentas), `IdleTimeout: 60s`, `MaxHeaderBytes: 64 KiB`, `MaxRequestBodyBytes` (`413`), recuperación de panics segura para streams SSE (re-lanzando `http.ErrAbortHandler`), semáforo de concurrencia (`503`) antes de Sentry, rate limiting por IP con evicción LRU y bucketing IPv6 `/64`, unión segura de encabezados `X-Forwarded-For` solo desde `--trusted-proxies`, `http.CrossOriginProtection` + `--public-url` (`403 Forbidden`) y headers de seguridad (`CSP`, `CORP`, `Permissions-Policy`, `nosniff`, `DENY`, `no-referrer`, `Vary: Origin`).
 - **Validación estricta en español:** rechaza parámetros inválidos como `IsError: true` sin filtrar URLs internas y bloquea operadores Solr peligrosos (`{!...}`, `*:*`, regex `/.../` y exceso de comodines).
 
 ### Resiliencia, caché acotada y observabilidad segura
@@ -290,7 +300,7 @@ En modo `http`, el servidor expone:
 
 - `GET /`: **página principal pública** (guía de instalación para LLMs, explorador en vivo compatible con **WebMCP**, información de **Open México**, catálogo activo de portales, FAQ y JSON-LD).
 - `GET /app.js`, `GET /favicon.svg`, `GET /logo.png` y `GET /og-image.jpeg`: script diferido, favicon, logo oficial de Open México e imagen social Open Graph embebidos con caché inmutable.
-- `GET /llms.txt`, `GET /robots.txt` y `GET /sitemap.xml`: archivos de descubrimiento para SEO y AEO (*Agentic Browsing*).
+- `GET /llms.txt` (con redirección `301` desde `/llm.txt`), `GET /robots.txt` y `GET /sitemap.xml`: archivos de descubrimiento para SEO y AEO (*Agentic Browsing*). `GET /llm.txt` (singular) redirige con `301` a `/llms.txt`.
 - `POST /mcp` (y `OPTIONS /mcp` si CORS está configurado): **Streamable HTTP stateless**.
 - `GET /healthz`: **liveness** ligero sin dependencias externas.
 - `GET /readyz`: **readiness** verificando el portal principal (`datamx`, o el primero habilitado; cacheado y deduplicado durante `5 s`).
@@ -324,54 +334,100 @@ docker run --rm -p 8080:8080 -e SENTRY_DSN="" mcp-mexico:dev
 Todas las herramientas devuelven errores de validación y del servicio en español como `IsError: true` (sin filtrar URLs internas) y aceptan el parámetro `formato` (`toon` | `json` | `markdown`).
 
 #### 1. `listar_portales`
-Lista el catálogo local de portales CKAN v3 habilitados en el servidor (`openWorldHint: false`).
+Lista el catálogo local de portales de datos abiertos (CKAN v3 y DKAN) habilitados en el servidor (`openWorldHint: false`).
 
 | Parámetro | Tipo | Requerido | Descripción |
 | :--- | :--- | :--- | :--- |
 | `formato` | `string` | No | `toon`, `json` o `markdown`. |
 
 #### 2. `buscar_conjuntos_datos`
-Consulta `GET /api/3/action/package_search` en **todos los portales activos en paralelo** (modo federado *best-effort*) o en un único portal si se especifica `portal` (paginación exacta).
+Busca conjuntos de datos en **todos los portales activos en paralelo** (modo federado *best-effort* con ordenamiento *k-way* o *round-robin*, cursores opacos y facetas opcionales) o en un único portal si se especifica `portal` (paginación exacta).
 
 | Parámetro | Tipo | Requerido | Descripción |
 | :--- | :--- | :--- | :--- |
 | `consulta` | `string` | No | Texto libre (máx. 500 caracteres; bloquea `{!`, `*:*`, regex `/.../` y >2 comodines). |
-| `portal` | `string` | No | ID opcional del portal CKAN (ver `listar_portales`). |
-| `organizacion` | `string` | No | Slug exacto (`^[a-zA-Z0-9._-]{1,128}$`). |
-| `etiqueta` | `string` | No | Etiqueta exacta (`^[\p{L}\p{N}._-]{1,128}$`, permite acentos). |
-| `limite` | `int` | No | Resultados por página (default `5`, entre `1` y `50`; `0` explícito se rechaza). |
-| `inicio` | `int` | No | Offset para paginación (default `0`, mínimo `0`). |
+| `portal` | `string` | No | ID opcional del portal (ver `listar_portales`). |
+| `ambito` | `string` | No | Filtra portales por nivel en modo federado: `nacional`, `federal`, `estatal`, `municipal` o `academico`. |
+| `organizacion` | `string` | No | Slug o nombre de la organización publicadora (permite acentos y espacios; ver `listar_organizaciones`). |
+| `etiqueta` | `string` | No | Etiqueta temática (permite acentos y espacios, ej. `salud pública`). |
+| `formato_recurso` | `string` | No | Filtra conjuntos que contengan archivos en un formato específico (ej. `CSV`, `JSON`, `XLSX`, `GEOJSON`). |
+| `modificado_desde` | `string` | No | Fecha mínima de actualización en formato ISO `YYYY-MM-DD`. |
+| `modificado_hasta` | `string` | No | Fecha máxima de actualización en formato ISO `YYYY-MM-DD`. |
+| `limite` | `int` | No | Resultados por página (default `5`, entre `1` y `50`). |
+| `inicio` | `int` | No | Offset para paginación (default `0`, entre `0` y `10000`). |
+| `cursor` | `string` | No | Cursor opaco (`siguiente_cursor`) para avanzar de página sin saltos en búsquedas federadas. |
 | `orden` | `string` | No | Hasta 3 cláusulas `<campo> <asc\|desc>` (`score`, `metadata_modified`, `metadata_created`, `name`, `title`, `views_recent`). |
+| `incluir_facetas` | `bool` | No | Si es `true`, agrega conteos de organizaciones, formatos y etiquetas frecuentes. |
 | `formato` | `string` | No | `toon`, `json` o `markdown`. |
 
-#### 3. `obtener_conjunto_datos`
-Consulta `GET /api/3/action/package_show?id=<id>` en el portal indicado o **resuelve automáticamente en paralelo** entre todos los portales activos si se omite `portal`.
+#### 3. `listar_organizaciones`
+Descubre las secretarías, dependencias e instituciones publicadoras de un portal junto con su `id` (slug exacto para el filtro `organizacion`) y número de conjuntos publicados.
 
 | Parámetro | Tipo | Requerido | Descripción |
 | :--- | :--- | :--- | :--- |
-| `id` | `string` | Sí | UUID o slug válido (`^[a-zA-Z0-9._-]{1,200}$`). |
-| `portal` | `string` | No | ID opcional del portal CKAN para consulta directa o desambiguación. |
+| `portal` | `string` | No | ID del portal a consultar (por defecto `datamx` o el primer portal activo). |
+| `busqueda` | `string` | No | Filtro de texto insensible a acentos por nombre, siglas o descripción (ej. `salud`, `movilidad`). |
+| `limite` | `int` | No | Organizaciones a devolver (default `25`, entre `1` y `100`). |
+| `inicio` | `int` | No | Offset para paginación (default `0`, entre `0` y `10000`). |
+| `formato` | `string` | No | `toon`, `json` o `markdown`. |
+
+#### 4. `obtener_conjunto_datos`
+Obtiene la ficha completa de un conjunto de datos (`organizacion_id`, licencia, etiquetas y recursos con `datastore_activo`) en el portal indicado o **resuelve automáticamente en paralelo** entre todos los portales activos si se omite `portal`.
+
+| Parámetro | Tipo | Requerido | Descripción |
+| :--- | :--- | :--- | :--- |
+| `id` | `string` | Sí | UUID, slug o identificador global `portal:id` (ej. `cdmx:afluencia-diaria-metro`). |
+| `portal` | `string` | No | ID opcional del portal para consulta directa o desambiguación. |
 | `max_recursos` | `int` | No | Límite de recursos devueltos (default `25`, entre `1` y `200`). |
 | `formato` | `string` | No | `toon`, `json` o `markdown`. |
 
-#### 4. `previsualizar_recurso`
-Consulta `GET /api/3/action/resource_show?id=<recurso_id>` (con auto-resolución multi-portal si se omite `portal`) y devuelve una vista previa tabular acotada (máx. `50` columnas y `50` filas) usando `datastore_search` o descarga directa segura (`CSV`, `TSV`, `JSON`, `GEOJSON`, tope `256 KiB`).
+#### 5. `previsualizar_recurso`
+Devuelve una vista previa tabular acotada (máx. `50` columnas y `50` filas) usando `DataStore` (con fallback automático al archivo directo si el DataStore no está activo) o descarga segura (`CSV`, `TSV`, `JSON`, `GeoJSON`, `XLSX` y `ZIP`).
 
 | Parámetro | Tipo | Requerido | Descripción |
 | :--- | :--- | :--- | :--- |
-| `recurso_id` | `string` | Sí | UUID del recurso (`^[a-zA-Z0-9._-]{1,128}$`). |
-| `portal` | `string` | No | ID opcional del portal CKAN para consulta directa o desambiguación. |
+| `recurso_id` | `string` | Sí | UUID o identificador global `portal:recurso_id`. |
+| `portal` | `string` | No | ID opcional del portal para consulta directa o desambiguación. |
 | `limite` | `int` | No | Filas a devolver (default `10`, entre `1` y `50`). |
-| `inicio` | `int` | No | Fila inicial para paginación (default `0`, mínimo `0`). |
-| `consulta` | `string` | No | Filtro de texto opcional (solo DataStore; máx. 200 caracteres). |
+| `inicio` | `int` | No | Fila inicial para paginación (default `0`, entre `0` y `10000`). |
+| `consulta` | `string` | No | Filtro de texto opcional (máx. 200 caracteres). |
+| `formato` | `string` | No | `toon`, `json` o `markdown`. |
+
+#### 6. `consultar_datos`
+Filtra filas por igualdad exacta de columnas (`filtros`) o texto libre (`consulta`), proyecta un subconjunto de columnas (`campos`), ordena numérica o alfabéticamente (`orden`) y extrae combinaciones únicas (`distintos`) tanto en `DataStore` como en archivos directos (`CSV`, `TSV`, `JSON`, `GeoJSON`, `XLSX`, `ZIP`).
+
+| Parámetro | Tipo | Requerido | Descripción |
+| :--- | :--- | :--- | :--- |
+| `recurso_id` | `string` | Sí | UUID o identificador global `portal:recurso_id`. |
+| `portal` | `string` | No | ID opcional del portal (auto-resuelto si se omite). |
+| `filtros` | `object` | No | Mapa `{columna: valor}` (máx. 10 pares, ej. `{"entidad":"Jalisco","anio":"2025"}`). |
+| `consulta` | `string` | No | Filtro de texto libre sobre las filas (máx. 200 caracteres). |
+| `campos` | `string[]` | No | Columnas específicas a proyectar para ahorrar tokens. |
+| `orden` | `string` | No | Ordenamiento por columna: `<columna> asc` o `<columna> desc`. |
+| `distintos` | `bool` | No | Si es `true`, elimina filas duplicadas (ideal para listar categorías o entidades únicas). |
+| `limite` | `int` | No | Filas a devolver (default `20`, entre `1` y `100`). |
+| `inicio` | `int` | No | Offset de filas (default `0`, entre `0` y `10000`). |
+| `formato` | `string` | No | `toon`, `json` o `markdown`. |
+
+#### 7. `resumir_recurso`
+Perfila estructural y estadísticamente un recurso tabular: infiere el tipo de cada columna (`numero`, `fecha`, `booleano`, `texto`, `vacio`), contabiliza valores no nulos, nulos y únicos en la muestra, y calcula mínimo, máximo, promedio numérico y los 5 valores más frecuentes.
+
+| Parámetro | Tipo | Requerido | Descripción |
+| :--- | :--- | :--- | :--- |
+| `recurso_id` | `string` | Sí | UUID o identificador global `portal:recurso_id`. |
+| `portal` | `string` | No | ID opcional del portal (auto-resuelto si se omite). |
+| `campos` | `string[]` | No | Subconjunto opcional de columnas a perfilar (por defecto hasta 50 columnas). |
+| `max_filas_muestra` | `int` | No | Filas de muestra a analizar (default `200`, entre `10` y `500`). |
 | `formato` | `string` | No | `toon`, `json` o `markdown`. |
 
 #### Ejemplos de consultas con un asistente de IA
 
 - *"¿Qué portales de datos abiertos de México tienes disponibles?"* → invoca `listar_portales`.
-- *"Busca conjuntos de datos recientes sobre calidad del aire o transporte público en CDMX y Nuevo León."* → invoca `buscar_conjuntos_datos`.
-- *"Muéstrame los recursos y metadatos del conjunto de datos de asegurados del IMSS."* → invoca `obtener_conjunto_datos`.
-- *"Previsualiza las primeras 10 filas del recurso CSV y resume sus columnas principales."* → invoca `previsualizar_recurso`.
+- *"¿Qué dependencias publican datos sobre salud o movilidad en el portal de CDMX?"* → invoca `listar_organizaciones`.
+- *"Busca conjuntos estatales en formato XLSX actualizados desde 2025 sobre presupuesto e incluye facetas."* → invoca `buscar_conjuntos_datos`.
+- *"Muéstrame los recursos y cuáles tienen DataStore activo en el conjunto de asegurados del IMSS."* → invoca `obtener_conjunto_datos`.
+- *"Perfila las columnas, rangos de fechas y promedios del archivo Excel antes de filtrarlo."* → invoca `resumir_recurso`.
+- *"Filtra el recurso por entidad='Jalisco', proyecta municipio y monto, y ordénalo de mayor a menor."* → invoca `consultar_datos`.
 
 ### Flags CLI y variables de entorno (12-Factor)
 
