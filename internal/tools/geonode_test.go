@@ -440,3 +440,47 @@ func TestFederatedMixedCKANDKANGeoNode(t *testing.T) {
 		t.Fatalf("expected 3 federated results across CKAN + GeoNode2 + GeoNode1, got total=%d len=%d", out.Total, len(out.Conjuntos))
 	}
 }
+
+func TestGeoNode2ExternalOWSURLResolution(t *testing.T) {
+	t.Parallel()
+
+	owsSrv := newTestMultiServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/geoserver/ows" && r.URL.Query().Get("outputFormat") == "csv" {
+			w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+			_, _ = w.Write([]byte("FID,tipo,altura\nluminarias_re.1,Luminaria,591.3\n"))
+			return
+		}
+		http.NotFound(w, r)
+	})
+	defer owsSrv.Close()
+
+	gnSrv := newTestMultiServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v2/datasets/21660" {
+			_, _ = w.Write([]byte(`{"dataset":{"pk":"21660","name":"luminarias_re","alternate":"geonode:luminarias_re","title":"Luminarias Monterrey","subtype":"vector","ows_url":"` + owsSrv.URL + `/geoserver/ows"}}`))
+			return
+		}
+		http.NotFound(w, r)
+	})
+	defer gnSrv.Close()
+
+	hc := client.New(client.Options{AllowPrivatePreviewHosts: true})
+	prov := NewCKANProvider(hc, []CKANPortal{
+		{ID: "monterrey_ide", Nombre: "ADMIDE Monterrey", Plataforma: PlatformGeoNode2, Ambito: "municipal", BaseURL: gnSrv.URL},
+	}, CKANOptions{DefaultFormat: format.FormatJSON})
+
+	prevRes := prov.handlePreviewResource(context.Background(), PreviewResourceInput{
+		RecursoID: "monterrey_ide:21660-csv",
+		Formato:   "json",
+	})
+	if prevRes.IsError {
+		t.Fatalf("expected external ows_url WFS CSV preview success, got: %s", firstText(t, prevRes))
+	}
+	var out PreviewResourceOutput
+	if err := json.Unmarshal([]byte(firstText(t, prevRes)), &out); err != nil {
+		t.Fatalf("unmarshal preview: %v", err)
+	}
+	if !strings.HasPrefix(out.URL, owsSrv.URL+"/geoserver/ows?") || out.Mostradas != 1 {
+		t.Fatalf("expected preview routed to external OWS server %s, got url=%q rows=%d", owsSrv.URL, out.URL, out.Mostradas)
+	}
+}

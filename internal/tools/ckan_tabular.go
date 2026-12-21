@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"path"
 	"slices"
 	"strconv"
@@ -75,6 +77,12 @@ func (p *DataMXProvider) fetchAndParseTabularFile(
 
 	data, truncated, contentType, err := p.httpClient.FetchPrefix(ctx, res.URL, maxFetchBytes)
 	if err != nil {
+		if dumpURL := ckanDatastoreDumpFallbackURL(portal, res, err); dumpURL != "" {
+			if dumpData, dumpTrunc, dumpCT, dumpErr := p.httpClient.FetchPrefix(ctx, dumpURL, previewMaxBytes); dumpErr == nil && !isIncompatibleBinaryContentType(dumpCT) {
+				p.logger.Info("direct resource blocked; recovered via ckan datastore dump", "portal", portal.ID, "resource_id", res.ID)
+				return parseCSVBytes(dumpData, "CSV", dumpTrunc, maxScanRows)
+			}
+		}
 		telemetry.CaptureUpstreamError(ctx, "preview."+strings.ToLower(normFmt), err)
 		p.logger.Error("direct tabular fetch failed", "portal", portal.ID, "resource_id", res.ID, "format", normFmt, "url", client.RedactURL(res.URL), "error", err)
 		return tabularFileData{}, formatHTTPError("leer el recurso "+normFmt, err)
@@ -119,6 +127,24 @@ func isDisallowedArchiveContentType(ct string) bool {
 		return true
 	}
 	return base == "application/pdf" || base == "text/html"
+}
+
+func ckanDatastoreDumpFallbackURL(portal CKANPortal, res ckanResource, fetchErr error) string {
+	if portal.platform() != PlatformCKAN || !res.DatastoreActive || strings.TrimSpace(res.ID) == "" {
+		return ""
+	}
+	var httpErr *client.HTTPError
+	if !errors.As(fetchErr, &httpErr) {
+		return ""
+	}
+	if httpErr.StatusCode != http.StatusForbidden && httpErr.StatusCode != http.StatusNotFound {
+		return ""
+	}
+	base := strings.TrimRight(strings.TrimSpace(portal.BaseURL), "/")
+	if base == "" {
+		return ""
+	}
+	return sanitizeExternalURL(base + "/datastore/dump/" + url.PathEscape(strings.TrimSpace(res.ID)))
 }
 
 func parseCSVBytes(data []byte, normFmt string, truncated bool, maxScanRows int) (tabularFileData, string) {

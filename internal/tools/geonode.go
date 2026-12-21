@@ -56,10 +56,35 @@ func resolvePortalURL(baseURL, rawURL string) string {
 }
 
 func buildGeoNodeWFSURL(baseURL, typeName, outputFormat string) string {
-	cleanedBase := strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	cleanedType := strings.TrimSpace(typeName)
-	if cleanedBase == "" || cleanedType == "" {
+	return buildGeoNodeWFSURLWithOWS("", baseURL, typeName, outputFormat)
+}
+
+func stripOWSQuery(rawOWS string) string {
+	safe := sanitizeExternalURL(rawOWS)
+	if safe == "" {
 		return ""
+	}
+	u, err := url.Parse(safe)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	u.RawQuery = ""
+	u.Fragment = ""
+	return strings.TrimRight(u.String(), "?")
+}
+
+func buildGeoNodeWFSURLWithOWS(owsEndpoint, baseURL, typeName, outputFormat string) string {
+	cleanedType := strings.TrimSpace(typeName)
+	if cleanedType == "" {
+		return ""
+	}
+	owsBase := stripOWSQuery(owsEndpoint)
+	if owsBase == "" {
+		cleanedBase := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+		if cleanedBase == "" {
+			return ""
+		}
+		owsBase = cleanedBase + "/geoserver/ows"
 	}
 	params := url.Values{}
 	params.Set("service", "WFS")
@@ -68,7 +93,7 @@ func buildGeoNodeWFSURL(baseURL, typeName, outputFormat string) string {
 	params.Set("typeName", cleanedType)
 	params.Set("outputFormat", outputFormat)
 	params.Set("maxFeatures", geonodeWFSMaxFeatures)
-	return sanitizeExternalURL(cleanedBase + "/geoserver/ows?" + params.Encode())
+	return sanitizeExternalURL(owsBase + "?" + params.Encode())
 }
 
 // --- GeoNode v2 (REST API v2, e.g. ide.sedatu.gob.mx) ---
@@ -99,6 +124,7 @@ type geonode2Dataset struct {
 	ResourceType string            `json:"resource_type"`
 	DetailURL    string            `json:"detail_url"`
 	DownloadURL  string            `json:"download_url"`
+	OWSURL       string            `json:"ows_url"`
 	License      *geonode2License  `json:"license"`
 	Category     *geonode2Category `json:"category"`
 	Group        *geonode2GroupRef `json:"group"`
@@ -569,10 +595,18 @@ func geonode2ToPackage(portal CKANPortal, ds geonode2Dataset) ckanPackage {
 		}
 	}
 
+	owsEndpoint := firstNonEmpty(
+		resolvePortalURL(portal.BaseURL, ds.OWSURL),
+		wfsURL,
+	)
+	if owsEndpoint == "" && strings.Contains(strings.ToLower(wmsURL), "/geoserver/") {
+		owsEndpoint = wmsURL
+	}
+
 	typeName := firstNonEmpty(ds.Alternate, ds.Name)
 	isVector := strings.EqualFold(ds.Subtype, "vector") || hasWFSLink
 	if isVector && typeName != "" && geonodeNumericIDRx.MatchString(id) {
-		if csvURL := buildGeoNodeWFSURL(portal.BaseURL, typeName, "csv"); csvURL != "" {
+		if csvURL := buildGeoNodeWFSURLWithOWS(owsEndpoint, portal.BaseURL, typeName, "csv"); csvURL != "" {
 			pkg.Resources = append(pkg.Resources, ckanResource{
 				ID:               id + "-csv",
 				Name:             title + " (WFS CSV)",
@@ -582,7 +616,7 @@ func geonode2ToPackage(portal CKANPortal, ds geonode2Dataset) ckanPackage {
 				MetadataModified: modified,
 			})
 		}
-		if geojsonURL := buildGeoNodeWFSURL(portal.BaseURL, typeName, "application/json"); geojsonURL != "" {
+		if geojsonURL := buildGeoNodeWFSURLWithOWS(owsEndpoint, portal.BaseURL, typeName, "application/json"); geojsonURL != "" {
 			pkg.Resources = append(pkg.Resources, ckanResource{
 				ID:               id + "-geojson",
 				Name:             title + " (WFS GeoJSON)",

@@ -17,6 +17,11 @@ const (
 	defaultDKAN1HealthPath      = "/api/3/action/package_list"
 	defaultGeoNode2HealthPath   = "/api/v2/datasets/?page=1&page_size=1"
 	defaultGeoNode1HealthPath   = "/api/layers/?limit=1"
+	defaultArcGISHubHealthPath  = "/api/search/v1/collections/dataset"
+	defaultWFSHealthPath        = "/geoserver/ows?service=WFS&version=1.0.0&request=GetCapabilities"
+	defaultTesseractHealthPath  = "/"
+	defaultPueblaSEIHealthPath  = "/api/v1/municipios"
+	defaultPueblaSPEDHealthPath = "/api/v1/indicadores?per_page=1&page=1"
 	maxPortalIDRunes            = 64
 
 	// PlatformCKAN identifies a standard CKAN v3 open-data portal.
@@ -29,6 +34,16 @@ const (
 	PlatformGeoNode2 = "geonode2"
 	// PlatformGeoNode1 identifies a GeoNode 2.x/3.x (Tastypie API v1) geospatial open-data portal.
 	PlatformGeoNode1 = "geonode1"
+	// PlatformArcGISHub identifies an ArcGIS Hub open-data portal (DCAT-US 1.1 + Hub Download API v1).
+	PlatformArcGISHub = "arcgishub"
+	// PlatformOGCWFS identifies a standalone OGC Web Feature Service (GeoServer WFS) geospatial catalog.
+	PlatformOGCWFS = "wfs"
+	// PlatformTesseract identifies a Tesseract OLAP multidimensional statistical API (e.g. Data México).
+	PlatformTesseract = "tesseract"
+	// PlatformPueblaSEI identifies the CEIGEP / SEI Puebla municipal open-data REST API (OpenAPI 3.0.3).
+	PlatformPueblaSEI = "puebla_sei"
+	// PlatformPueblaSPED identifies the SPED Puebla state development indicators REST API.
+	PlatformPueblaSPED = "puebla_sped"
 )
 
 // CKANPortal describes a verified Mexican open-data portal (CKAN v3, DKAN, or GeoNode).
@@ -53,6 +68,16 @@ func (p CKANPortal) platform() string {
 		return PlatformGeoNode2
 	case PlatformGeoNode1:
 		return PlatformGeoNode1
+	case PlatformArcGISHub:
+		return PlatformArcGISHub
+	case PlatformOGCWFS:
+		return PlatformOGCWFS
+	case PlatformTesseract:
+		return PlatformTesseract
+	case PlatformPueblaSEI:
+		return PlatformPueblaSEI
+	case PlatformPueblaSPED:
+		return PlatformPueblaSPED
 	default:
 		return PlatformCKAN
 	}
@@ -71,6 +96,16 @@ func (p CKANPortal) healthEndpoint() string {
 		return defaultGeoNode2HealthPath
 	case PlatformGeoNode1:
 		return defaultGeoNode1HealthPath
+	case PlatformArcGISHub:
+		return defaultArcGISHubHealthPath
+	case PlatformOGCWFS:
+		return defaultWFSHealthPath
+	case PlatformTesseract:
+		return defaultTesseractHealthPath
+	case PlatformPueblaSEI:
+		return defaultPueblaSEIHealthPath
+	case PlatformPueblaSPED:
+		return defaultPueblaSPEDHealthPath
 	default:
 		return defaultHealthPath
 	}
@@ -85,6 +120,15 @@ var defaultPortalsCatalog = []CKANPortal{
 		Entidad:     "Nacional",
 		BaseURL:     "https://datamx.io",
 		Descripcion: "Portal abierto comunitario de datos públicos de México.",
+	},
+	{
+		ID:          "datos_gob_mx",
+		Nombre:      "datos.gob.mx — Plataforma Nacional de Datos Abiertos (ATDT)",
+		Plataforma:  PlatformCKAN,
+		Ambito:      "federal",
+		Entidad:     "Nacional",
+		BaseURL:     "https://www.datos.gob.mx",
+		Descripcion: "Catálogo federal oficial de datos abiertos del Gobierno de México operado por la ATDT (CKAN v3 + DataStore).",
 	},
 	{
 		ID:          "imss",
@@ -258,9 +302,64 @@ var defaultPortalsCatalog = []CKANPortal{
 		BaseURL:     "https://sieg.cdmx.gob.mx",
 		Descripcion: "Sistema de Información Estadística y Geográfica de la Ciudad de México (GeoNode v1).",
 	},
+	{
+		ID:          "monterrey_ide",
+		Nombre:      "ADMIDE Monterrey — Infraestructura de Datos Espaciales",
+		Plataforma:  PlatformGeoNode2,
+		Ambito:      "municipal",
+		Entidad:     "Monterrey, Nuevo León",
+		BaseURL:     "https://admide.monterrey.gob.mx",
+		Descripcion: "Infraestructura de Datos Espaciales del Municipio de Monterrey, Nuevo León (GeoNode v2 + GeoServer WFS).",
+	},
+	{
+		ID:          "ciga_unam",
+		Nombre:      "CIGA UNAM — Geoportal Epidemiológico y Territorial",
+		Plataforma:  PlatformArcGISHub,
+		Ambito:      "academico",
+		Entidad:     "Nacional (UNAM)",
+		BaseURL:     "https://ciga-coronavirus-mexico-ciga-unam.hub.arcgis.com",
+		Descripcion: "Geoportal académico del Centro de Investigaciones en Geografía Ambiental de la UNAM (ArcGIS Hub DCAT-US).",
+	},
+	{
+		ID:          "gema",
+		Nombre:      "GEMA — Geoportal Socioambiental (SECIHTI / CONAHCYT)",
+		Plataforma:  PlatformOGCWFS,
+		Ambito:      "federal",
+		Entidad:     "Nacional",
+		BaseURL:     "https://gema.conahcyt.mx",
+		Descripcion: "Repositorio federal de capas geoespaciales socioambientales, hídricas, energéticas y de salud (GeoServer OGC WFS).",
+	},
+	{
+		ID:          "datamexico",
+		Nombre:      "Data México — Secretaría de Economía",
+		Plataforma:  PlatformTesseract,
+		Ambito:      "federal",
+		Entidad:     "Nacional",
+		BaseURL:     "https://www.economia.gob.mx/apidatamexico/tesseract",
+		Descripcion: "Plataforma analítica federal de comercio exterior, inversión extranjera, empleo, censos económicos y complejidad (Tesseract OLAP).",
+	},
+	{
+		ID:          "sei_puebla",
+		Nombre:      "SEI Puebla — Sistema Estatal de Información (Fichas Municipales)",
+		Plataforma:  PlatformPueblaSEI,
+		Ambito:      "estatal",
+		Entidad:     "Puebla",
+		BaseURL:     "https://sei.puebla.gob.mx/fichas",
+		Descripcion: "API pública OpenAPI y catálogos estadísticos municipales y regionales del CEIGEP Puebla.",
+	},
+	{
+		ID:          "sped_puebla",
+		Nombre:      "SPED Puebla — Indicadores de Planeación y Evaluación del Desarrollo",
+		Plataforma:  PlatformPueblaSPED,
+		Ambito:      "estatal",
+		Entidad:     "Puebla",
+		BaseURL:     "https://sped.puebla.gob.mx",
+		Descripcion: "API pública de indicadores estratégicos y series anuales del Plan Estatal de Desarrollo del Estado de Puebla.",
+	},
 }
 
-// DefaultPortals returns a defensive copy of the 20 verified Mexican open-data portals (15 CKAN v3 + 3 DKAN + 2 GeoNode).
+// DefaultPortals returns a defensive copy of the 27 verified Mexican open-data sources
+// (16 CKAN v3 + 3 DKAN + 3 GeoNode + 1 ArcGIS Hub + 1 OGC WFS + 1 Tesseract OLAP + 2 Puebla REST APIs).
 func DefaultPortals() []CKANPortal {
 	out := make([]CKANPortal, len(defaultPortalsCatalog))
 	copy(out, defaultPortalsCatalog)

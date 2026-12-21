@@ -1157,6 +1157,16 @@ func datasetErrorEndpoint(portal CKANPortal) string {
 		return portal.BaseURL + "/api/v2/datasets"
 	case PlatformGeoNode1:
 		return portal.BaseURL + "/api/layers"
+	case PlatformArcGISHub:
+		return portal.BaseURL + "/api/feed/dcat-us/1.1.json"
+	case PlatformOGCWFS:
+		return portal.BaseURL + "/geoserver/ows"
+	case PlatformTesseract:
+		return portal.BaseURL + "/cubes"
+	case PlatformPueblaSEI:
+		return portal.BaseURL + "/api/v1/metadata"
+	case PlatformPueblaSPED:
+		return portal.BaseURL + "/api/v1/indicadores"
 	default:
 		return portal.BaseURL + "/api/3/action/package_show"
 	}
