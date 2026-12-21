@@ -16,6 +16,8 @@ DEV_LOGS_DIR     ?= logs
 DEV_QUERY_LOG    ?= $(DEV_LOGS_DIR)/mcp-queries.jsonl
 DEV_UPSTREAM_LOG ?= $(DEV_LOGS_DIR)/upstream-api.jsonl
 GOPATH_BIN       := $(shell go env GOPATH)/bin
+STATICCHECK_VER  ?= v0.8.2
+GOVULNCHECK_VER  ?= v1.11.0
 
 .PHONY: help build dev dev-mock dev-inspect run-stdio run-http smoke check lint vuln precommit test vet tidy docker-build clean
 
@@ -140,7 +142,7 @@ lint: vet
 	elif [ -x "$(GOPATH_BIN)/staticcheck" ]; then \
 		"$(GOPATH_BIN)/staticcheck" ./...; \
 	else \
-		go run honnef.co/go/tools/cmd/staticcheck@latest ./...; \
+		go run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VER) ./...; \
 	fi
 	@if command -v golangci-lint >/dev/null 2>&1; then \
 		echo "==> Running golangci-lint..."; \
@@ -159,7 +161,7 @@ vuln:
 	elif [ -x "$(GOPATH_BIN)/govulncheck" ]; then \
 		"$(GOPATH_BIN)/govulncheck" ./...; \
 	else \
-		go run golang.org/x/vuln/cmd/govulncheck@latest ./...; \
+		go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VER) ./...; \
 	fi
 
 precommit:
