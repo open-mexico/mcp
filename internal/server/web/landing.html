@@ -45,37 +45,48 @@
   <script type="application/ld+json">{{.JSONLD}}</script>
   <script defer src="/app.js?v={{.AssetHash}}"></script>
 </head>
-<body data-mcp-endpoint="{{.MCPEndpoint}}" data-public-url="{{.BaseURL}}" data-version="{{.Version}}">
+<body data-mcp-endpoint="{{.MCPEndpoint}}" data-public-url="{{.BaseURL}}" data-version="{{.Version}}" data-portal-count="{{.PortalCount}}">
+  <svg class="icon-sprite" aria-hidden="true" focusable="false" width="0" height="0">
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-ext" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14M5 12l7 7 7-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  </svg>
+
   <a href="#contenido-principal" class="skip-link visually-hidden">Saltar al contenido principal</a>
 
   <header class="site-header">
-    <div class="container header-inner">
-      <div class="brand-group">
-        <a href="#contenido-principal" class="brand-link">
-          <img src="/logo.png?v={{.LogoHash}}" alt="" width="44" height="44" class="brand-logo" fetchpriority="high" decoding="async">
-          <span>mcp-mexico</span>
-        </a>
-        <p class="author-byline">Hecho por <a href="https://github.com/open-mexico" rel="noopener noreferrer">Open México</a> · Autor: <a href="https://github.com/macarthuror" rel="author noopener noreferrer">Arturo Ortega (@macarthuror)</a></p>
-      </div>
-      <div class="header-controls">
-        <nav class="site-nav" aria-label="Navegación principal">
-          <ul>
-            <li><a href="#instalar">Conectar</a></li>
-            <li><a href="#probar">Probar</a></li>
-            <li><a href="#proyecto">Proyecto</a></li>
-            <li><a href="#portales">Fuentes</a></li>
-          </ul>
-        </nav>
-        <button type="button" id="theme-toggle" class="btn btn-secondary theme-toggle">
-          <span class="theme-opt theme-opt-to-dark">
-            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-            <span>Modo oscuro</span>
-          </span>
-          <span class="theme-opt theme-opt-to-light">
-            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>
-            <span>Modo claro</span>
-          </span>
-        </button>
+    <div class="header-bar">
+      <div class="container header-inner">
+        <div class="brand-group">
+          <a href="#contenido-principal" class="brand-link">
+            <img src="/logo.png?v={{.LogoHash}}" alt="" width="44" height="44" class="brand-logo" fetchpriority="high" decoding="async">
+            <span>mcp-mexico</span>
+          </a>
+          <p class="author-byline">Hecho por <a href="https://github.com/open-mexico" rel="noopener noreferrer">Open México</a> · Autor: <a href="https://github.com/macarthuror" rel="author noopener noreferrer">Arturo Ortega (@macarthuror)</a></p>
+        </div>
+        <div class="header-controls">
+          <nav class="site-nav" aria-label="Navegación principal">
+            <ul>
+              <li><a href="#instalar">Conectar</a></li>
+              <li><a href="#probar">Probar</a></li>
+              <li><a href="#proyecto">Proyecto</a></li>
+              <li><a href="#portales">Fuentes</a></li>
+            </ul>
+          </nav>
+          <button type="button" id="theme-toggle" class="btn btn-secondary btn-icon theme-toggle">
+            <span class="theme-opt theme-opt-to-dark">
+              <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
+              <span class="sr-only">Modo oscuro</span>
+            </span>
+            <span class="theme-opt theme-opt-to-light">
+              <svg class="icon" aria-hidden="true"><use href="#i-sun"/></svg>
+              <span class="sr-only">Modo claro</span>
+            </span>
+          </button>
+        </div>
       </div>
     </div>
   </header>
@@ -84,12 +95,30 @@
     <section class="hero" aria-labelledby="contenido-principal">
       <p class="eyebrow">Open México · Datos públicos de México</p>
       <h1 id="contenido-principal" tabindex="-1">Pregunta a tu IA sobre datos públicos de México</h1>
-      <p class="lead">Conecta Claude, ChatGPT y otros asistentes a <strong>{{.PortalCount}} portales oficiales</strong> de salud, movilidad, medio ambiente, presupuesto y más. Gratis, de solo lectura y sin crear cuenta.</p>
+      <p class="lead">Conecta Claude, ChatGPT y otros asistentes a <strong>{{.PortalCount}} portales oficiales</strong> de salud, movilidad, medio ambiente, presupuesto y más.</p>
+      <ul class="trust-badges" aria-label="Características principales">
+        <li>Gratis</li>
+        <li>Sin crear cuenta</li>
+        <li>Solo lectura</li>
+        <li>Código abierto</li>
+      </ul>
       <div class="endpoint-bar">
         <span class="endpoint-label" id="endpoint-label">Enlace para tu IA</span>
         <code class="endpoint-url" id="endpoint-url" aria-labelledby="endpoint-label">{{.MCPEndpoint}}</code>
-        <button type="button" class="btn btn-primary" data-copy-target="endpoint-url">Copiar enlace</button>
+        <span class="copy">
+          <button type="button" class="btn btn-primary btn-copy" data-copy-target="endpoint-url">
+            <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"/></svg>
+            <svg class="icon icon-check" aria-hidden="true"><use href="#i-check"/></svg>
+            <span>Copiar enlace</span>
+          </button>
+          <span class="copy-tip" role="status"></span>
+        </span>
       </div>
+      <p class="hero-secondary">
+        <a href="#instalar" class="link-cta">¿Cómo lo conecto?</a>
+        <span aria-hidden="true">·</span>
+        <a href="#probar" class="link-cta">Pruébalo sin instalar <svg class="icon icon-inline" aria-hidden="true"><use href="#i-arrow-down"/></svg></a>
+      </p>
     </section>
 
     <section id="instalar" class="section" aria-labelledby="titulo-instalar">
@@ -99,94 +128,112 @@
       </div>
 
       <div class="tablist" role="tablist" aria-label="Asistentes compatibles">
-        <button type="button" class="tab-btn" role="tab" id="tab-claude" aria-selected="true" aria-controls="panel-claude">Claude</button>
-        <button type="button" class="tab-btn" role="tab" id="tab-chatgpt" aria-selected="false" aria-controls="panel-chatgpt" tabindex="-1">ChatGPT</button>
-        <button type="button" class="tab-btn" role="tab" id="tab-dev" aria-selected="false" aria-controls="panel-dev" tabindex="-1">Desarrolladores</button>
+        <button type="button" class="tab-btn" role="tab" id="tab-claude" aria-selected="true" aria-controls="panel-claude" data-tab-key="claude">Claude</button>
+        <button type="button" class="tab-btn" role="tab" id="tab-chatgpt" aria-selected="false" aria-controls="panel-chatgpt" data-tab-key="chatgpt" tabindex="-1">ChatGPT</button>
+        <button type="button" class="tab-btn" role="tab" id="tab-dev" aria-selected="false" aria-controls="panel-dev" data-tab-key="desarrolladores" tabindex="-1">Desarrolladores</button>
       </div>
 
       <div id="panel-claude" class="tabpanel" role="tabpanel" aria-labelledby="tab-claude">
         <ol class="step-list">
           <li class="step-item">
             <span class="step-num" aria-hidden="true">1</span>
-            <div>
+            <div class="step-body">
               <strong>Copia el enlace de conexión</strong>
-              <p>Usa el botón de abajo para guardarlo en tu portapapeles.</p>
+              <div class="inline-url">
+                <code class="endpoint-url" id="claude-endpoint-url" aria-label="Enlace MCP para Claude">{{.MCPEndpoint}}</code>
+                <span class="copy">
+                  <button type="button" class="btn btn-primary btn-sm btn-copy" data-copy-target="claude-endpoint-url">
+                    <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"/></svg>
+                    <svg class="icon icon-check" aria-hidden="true"><use href="#i-check"/></svg>
+                    <span>Copiar<span class="sr-only"> enlace para Claude</span></span>
+                  </button>
+                  <span class="copy-tip" role="status"></span>
+                </span>
+              </div>
             </div>
           </li>
           <li class="step-item">
             <span class="step-num" aria-hidden="true">2</span>
-            <div>
+            <div class="step-body">
               <strong>Abre Conectores en Claude</strong>
               <p>En Claude.ai o Claude Desktop entra a <em>Configuración → Conectores → Agregar conector personalizado</em>.</p>
             </div>
           </li>
           <li class="step-item">
             <span class="step-num" aria-hidden="true">3</span>
-            <div>
+            <div class="step-body">
               <strong>Pega el enlace y empieza a preguntar</strong>
-              <p>Guarda el conector y pregúntale en español sobre cualquier tema público de México.</p>
+              <p>Guarda el conector y pregúntale en español sobre cualquier tema público de México. <a href="#ideas">Ver ideas de preguntas</a>.</p>
             </div>
           </li>
         </ol>
-        <div class="panel-url-bar">
-          <code class="endpoint-url" id="claude-endpoint-url" aria-label="Enlace MCP para Claude">{{.MCPEndpoint}}</code>
-          <button type="button" class="btn btn-primary" data-copy-target="claude-endpoint-url">Copiar enlace para Claude</button>
-        </div>
       </div>
 
       <div id="panel-chatgpt" class="tabpanel" role="tabpanel" aria-labelledby="tab-chatgpt" hidden>
         <ol class="step-list">
           <li class="step-item">
             <span class="step-num" aria-hidden="true">1</span>
-            <div>
+            <div class="step-body">
               <strong>Copia el enlace de conexión</strong>
-              <p>No necesitas instalar programas ni crear una cuenta.</p>
+              <div class="inline-url">
+                <code class="endpoint-url" id="chatgpt-endpoint-url" aria-label="Enlace MCP para ChatGPT">{{.MCPEndpoint}}</code>
+                <span class="copy">
+                  <button type="button" class="btn btn-primary btn-sm btn-copy" data-copy-target="chatgpt-endpoint-url">
+                    <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"/></svg>
+                    <svg class="icon icon-check" aria-hidden="true"><use href="#i-check"/></svg>
+                    <span>Copiar<span class="sr-only"> enlace para ChatGPT</span></span>
+                  </button>
+                  <span class="copy-tip" role="status"></span>
+                </span>
+              </div>
             </div>
           </li>
           <li class="step-item">
             <span class="step-num" aria-hidden="true">2</span>
-            <div>
+            <div class="step-body">
               <strong>Agrega un conector personalizado en ChatGPT</strong>
               <p>Abre <em>Configuración → Conectores</em> (o <em>Aplicaciones</em> en modo desarrollador) y selecciona añadir un nuevo conector remoto.</p>
             </div>
           </li>
           <li class="step-item">
             <span class="step-num" aria-hidden="true">3</span>
-            <div>
+            <div class="step-body">
               <strong>Pega el enlace y guarda</strong>
-              <p>Cuando necesites datos oficiales, pídele a ChatGPT que consulte Open México.</p>
+              <p>Cuando necesites datos oficiales, pídele a ChatGPT que consulte Open México. <a href="#ideas">Ver ideas de preguntas</a>.</p>
             </div>
           </li>
         </ol>
-        <div class="panel-url-bar">
-          <code class="endpoint-url" id="chatgpt-endpoint-url" aria-label="Enlace MCP para ChatGPT">{{.MCPEndpoint}}</code>
-          <button type="button" class="btn btn-primary" data-copy-target="chatgpt-endpoint-url">Copiar enlace para ChatGPT</button>
-        </div>
       </div>
 
       <div id="panel-dev" class="tabpanel" role="tabpanel" aria-labelledby="tab-dev" hidden>
-        <p class="dev-intro">Configuración técnica para editores, terminales y clientes compatibles con <strong>Model Context Protocol (MCP)</strong> sobre <span lang="en">Streamable HTTP</span> stateless (<code>2025-11-25</code> y <code>2026-07-28</code>).</p>
+        <p class="dev-intro">Configuración técnica para editores, terminales y clientes compatibles con <strong>Model Context Protocol (MCP)</strong> sobre <span lang="en">Streamable HTTP</span> stateless (<code>2025-11-25</code> y <code>2026-07-28</code>). Elige tu cliente:</p>
 
-        <figure class="code-figure">
-          <div class="code-header">
-            <figcaption id="cap-cursor" class="code-caption">Cursor (.cursor/mcp.json)</figcaption>
-            <button type="button" class="btn btn-secondary" data-copy-target="code-cursor">Copiar configuración de Cursor</button>
-          </div>
-          <pre role="region" aria-labelledby="cap-cursor" tabindex="0"><code id="code-cursor">{
+        <div class="dev-configs">
+          <details name="dev-config" class="dev-config" open>
+            <summary><span id="cap-cursor" class="dev-config-name">Cursor</span> <code class="dev-config-path">.cursor/mcp.json</code></summary>
+            <div class="code-block">
+              <pre role="region" aria-labelledby="cap-cursor" tabindex="0"><code id="code-cursor">{
   "mcpServers": {
     "mcp-mexico": {
       "url": "{{.MCPEndpoint}}"
     }
   }
 }</code></pre>
-        </figure>
+              <span class="copy">
+                <button type="button" class="btn btn-secondary btn-sm btn-copy" data-copy-target="code-cursor">
+                  <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"/></svg>
+                  <svg class="icon icon-check" aria-hidden="true"><use href="#i-check"/></svg>
+                  <span>Copiar<span class="sr-only"> configuración de Cursor</span></span>
+                </button>
+                <span class="copy-tip" role="status"></span>
+              </span>
+            </div>
+          </details>
 
-        <figure class="code-figure">
-          <div class="code-header">
-            <figcaption id="cap-vscode" class="code-caption">VS Code (.vscode/mcp.json)</figcaption>
-            <button type="button" class="btn btn-secondary" data-copy-target="code-vscode">Copiar configuración de VS Code</button>
-          </div>
-          <pre role="region" aria-labelledby="cap-vscode" tabindex="0"><code id="code-vscode">{
+          <details name="dev-config" class="dev-config">
+            <summary><span id="cap-vscode" class="dev-config-name">VS Code</span> <code class="dev-config-path">.vscode/mcp.json</code></summary>
+            <div class="code-block">
+              <pre role="region" aria-labelledby="cap-vscode" tabindex="0"><code id="code-vscode">{
   "servers": {
     "mcp-mexico": {
       "type": "http",
@@ -194,36 +241,57 @@
     }
   }
 }</code></pre>
-        </figure>
+              <span class="copy">
+                <button type="button" class="btn btn-secondary btn-sm btn-copy" data-copy-target="code-vscode">
+                  <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"/></svg>
+                  <svg class="icon icon-check" aria-hidden="true"><use href="#i-check"/></svg>
+                  <span>Copiar<span class="sr-only"> configuración de VS Code</span></span>
+                </button>
+                <span class="copy-tip" role="status"></span>
+              </span>
+            </div>
+          </details>
 
-        <figure class="code-figure">
-          <div class="code-header">
-            <figcaption id="cap-claude-cli" class="code-caption">Claude Code (terminal)</figcaption>
-            <button type="button" class="btn btn-secondary" data-copy-target="code-claude-cli">Copiar comando para Claude Code</button>
-          </div>
-          <pre role="region" aria-labelledby="cap-claude-cli" tabindex="0"><code id="code-claude-cli">claude mcp add --transport http mcp-mexico {{.MCPEndpoint}}</code></pre>
-        </figure>
+          <details name="dev-config" class="dev-config">
+            <summary><span id="cap-claude-cli" class="dev-config-name">Claude Code</span> <code class="dev-config-path">terminal</code></summary>
+            <div class="code-block">
+              <pre role="region" aria-labelledby="cap-claude-cli" tabindex="0"><code id="code-claude-cli">claude mcp add --transport http mcp-mexico {{.MCPEndpoint}}</code></pre>
+              <span class="copy">
+                <button type="button" class="btn btn-secondary btn-sm btn-copy" data-copy-target="code-claude-cli">
+                  <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"/></svg>
+                  <svg class="icon icon-check" aria-hidden="true"><use href="#i-check"/></svg>
+                  <span>Copiar<span class="sr-only"> comando para Claude Code</span></span>
+                </button>
+                <span class="copy-tip" role="status"></span>
+              </span>
+            </div>
+          </details>
 
-        <figure class="code-figure">
-          <div class="code-header">
-            <figcaption id="cap-gemini-cli" class="code-caption">Gemini CLI (~/.gemini/settings.json)</figcaption>
-            <button type="button" class="btn btn-secondary" data-copy-target="code-gemini-cli">Copiar configuración de Gemini CLI</button>
-          </div>
-          <pre role="region" aria-labelledby="cap-gemini-cli" tabindex="0"><code id="code-gemini-cli">{
+          <details name="dev-config" class="dev-config">
+            <summary><span id="cap-gemini-cli" class="dev-config-name">Gemini CLI</span> <code class="dev-config-path">~/.gemini/settings.json</code></summary>
+            <div class="code-block">
+              <pre role="region" aria-labelledby="cap-gemini-cli" tabindex="0"><code id="code-gemini-cli">{
   "mcpServers": {
     "mcp-mexico": {
       "httpUrl": "{{.MCPEndpoint}}"
     }
   }
 }</code></pre>
-        </figure>
+              <span class="copy">
+                <button type="button" class="btn btn-secondary btn-sm btn-copy" data-copy-target="code-gemini-cli">
+                  <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"/></svg>
+                  <svg class="icon icon-check" aria-hidden="true"><use href="#i-check"/></svg>
+                  <span>Copiar<span class="sr-only"> configuración de Gemini CLI</span></span>
+                </button>
+                <span class="copy-tip" role="status"></span>
+              </span>
+            </div>
+          </details>
 
-        <figure class="code-figure">
-          <div class="code-header">
-            <figcaption id="cap-claude-json" class="code-caption">Claude Desktop (claude_desktop_config.json vía mcp-remote)</figcaption>
-            <button type="button" class="btn btn-secondary" data-copy-target="code-claude-json">Copiar JSON de Claude Desktop</button>
-          </div>
-          <pre role="region" aria-labelledby="cap-claude-json" tabindex="0"><code id="code-claude-json">{
+          <details name="dev-config" class="dev-config">
+            <summary><span id="cap-claude-json" class="dev-config-name">Claude Desktop</span> <code class="dev-config-path">claude_desktop_config.json · mcp-remote</code></summary>
+            <div class="code-block">
+              <pre role="region" aria-labelledby="cap-claude-json" tabindex="0"><code id="code-claude-json">{
   "mcpServers": {
     "mcp-mexico": {
       "command": "npx",
@@ -231,31 +299,55 @@
     }
   }
 }</code></pre>
-        </figure>
+              <span class="copy">
+                <button type="button" class="btn btn-secondary btn-sm btn-copy" data-copy-target="code-claude-json">
+                  <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"/></svg>
+                  <svg class="icon icon-check" aria-hidden="true"><use href="#i-check"/></svg>
+                  <span>Copiar<span class="sr-only"> JSON de Claude Desktop</span></span>
+                </button>
+                <span class="copy-tip" role="status"></span>
+              </span>
+            </div>
+          </details>
 
-        <figure class="code-figure">
-          <div class="code-header">
-            <figcaption id="cap-curl" class="code-caption">Prueba rápida HTTP MCP 2026-07-28 (cURL)</figcaption>
-            <button type="button" class="btn btn-secondary" data-copy-target="code-curl">Copiar comando curl</button>
-          </div>
-          <pre role="region" aria-labelledby="cap-curl" tabindex="0"><code id="code-curl">curl -s -X POST {{.MCPEndpoint}} \
+          <details name="dev-config" class="dev-config">
+            <summary><span id="cap-curl" class="dev-config-name">Prueba rápida con cURL</span> <code class="dev-config-path">MCP 2026-07-28</code></summary>
+            <div class="code-block">
+              <pre role="region" aria-labelledby="cap-curl" tabindex="0"><code id="code-curl">curl -s -X POST {{.MCPEndpoint}} \
   -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
   -H 'MCP-Protocol-Version: 2026-07-28' \
   -H 'Mcp-Method: server/discover' \
   -d '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'</code></pre>
-        </figure>
+              <span class="copy">
+                <button type="button" class="btn btn-secondary btn-sm btn-copy" data-copy-target="code-curl">
+                  <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"/></svg>
+                  <svg class="icon icon-check" aria-hidden="true"><use href="#i-check"/></svg>
+                  <span>Copiar<span class="sr-only"> comando curl</span></span>
+                </button>
+                <span class="copy-tip" role="status"></span>
+              </span>
+            </div>
+          </details>
 
-        <figure class="code-figure">
-          <div class="code-header">
-            <figcaption id="cap-stdio" class="code-caption">Compilación y uso local (stdio, Go 1.27+)</figcaption>
-            <button type="button" class="btn btn-secondary" data-copy-target="code-stdio">Copiar comandos de compilación</button>
-          </div>
-          <pre role="region" aria-labelledby="cap-stdio" tabindex="0"><code id="code-stdio">git clone https://github.com/open-mexico/mcp-mexico.git
+          <details name="dev-config" class="dev-config">
+            <summary><span id="cap-stdio" class="dev-config-name">Compilación y uso local</span> <code class="dev-config-path">stdio · Go 1.27+</code></summary>
+            <div class="code-block">
+              <pre role="region" aria-labelledby="cap-stdio" tabindex="0"><code id="code-stdio">git clone https://github.com/open-mexico/mcp-mexico.git
 cd mcp-mexico
 make build
 ./bin/mcp-mexico --transport=stdio --format=toon</code></pre>
-        </figure>
+              <span class="copy">
+                <button type="button" class="btn btn-secondary btn-sm btn-copy" data-copy-target="code-stdio">
+                  <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"/></svg>
+                  <svg class="icon icon-check" aria-hidden="true"><use href="#i-check"/></svg>
+                  <span>Copiar<span class="sr-only"> comandos de compilación</span></span>
+                </button>
+                <span class="copy-tip" role="status"></span>
+              </span>
+            </div>
+          </details>
+        </div>
       </div>
     </section>
 
@@ -266,8 +358,8 @@ make build
       </div>
 
       <div class="card search-card">
-        <div class="chip-row" aria-label="Búsquedas de ejemplo">
-          <span class="chip-label">Prueba con:</span>
+        <div class="chip-row" role="group" aria-labelledby="chip-label">
+          <span class="chip-label" id="chip-label">Prueba con:</span>
           <button type="button" class="example-chip" data-example-query="calidad del aire">Calidad del aire</button>
           <button type="button" class="example-chip" data-example-query="salud" data-example-portal="imss">Salud IMSS</button>
           <button type="button" class="example-chip" data-example-query="transporte" data-example-portal="cdmx">Transporte CDMX</button>
@@ -278,14 +370,18 @@ make build
           <form id="buscar-datos-form" class="search-form" action="/mcp" method="post" toolname="buscar_conjuntos_datos" tooldescription="Busca conjuntos de datos abiertos publicados en México (federado en portales CKAN v3 y DKAN o enfocado en un portal específico)." toolautosubmit>
             <div class="field field-grow">
               <label for="consulta-input">¿Qué tema quieres buscar?</label>
-              <input id="consulta-input" name="consulta" type="search" maxlength="500" placeholder="Ej. calidad del aire, transporte, escuelas" required toolparamdescription="Palabras clave a buscar en los conjuntos de datos abiertos de México (máx. 500 caracteres).">
+              <input id="consulta-input" name="consulta" type="search" maxlength="500" placeholder="Ej. calidad del aire, transporte, escuelas" required enterkeyhint="search" autocomplete="off" toolparamdescription="Palabras clave a buscar en los conjuntos de datos abiertos de México (máx. 500 caracteres).">
             </div>
             <div class="field">
               <label for="portal-select">Fuente (opcional)</label>
               <select id="portal-select" name="portal" toolparamdescription="ID opcional del portal para acotar la búsqueda; déjalo vacío para buscar en todos los portales activos en paralelo.">
                 <option value="">Todas las fuentes ({{.PortalCount}})</option>
-                {{range .Portals}}
-                <option value="{{.ID}}">{{.Name}}</option>
+                {{range .PortalGroups}}
+                <optgroup label="{{.Title}}">
+                  {{range .Portals}}
+                  <option value="{{.ID}}">{{.Name}}</option>
+                  {{end}}
+                </optgroup>
                 {{end}}
               </select>
             </div>
@@ -302,28 +398,56 @@ make build
             </div>
           </form>
         </search>
-        <div id="buscar-resultados" class="results-container" aria-live="polite" aria-busy="false"></div>
+        <div id="buscar-resultados" class="results-container" aria-busy="false"></div>
       </div>
 
-      <div class="prompts-block">
+      <div class="prompts-block" id="ideas">
         <h3>Ideas de preguntas para tu IA</h3>
         <p class="section-intro">Copia cualquiera de estas frases y pégala en Claude o ChatGPT una vez conectado.</p>
         <div class="prompt-grid">
           <article class="prompt-card">
             <p class="prompt-text">“¿Qué datos oficiales hay sobre calidad del aire en la Ciudad de México?”</p>
-            <button type="button" class="btn btn-secondary" data-copy-text="¿Qué datos oficiales hay sobre calidad del aire en la Ciudad de México?">Copiar pregunta sobre calidad del aire</button>
+            <span class="copy">
+              <button type="button" class="btn btn-secondary btn-sm btn-copy" data-copy-text="¿Qué datos oficiales hay sobre calidad del aire en la Ciudad de México?">
+                <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"/></svg>
+                <svg class="icon icon-check" aria-hidden="true"><use href="#i-check"/></svg>
+                <span>Copiar<span class="sr-only"> pregunta sobre calidad del aire</span></span>
+              </button>
+              <span class="copy-tip" role="status"></span>
+            </span>
           </article>
           <article class="prompt-card">
             <p class="prompt-text">“Muéstrame qué información publica el IMSS sobre derechohabientes y salud.”</p>
-            <button type="button" class="btn btn-secondary" data-copy-text="Muéstrame qué información publica el IMSS sobre derechohabientes y salud.">Copiar pregunta sobre el IMSS</button>
+            <span class="copy">
+              <button type="button" class="btn btn-secondary btn-sm btn-copy" data-copy-text="Muéstrame qué información publica el IMSS sobre derechohabientes y salud.">
+                <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"/></svg>
+                <svg class="icon icon-check" aria-hidden="true"><use href="#i-check"/></svg>
+                <span>Copiar<span class="sr-only"> pregunta sobre el IMSS</span></span>
+              </button>
+              <span class="copy-tip" role="status"></span>
+            </span>
           </article>
           <article class="prompt-card">
             <p class="prompt-text">“Compara qué estados tienen conjuntos de datos abiertos sobre transporte público.”</p>
-            <button type="button" class="btn btn-secondary" data-copy-text="Compara qué estados tienen conjuntos de datos abiertos sobre transporte público.">Copiar pregunta sobre transporte público</button>
+            <span class="copy">
+              <button type="button" class="btn btn-secondary btn-sm btn-copy" data-copy-text="Compara qué estados tienen conjuntos de datos abiertos sobre transporte público.">
+                <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"/></svg>
+                <svg class="icon icon-check" aria-hidden="true"><use href="#i-check"/></svg>
+                <span>Copiar<span class="sr-only"> pregunta sobre transporte público</span></span>
+              </button>
+              <span class="copy-tip" role="status"></span>
+            </span>
           </article>
           <article class="prompt-card">
             <p class="prompt-text">“Revisa las primeras filas del conjunto de datos que encontraste y resúmelo en español sencillo.”</p>
-            <button type="button" class="btn btn-secondary" data-copy-text="Revisa las primeras filas del conjunto de datos que encontraste y resúmelo en español sencillo.">Copiar pregunta para resumir datos</button>
+            <span class="copy">
+              <button type="button" class="btn btn-secondary btn-sm btn-copy" data-copy-text="Revisa las primeras filas del conjunto de datos que encontraste y resúmelo en español sencillo.">
+                <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"/></svg>
+                <svg class="icon icon-check" aria-hidden="true"><use href="#i-check"/></svg>
+                <span>Copiar<span class="sr-only"> pregunta para resumir datos</span></span>
+              </button>
+              <span class="copy-tip" role="status"></span>
+            </span>
           </article>
         </div>
       </div>
@@ -363,7 +487,7 @@ make build
             <li><strong>Formatos de salida:</strong> <code>TOON</code> por defecto (compacto para ahorrar tokens), además de <code>JSON</code> y <code>Markdown</code>.</li>
             <li><strong>Seguridad y WebMCP:</strong> protección SSRF en clientes HTTP, validación de origen/CSRF, límites de tasa, sanitización Unicode anti-<span lang="en">prompt injection</span> y soporte declarativo/imperativo para WebMCP en esta página.</li>
           </ul>
-          <p><a href="https://github.com/open-mexico/mcp-mexico" rel="noopener noreferrer">Explora el código fuente en GitHub</a> · <a href="/llms.txt">Lee la especificación compacta (/llms.txt)</a></p>
+          <p><a href="https://github.com/open-mexico/mcp-mexico" rel="noopener noreferrer">Explora el código fuente en GitHub<svg class="icon icon-ext" aria-hidden="true"><use href="#i-ext"/></svg><span class="sr-only"> (abre sitio externo)</span></a> · <a href="/llms.txt">Lee la especificación compacta (/llms.txt)</a></p>
         </div>
       </details>
     </section>
@@ -377,13 +501,14 @@ make build
       <div class="portal-groups">
         {{range .PortalGroups}}
         <article class="card portal-group">
-          <h3>{{.Title}}</h3>
+          <h3>{{.Title}} <span class="count-badge">{{len .Portals}}</span></h3>
           <ul class="portal-chip-list">
             {{range .Portals}}
             <li>
               <a class="portal-chip" href="{{.BaseURL}}" rel="noopener noreferrer">
-                <span class="portal-chip-name">{{.Name}}</span>
+                <span class="portal-chip-name">{{.Name}}<svg class="icon icon-ext" aria-hidden="true"><use href="#i-ext"/></svg></span>
                 <span class="portal-chip-entity">{{.Entity}}</span>
+                <span class="sr-only">(abre sitio externo)</span>
               </a>
             </li>
             {{end}}
@@ -416,7 +541,7 @@ make build
       </div>
       <nav aria-label="Enlaces del proyecto">
         <ul class="footer-links">
-          <li><a href="https://github.com/open-mexico/mcp-mexico" rel="noopener noreferrer">GitHub</a></li>
+          <li><a href="https://github.com/open-mexico/mcp-mexico" rel="noopener noreferrer">GitHub<svg class="icon icon-ext" aria-hidden="true"><use href="#i-ext"/></svg><span class="sr-only"> (abre sitio externo)</span></a></li>
           <li><a href="/llms.txt">Para IAs (llms.txt)</a></li>
           <li><a href="/healthz">Estado</a></li>
         </ul>

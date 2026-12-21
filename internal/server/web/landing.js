@@ -5,6 +5,7 @@
   const mcpEndpoint = bodyEl?.dataset.mcpEndpoint || `${window.location.origin}/mcp`;
   const publicURL = bodyEl?.dataset.publicUrl || window.location.origin;
   const liveStatus = document.getElementById('live-status');
+  const SVG_NS = 'http://www.w3.org/2000/svg';
 
   function announce(message) {
     if (!liveStatus) return;
@@ -12,6 +13,40 @@
     window.requestAnimationFrame(() => {
       liveStatus.textContent = message;
     });
+  }
+
+  function readStorage(key) {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+
+  function writeStorage(key, value) {
+    try {
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    } catch {
+      // Ignore storage errors (e.g. restricted privacy mode); the UI still works for this view.
+    }
+  }
+
+  function createIcon(symbolID, className) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('class', `icon ${className || ''}`.trim());
+    svg.setAttribute('aria-hidden', 'true');
+    const use = document.createElementNS(SVG_NS, 'use');
+    use.setAttribute('href', `#${symbolID}`);
+    svg.appendChild(use);
+    return svg;
+  }
+
+  function createSROnly(text) {
+    const span = document.createElement('span');
+    span.className = 'sr-only';
+    span.textContent = text;
+    return span;
   }
 
   // Two-state light/dark color-scheme override synced with <meta name="color-scheme">.
@@ -39,15 +74,7 @@
       const target = currentScheme() === 'dark' ? 'light' : 'dark';
       const nextMeta = target === systemScheme() ? 'light dark' : target;
       applyStoredScheme(nextMeta);
-      try {
-        if (nextMeta === 'light dark') {
-          localStorage.removeItem('color-scheme');
-        } else {
-          localStorage.setItem('color-scheme', nextMeta);
-        }
-      } catch {
-        // Ignore storage errors (e.g. restricted privacy mode); theme still applies for this view.
-      }
+      writeStorage('color-scheme', nextMeta === 'light dark' ? null : nextMeta);
       announce(target === 'dark' ? 'Modo oscuro activado.' : 'Modo claro activado.');
     });
 
@@ -58,8 +85,11 @@
     });
   }
 
-  // Accessible ARIA tabs with arrow, Home and End keyboard navigation.
+  // Accessible ARIA tabs with arrow, Home and End keyboard navigation,
+  // deep links (#conectar-<tab>) and a remembered last choice.
+  const TAB_STORAGE_KEY = 'mcp-mexico-tab';
   const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+
   function activateTab(nextTab, moveFocus) {
     for (const tab of tabs) {
       const selected = tab === nextTab;
@@ -70,6 +100,20 @@
       if (panel) panel.hidden = !selected;
     }
     if (moveFocus) nextTab.focus();
+    writeStorage(TAB_STORAGE_KEY, nextTab.dataset.tabKey || null);
+  }
+
+  function tabByKey(key) {
+    return tabs.find((tab) => tab.dataset.tabKey === key) || null;
+  }
+
+  function applyTabFromHash() {
+    const match = /^#conectar-([a-z]+)$/.exec(window.location.hash);
+    const tab = match ? tabByKey(match[1]) : null;
+    if (!tab) return false;
+    activateTab(tab, false);
+    document.getElementById('instalar')?.scrollIntoView();
+    return true;
   }
 
   for (let i = 0; i < tabs.length; i++) {
@@ -88,12 +132,18 @@
     });
   }
 
-  // Copy-to-clipboard buttons with graceful fallback and polite announcements.
-  async function copyText(text) {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      await navigator.clipboard.writeText(text);
-      return;
+  if (tabs.length > 0 && !applyTabFromHash()) {
+    const remembered = tabByKey(readStorage(TAB_STORAGE_KEY) || '');
+    if (remembered && remembered.getAttribute('aria-selected') !== 'true') {
+      activateTab(remembered, false);
     }
+  }
+  window.addEventListener('hashchange', applyTabFromHash);
+
+  // Copy-to-clipboard buttons (event delegation so dynamically rendered results work too).
+  // Feedback: icon swap + role="status" bubble next to the button; the label never changes width.
+  function legacyCopy(text) {
+    const previousFocus = document.activeElement;
     const ta = document.createElement('textarea');
     ta.value = text;
     ta.setAttribute('readonly', '');
@@ -101,38 +151,111 @@
     document.body.appendChild(ta);
     ta.select();
     try {
-      const ok = document.execCommand('copy');
-      if (!ok) throw new Error('copy command failed');
+      return document.execCommand('copy');
     } finally {
       ta.remove();
+      if (previousFocus instanceof HTMLElement) previousFocus.focus({ preventScroll: true });
     }
   }
 
-  const copyButtons = document.querySelectorAll('[data-copy-target], [data-copy-text]');
-  for (const btn of copyButtons) {
-    const originalLabel = btn.textContent;
-    let resetTimer = null;
-    btn.addEventListener('click', async () => {
-      let value = btn.getAttribute('data-copy-text');
-      if (value === null) {
-        const targetId = btn.getAttribute('data-copy-target');
-        const target = targetId ? document.getElementById(targetId) : null;
-        if (!target) return;
-        value = target.textContent || '';
+  async function copyText(text) {
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+        throw new Error('clipboard API unavailable');
       }
-      try {
-        await copyText(value);
-        btn.textContent = 'Copiado';
-        announce('Texto copiado al portapapeles.');
-      } catch {
-        btn.textContent = 'Error al copiar';
-        announce('No se pudo copiar automáticamente; selecciona el texto manualmente.');
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // Plain-HTTP local deployments lack the async Clipboard API; fall back to the legacy path.
+      if (!legacyCopy(text)) throw new Error('copy command failed');
+    }
+  }
+
+  const copyTimers = new WeakMap();
+  let lastCopyMessage = '';
+
+  function reportCopy(btn, ok) {
+    const wrapper = btn.parentElement;
+    const tip = wrapper && wrapper.classList.contains('copy') ? wrapper.querySelector('.copy-tip') : null;
+    window.clearTimeout(copyTimers.get(btn));
+    btn.removeAttribute('data-copied');
+    btn.removeAttribute('data-failed');
+    let message = ok ? 'Copiado' : 'No se pudo copiar; selecciona el texto manualmente';
+    // VoiceOver skips a message identical to the previous one from the same region.
+    if (message === lastCopyMessage) message += '\u00A0';
+    lastCopyMessage = message;
+    btn.setAttribute(ok ? 'data-copied' : 'data-failed', '');
+    if (tip) {
+      tip.textContent = '';
+      window.requestAnimationFrame(() => {
+        tip.textContent = message;
+      });
+    } else {
+      announce(message);
+    }
+    copyTimers.set(btn, window.setTimeout(() => {
+      btn.removeAttribute('data-copied');
+      btn.removeAttribute('data-failed');
+      if (tip) tip.textContent = '';
+    }, 2000));
+  }
+
+  document.addEventListener('click', async (event) => {
+    const btn = event.target instanceof Element ? event.target.closest('[data-copy-target], [data-copy-text]') : null;
+    if (!btn) return;
+    let value = btn.getAttribute('data-copy-text');
+    if (value === null) {
+      const targetId = btn.getAttribute('data-copy-target');
+      const target = targetId ? document.getElementById(targetId) : null;
+      if (!target) return;
+      // innerText keeps rendered line breaks; textContent is the fallback for unrendered nodes.
+      value = (target.innerText || target.textContent || '').trim();
+    }
+    if (!value) return;
+    try {
+      await copyText(value);
+      reportCopy(btn, true);
+    } catch {
+      reportCopy(btn, false);
+    }
+  });
+
+  function createCopyButton(label, hiddenContext, text, variant) {
+    const wrapper = document.createElement('span');
+    wrapper.className = 'copy';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `btn ${variant || 'btn-secondary'} btn-sm btn-copy`;
+    btn.setAttribute('data-copy-text', text);
+    btn.appendChild(createIcon('i-copy', 'icon-copy'));
+    btn.appendChild(createIcon('i-check', 'icon-check'));
+    const labelEl = document.createElement('span');
+    labelEl.textContent = label;
+    if (hiddenContext) labelEl.appendChild(createSROnly(hiddenContext));
+    btn.appendChild(labelEl);
+    const tip = document.createElement('span');
+    tip.className = 'copy-tip';
+    tip.setAttribute('role', 'status');
+    wrapper.append(btn, tip);
+    return wrapper;
+  }
+
+  // Highlight the navigation link of the section currently in view.
+  const navLinks = Array.from(document.querySelectorAll('.site-nav a[href^="#"]'));
+  if (navLinks.length > 0 && 'IntersectionObserver' in window) {
+    const linkFor = new Map(navLinks.map((link) => [link.getAttribute('href').slice(1), link]));
+    const sectionObserver = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const active = linkFor.get(entry.target.id) || null;
+        for (const link of navLinks) {
+          if (link === active) link.setAttribute('aria-current', 'true');
+          else link.removeAttribute('aria-current');
+        }
       }
-      if (resetTimer) window.clearTimeout(resetTimer);
-      resetTimer = window.setTimeout(() => {
-        btn.textContent = originalLabel;
-      }, 2200);
-    });
+    }, { rootMargin: '-35% 0px -60% 0px' });
+    for (const section of document.querySelectorAll('main > section')) {
+      sectionObserver.observe(section);
+    }
   }
 
   // Same-origin MCP JSON-RPC helper (protocol 2026-07-28, handles JSON and multi-frame SSE).
@@ -164,12 +287,21 @@
     return JSON.parse(raw);
   }
 
+  class MCPHTTPError extends Error {
+    constructor(status) {
+      super(`El servidor respondió HTTP ${status}.`);
+      this.name = 'MCPHTTPError';
+      this.status = status;
+    }
+  }
+
   let rpcSeq = 1;
 
-  async function callMCPTool(name, args) {
+  async function callMCPTool(name, args, signal) {
     const reqID = rpcSeq++;
     const resp = await fetch('/mcp', {
       method: 'POST',
+      signal,
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json, text/event-stream',
@@ -192,7 +324,7 @@
       }),
     });
     if (!resp.ok) {
-      throw new Error(`El servidor respondió HTTP ${resp.status}.`);
+      throw new MCPHTTPError(resp.status);
     }
     const raw = await resp.text();
     const frame = parseMCPPayload(raw, resp.headers.get('content-type') || '', reqID);
@@ -200,6 +332,19 @@
       throw new Error(frame.error.message || 'Error en la llamada MCP.');
     }
     return frame.result || {};
+  }
+
+  function friendlyError(err) {
+    if (err instanceof MCPHTTPError) {
+      if (err.status === 429) return 'Hiciste muchas búsquedas seguidas. Espera unos segundos e inténtalo de nuevo.';
+      if (err.status === 403) return 'El servidor rechazó la solicitud desde esta página.';
+      if (err.status >= 500) return 'El servidor tuvo un problema al consultar los portales. Inténtalo de nuevo en un momento.';
+      return `El servidor respondió con un error (HTTP ${err.status}).`;
+    }
+    if (err instanceof TypeError) {
+      return 'No pudimos conectar con el servidor. Revisa tu conexión e inténtalo de nuevo.';
+    }
+    return err instanceof Error && err.message ? err.message : 'Ocurrió un error inesperado al buscar.';
   }
 
   function safeExternalHref(rawURL) {
@@ -214,12 +359,99 @@
     }
   }
 
-  function renderError(container, message) {
+  // Declarative WebMCP + human interactive search form.
+  const searchForm = document.getElementById('buscar-datos-form');
+  const resultsEl = document.getElementById('buscar-resultados');
+  const queryInput = document.getElementById('consulta-input');
+  const portalSelect = document.getElementById('portal-select');
+
+  const portalNames = new Map(
+    Array.from(portalSelect ? portalSelect.options : [])
+      .filter((opt) => opt.value)
+      .map((opt) => [opt.value, (opt.textContent || '').trim()]),
+  );
+  const portalCount = Number.parseInt(bodyEl?.dataset.portalCount || '', 10) || portalNames.size;
+
+  const numberFmt = new Intl.NumberFormat('es-MX');
+  const dateFmt = new Intl.DateTimeFormat('es-MX', { dateStyle: 'medium', timeZone: 'UTC' });
+  const relFmt = new Intl.RelativeTimeFormat('es-MX', { numeric: 'auto' });
+
+  function createUpdatedTime(raw) {
+    const text = String(raw || '').trim();
+    const time = document.createElement('time');
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+    const date = match ? new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))) : null;
+    if (!date || Number.isNaN(date.getTime())) {
+      time.textContent = `Actualizado: ${text}`;
+      return time;
+    }
+    time.dateTime = text;
+    const days = Math.round((date.getTime() - Date.now()) / 86400000);
+    const absDays = Math.abs(days);
+    let relative;
+    if (absDays < 31) relative = relFmt.format(days, 'day');
+    else if (absDays < 365) relative = relFmt.format(Math.round(days / 30), 'month');
+    else relative = relFmt.format(Math.round(days / 365), 'year');
+    time.textContent = `Actualizado ${relative}`;
+    time.title = dateFmt.format(date);
+    return time;
+  }
+
+  function submitSearchForm() {
+    if (!searchForm) return;
+    if (typeof searchForm.requestSubmit === 'function') {
+      searchForm.requestSubmit();
+    } else {
+      searchForm.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+    }
+  }
+
+  function renderError(container, message, onRetry) {
     container.replaceChildren();
-    const box = document.createElement('p');
+    const box = document.createElement('div');
     box.className = 'error-box';
-    box.textContent = message;
+    const text = document.createElement('p');
+    text.textContent = message;
+    box.appendChild(text);
+    if (onRetry) {
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'btn btn-secondary btn-sm';
+      retry.textContent = 'Reintentar';
+      retry.addEventListener('click', onRetry);
+      box.appendChild(retry);
+    }
     container.appendChild(box);
+  }
+
+  function renderLoading(container, portal) {
+    container.replaceChildren();
+    const status = document.createElement('p');
+    status.className = 'search-status';
+    const spinner = document.createElement('span');
+    spinner.className = 'spinner';
+    spinner.setAttribute('aria-hidden', 'true');
+    const label = document.createElement('span');
+    label.textContent = portal
+      ? `Buscando en ${portalNames.get(portal) || portal}…`
+      : `Consultando ${portalCount} portales en paralelo…`;
+    status.append(spinner, label);
+    container.appendChild(status);
+
+    const list = document.createElement('ul');
+    list.className = 'result-list';
+    list.setAttribute('aria-hidden', 'true');
+    for (let i = 0; i < 3; i++) {
+      const li = document.createElement('li');
+      li.className = 'result-item skeleton';
+      for (const kind of ['is-title', 'is-meta', 'is-text']) {
+        const line = document.createElement('span');
+        line.className = `skeleton-line ${kind}`;
+        li.appendChild(line);
+      }
+      list.appendChild(li);
+    }
+    container.appendChild(list);
   }
 
   function extractSearchData(result) {
@@ -237,93 +469,154 @@
     return {};
   }
 
-  function renderSearchResults(container, result) {
+  function renderEmpty(container, portal) {
+    const box = document.createElement('div');
+    box.className = 'empty-state';
+    const title = document.createElement('p');
+    title.textContent = 'No se encontraron conjuntos de datos para esta consulta.';
+    const hint = document.createElement('p');
+    hint.textContent = portal
+      ? 'Prueba quitando el filtro de fuente o usando palabras más generales.'
+      : 'Prueba con palabras más generales o con uno de los ejemplos de arriba.';
+    box.append(title, hint);
+    if (portal && portalSelect) {
+      const widen = document.createElement('button');
+      widen.type = 'button';
+      widen.className = 'btn btn-secondary btn-sm';
+      widen.textContent = 'Buscar en todas las fuentes';
+      widen.addEventListener('click', () => {
+        portalSelect.value = '';
+        submitSearchForm();
+      });
+      box.appendChild(widen);
+    }
+    container.appendChild(box);
+  }
+
+  function renderResultItem(item) {
+    const li = document.createElement('li');
+    li.className = 'result-item';
+    const label = String(item.titulo || item.nombre || item.id || 'Conjunto de datos');
+
+    const title = document.createElement('h3');
+    title.className = 'result-title';
+    const href = safeExternalHref(item.url);
+    if (href) {
+      const a = document.createElement('a');
+      a.href = href;
+      a.rel = 'noopener noreferrer';
+      a.textContent = label;
+      a.appendChild(createIcon('i-ext', 'icon-ext'));
+      a.appendChild(createSROnly(' (abre sitio externo)'));
+      title.appendChild(a);
+    } else {
+      title.textContent = label;
+    }
+    li.appendChild(title);
+
+    const meta = document.createElement('p');
+    meta.className = 'result-meta';
+    if (item.portal) {
+      const badge = document.createElement('span');
+      badge.className = 'badge';
+      badge.textContent = portalNames.get(item.portal) || String(item.portal);
+      meta.appendChild(badge);
+    }
+    if (item.organizacion) {
+      const org = document.createElement('span');
+      org.textContent = String(item.organizacion);
+      meta.appendChild(org);
+    }
+    if (item.actualizado) {
+      meta.appendChild(createUpdatedTime(item.actualizado));
+    }
+    if (meta.childElementCount > 0) li.appendChild(meta);
+
+    const formats = Array.isArray(item.formatos_recursos) ? item.formatos_recursos.filter(Boolean) : [];
+    const numResources = typeof item.num_recursos === 'number' ? item.num_recursos : 0;
+    if (formats.length > 0 || numResources > 0) {
+      const formatList = document.createElement('ul');
+      formatList.className = 'format-list';
+      formatList.setAttribute('aria-label', 'Formatos disponibles');
+      for (const format of formats.slice(0, 8)) {
+        const chip = document.createElement('li');
+        chip.className = 'format-chip';
+        chip.textContent = String(format);
+        formatList.appendChild(chip);
+      }
+      if (numResources > 0) {
+        const count = document.createElement('li');
+        count.textContent = numResources === 1 ? '1 recurso' : `${numberFmt.format(numResources)} recursos`;
+        formatList.appendChild(count);
+      }
+      li.appendChild(formatList);
+    }
+
+    if (item.descripcion) {
+      const desc = document.createElement('p');
+      desc.className = 'result-desc';
+      desc.textContent = String(item.descripcion);
+      li.appendChild(desc);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'result-actions';
+    const portalPart = item.portal ? ` del portal ${item.portal}` : '';
+    const idPart = item.id ? ` (id: ${item.id})` : '';
+    const prompt = `Usa mcp-mexico para revisar el conjunto de datos "${label}"${portalPart}${idPart} y resúmelo en español sencillo: qué contiene, quién lo publica y qué preguntas puedo responder con él.`;
+    actions.appendChild(createCopyButton('Copiar pregunta para tu IA', ` sobre ${label}`, prompt, 'btn-primary'));
+    if (item.id) {
+      actions.appendChild(createCopyButton('Copiar ID', ` de ${label}`, String(item.id)));
+    }
+    li.appendChild(actions);
+    return li;
+  }
+
+  function renderSearchResults(container, result, portal, onRetry) {
     container.replaceChildren();
     if (result.isError) {
       const text = result.content?.[0]?.text || 'No se pudo completar la búsqueda.';
-      renderError(container, text);
-      return;
+      renderError(container, text, onRetry);
+      return 'No se pudo completar la búsqueda.';
     }
 
     const sc = extractSearchData(result);
     const items = Array.isArray(sc.conjuntos) ? sc.conjuntos : [];
     const total = typeof sc.total === 'number' ? sc.total : items.length;
 
+    if (items.length === 0) {
+      renderEmpty(container, portal);
+      return 'No se encontraron conjuntos de datos.';
+    }
+
     const summary = document.createElement('p');
     summary.className = 'result-summary';
-    summary.textContent = items.length === 0
-      ? 'No se encontraron conjuntos de datos para esta consulta.'
-      : `Mostrando ${items.length} de ${total.toLocaleString('es-MX')} conjuntos de datos encontrados.`;
+    let summaryText = `Mostrando ${items.length} de ${numberFmt.format(total)} conjuntos de datos encontrados`;
+    if (typeof sc.portales_consultados === 'number' && sc.portales_consultados > 1) {
+      const ok = typeof sc.portales_exitosos === 'number' ? sc.portales_exitosos : sc.portales_consultados;
+      summaryText += ` en ${ok} de ${sc.portales_consultados} portales`;
+    }
+    summary.textContent = `${summaryText}.`;
     container.appendChild(summary);
 
-    if (sc.aviso) {
+    const failed = Array.isArray(sc.errores_portales) ? sc.errores_portales.length : 0;
+    if (sc.aviso || failed > 0) {
       const notice = document.createElement('p');
       notice.className = 'result-notice';
-      notice.textContent = String(sc.aviso);
+      notice.textContent = sc.aviso
+        ? String(sc.aviso)
+        : `${failed === 1 ? 'Un portal no respondió' : `${failed} portales no respondieron`} a tiempo; los resultados pueden estar incompletos.`;
       container.appendChild(notice);
     }
 
-    if (items.length === 0) return;
-
     const list = document.createElement('ul');
     list.className = 'result-list';
-
     for (const item of items) {
-      const li = document.createElement('li');
-      li.className = 'result-item';
-
-      const title = document.createElement('h3');
-      title.className = 'result-title';
-      const href = safeExternalHref(item.url);
-      const label = item.titulo || item.nombre || item.id || 'Conjunto de datos';
-      if (href) {
-        const a = document.createElement('a');
-        a.href = href;
-        a.rel = 'noopener noreferrer';
-        a.textContent = label;
-        title.appendChild(a);
-      } else {
-        title.textContent = label;
-      }
-      li.appendChild(title);
-
-      const metaParts = [];
-      if (item.portal) metaParts.push(`Portal: ${item.portal}`);
-      if (item.organizacion) metaParts.push(`Organización: ${item.organizacion}`);
-      if (item.actualizado) metaParts.push(`Actualizado: ${item.actualizado}`);
-      if (typeof item.num_recursos === 'number' && item.num_recursos > 0) {
-        metaParts.push(`Recursos: ${item.num_recursos}`);
-      }
-      if (Array.isArray(item.formatos_recursos) && item.formatos_recursos.length > 0) {
-        metaParts.push(`Formatos: ${item.formatos_recursos.join(', ')}`);
-      }
-      if (item.id) metaParts.push(`ID: ${item.id}`);
-      if (metaParts.length > 0) {
-        const meta = document.createElement('p');
-        meta.className = 'result-meta';
-        meta.textContent = metaParts.join(' · ');
-        li.appendChild(meta);
-      }
-
-      if (item.descripcion) {
-        const desc = document.createElement('p');
-        desc.className = 'result-desc';
-        desc.textContent = String(item.descripcion);
-        li.appendChild(desc);
-      }
-
-      list.appendChild(li);
+      list.appendChild(renderResultItem(item));
     }
-
     container.appendChild(list);
+    return `Se encontraron ${numberFmt.format(total)} conjuntos; mostrando ${items.length}.`;
   }
-
-  // Declarative WebMCP + human interactive search form.
-  const searchForm = document.getElementById('buscar-datos-form');
-  const resultsEl = document.getElementById('buscar-resultados');
-  const submitBtn = document.getElementById('buscar-submit');
-  const queryInput = document.getElementById('consulta-input');
-  const portalSelect = document.getElementById('portal-select');
 
   const exampleChips = document.querySelectorAll('[data-example-query]');
   for (const chip of exampleChips) {
@@ -335,12 +628,40 @@
         const hasOption = Array.from(portalSelect.options).some((opt) => opt.value === wantedPortal);
         portalSelect.value = hasOption ? wantedPortal : '';
       }
-      if (typeof searchForm.requestSubmit === 'function') {
-        searchForm.requestSubmit();
-      } else {
-        searchForm.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
-      }
+      submitSearchForm();
     });
+  }
+
+  let searchController = null;
+
+  async function performSearch(args) {
+    // A newer search supersedes any in-flight one so results never arrive out of order.
+    if (searchController) searchController.abort();
+    const controller = new AbortController();
+    searchController = controller;
+    const retry = () => performSearch(args);
+
+    resultsEl.setAttribute('aria-busy', 'true');
+    renderLoading(resultsEl, args.portal || '');
+    try {
+      const result = await callMCPTool('buscar_conjuntos_datos', args, controller.signal);
+      if (controller.signal.aborted) return result;
+      announce(renderSearchResults(resultsEl, result, args.portal || '', retry));
+      return result;
+    } catch (err) {
+      if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        return { content: [{ type: 'text', text: 'Búsqueda reemplazada por una consulta más reciente.' }], isError: true };
+      }
+      const msg = friendlyError(err);
+      renderError(resultsEl, msg, retry);
+      announce(msg);
+      return { content: [{ type: 'text', text: msg }], isError: true };
+    } finally {
+      if (searchController === controller) {
+        searchController = null;
+        resultsEl.setAttribute('aria-busy', 'false');
+      }
+    }
   }
 
   if (searchForm && resultsEl) {
@@ -355,37 +676,14 @@
       const args = { consulta, limite, formato: 'json' };
       if (portal) args.portal = portal;
 
-      const run = async () => {
-        if (!consulta) {
-          renderError(resultsEl, 'Escribe al menos una palabra clave para buscar.');
-          return { content: [{ type: 'text', text: 'Falta el parámetro obligatorio consulta.' }], isError: true };
-        }
-        resultsEl.setAttribute('aria-busy', 'true');
-        resultsEl.replaceChildren();
-        const loading = document.createElement('p');
-        loading.className = 'search-loading';
-        loading.textContent = portal
-          ? `Buscando en ${portal}…`
-          : 'Buscando en los portales de datos abiertos…';
-        resultsEl.appendChild(loading);
-        if (submitBtn) submitBtn.disabled = true;
-        try {
-          const result = await callMCPTool('buscar_conjuntos_datos', args);
-          renderSearchResults(resultsEl, result);
-          announce('Búsqueda completada.');
-          return result;
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Error de red al consultar /mcp.';
-          renderError(resultsEl, msg);
-          announce('Ocurrió un error al realizar la búsqueda.');
-          return { content: [{ type: 'text', text: msg }], isError: true };
-        } finally {
-          resultsEl.setAttribute('aria-busy', 'false');
-          if (submitBtn) submitBtn.disabled = false;
-        }
-      };
-
-      const promise = run();
+      let promise;
+      if (!consulta) {
+        renderError(resultsEl, 'Escribe al menos una palabra clave para buscar.');
+        queryInput?.focus();
+        promise = Promise.resolve({ content: [{ type: 'text', text: 'Falta el parámetro obligatorio consulta.' }], isError: true });
+      } else {
+        promise = performSearch(args);
+      }
       if (event.agentInvoked && typeof event.respondWith === 'function') {
         event.respondWith(promise);
       }

@@ -144,10 +144,24 @@ func TestLandingPageSEOAEOWebMCPAndStrictCSP(t *testing.T) {
 		`tooldescription="`,
 		"toolautosubmit",
 		`toolparamdescription="`,
+		`<optgroup label="Nacional y federal">`,
+		`name="dev-config"`,
+		`class="copy-tip" role="status"`,
+		`<use href="#i-copy"/>`,
+		`data-portal-count="`,
 	} {
 		if !strings.Contains(body, needle) {
 			t.Errorf("landing HTML missing expected substring %q", needle)
 		}
+	}
+
+	// The MCP endpoint copy bar must not be duplicated inside each assistant panel.
+	if strings.Contains(body, `class="panel-url-bar"`) {
+		t.Errorf("landing HTML should not render duplicated panel-url-bar endpoint copies")
+	}
+	// Every copy button must expose a role="status" feedback bubble next to it.
+	if copyBtns, tips := strings.Count(body, `btn-copy"`), strings.Count(body, `class="copy-tip"`); copyBtns == 0 || copyBtns != tips {
+		t.Errorf("expected one copy-tip per copy button, got %d buttons and %d tips", copyBtns, tips)
 	}
 
 	// Verify header contains author attribution.
