@@ -416,6 +416,7 @@ func buildLandingJSONLD(baseURL, mcpEndpoint, version string, portalCount int, f
 				"sameAs": []string{
 					orgGitHubURL,
 					repoGitHubURL,
+					CanonicalPublicURL,
 				},
 			},
 			{
@@ -458,7 +459,7 @@ func buildLandingJSONLD(baseURL, mcpEndpoint, version string, portalCount int, f
 				"image":               imageObj,
 				"author":              map[string]string{"@id": authorID},
 				"publisher":           map[string]string{"@id": orgID},
-				"description":         fmt.Sprintf("Servidor Model Context Protocol (MCP) en Go para consultar datos abiertos publicados en México (%d portales activos CKAN v3, DKAN y GeoNode en expansión continua).", portalCount),
+				"description":         fmt.Sprintf("Servidor Model Context Protocol (MCP) en Go para consultar datos abiertos publicados en México (%d fuentes activas CKAN v3, DKAN, GeoNode y APIs abiertas especializadas en expansión continua).", portalCount),
 				"offers": map[string]any{
 					"@type":         "Offer",
 					"price":         "0",

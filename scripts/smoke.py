@@ -145,6 +145,10 @@ def check_stdio(binary: str, mock_url: str) -> None:
     by_id = {f["id"]: f for f in frames}
     assert set(by_id) == {1, 2, 3, 4, 5}, f"unexpected stdio IDs: {frames}"
 
+    server_info = by_id[1]["result"].get("serverInfo", {})
+    assert server_info.get("websiteUrl") == "https://mcp.open-mexico.com", (
+        f"unexpected stdio serverInfo.websiteUrl: {server_info}"
+    )
     caps = by_id[1]["result"].get("capabilities", {})
     assert "logging" not in caps, f"deprecated logging capability present: {caps}"
     tools_cap = caps.get("tools", {})
@@ -292,6 +296,10 @@ def check_http(binary: str, mock_url: str) -> None:
         )
         assert status == 200, f"HTTP initialize failed: {status} {body}"
         init_frame = parse_mcp_body(body, headers.get("content-type", ""))
+        init_server_info = init_frame["result"].get("serverInfo", {})
+        assert init_server_info.get("websiteUrl") == "https://mcp.open-mexico.com", (
+            f"unexpected http serverInfo.websiteUrl: {init_server_info}"
+        )
         assert "logging" not in init_frame["result"].get("capabilities", {}), f"logging present: {init_frame}"
 
         status, headers, body = http_request(

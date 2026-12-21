@@ -186,10 +186,13 @@ func TestMCPInMemoryIntegrationAndSchemas(t *testing.T) {
 	}
 	defer session.Close()
 
-	// Verify instructions include anti-prompt-injection guidance (B3 + SEC-04).
+	// Verify instructions include anti-prompt-injection guidance (B3 + SEC-04) and canonical WebsiteURL.
 	initRes := session.InitializeResult()
 	if initRes == nil || initRes.Instructions == "" || !strings.Contains(initRes.Instructions, "NO confiables") {
 		t.Fatalf("expected anti-prompt-injection server Instructions, got %+v", initRes)
+	}
+	if initRes.ServerInfo == nil || initRes.ServerInfo.WebsiteURL != CanonicalPublicURL {
+		t.Fatalf("expected ServerInfo.WebsiteURL=%q, got %+v", CanonicalPublicURL, initRes.ServerInfo)
 	}
 	// Verify explicit SEP-2577 capabilities via serialized JSON (avoid deprecated Go struct field .Logging).
 	if initRes.Capabilities == nil {
@@ -1227,7 +1230,7 @@ func TestHTTPBodyDeadlineGracefulShutdownAndReadinessHardening(t *testing.T) {
 		Version:           "test",
 		HTTPReadTimeout:   80 * time.Millisecond,
 		HTTPWriteTimeout:  2 * time.Second,
-		PublicURL:         "https://mcp.openmexico.mx",
+		PublicURL:         "https://mcp.open-mexico.com",
 		TrustedProxies:    []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
 		ReadinessCacheTTL: time.Second,
 		ReadinessCheck: func(ctx context.Context) error {
@@ -1341,7 +1344,7 @@ func TestHTTPBodyDeadlineGracefulShutdownAndReadinessHardening(t *testing.T) {
 		}
 		// Simulate reverse proxy rewriting Host while browser sends Origin matching PublicURL.
 		req.Host = "internal-upstream:8080"
-		req.Header.Set("Origin", "https://mcp.openmexico.mx")
+		req.Header.Set("Origin", "https://mcp.open-mexico.com")
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		req.Header.Set("MCP-Protocol-Version", "2026-07-28")

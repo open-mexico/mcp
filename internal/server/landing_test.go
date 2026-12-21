@@ -26,7 +26,7 @@ func TestLandingPageSEOAEOWebMCPAndStrictCSP(t *testing.T) {
 	srv, err := New(Config{
 		Name:      "mcp-mexico",
 		Version:   "v1.2.3",
-		PublicURL: "https://mcp.openmexico.example",
+		PublicURL: "https://mcp.open-mexico.com",
 		Portals:   samplePortals(),
 	})
 	if err != nil {
@@ -90,7 +90,7 @@ func TestLandingPageSEOAEOWebMCPAndStrictCSP(t *testing.T) {
 		`<script defer src="/app.js?v=`,
 		`<meta name="author" content="Arturo Ortega (@macarthuror)">`,
 		`<link rel="author" href="https://github.com/macarthuror">`,
-		`<link rel="canonical" href="https://mcp.openmexico.example/">`,
+		`<link rel="canonical" href="https://mcp.open-mexico.com/">`,
 		`<link rel="alternate" type="text/markdown" href="/llms.txt"`,
 		`<link rel="apple-touch-icon" href="/logo.png?v=`,
 		`<meta name="application-name" content="mcp-mexico">`,
@@ -110,21 +110,21 @@ func TestLandingPageSEOAEOWebMCPAndStrictCSP(t *testing.T) {
 		"Nacional y federal",
 		"Gobiernos estatales",
 		`class="tech-details"`,
-		`<meta property="og:image" content="https://mcp.openmexico.example/og-image.jpeg?v=`,
-		`<meta property="og:image:url" content="https://mcp.openmexico.example/og-image.jpeg?v=`,
-		`<meta property="og:image:secure_url" content="https://mcp.openmexico.example/og-image.jpeg?v=`,
+		`<meta property="og:image" content="https://mcp.open-mexico.com/og-image.jpeg?v=`,
+		`<meta property="og:image:url" content="https://mcp.open-mexico.com/og-image.jpeg?v=`,
+		`<meta property="og:image:secure_url" content="https://mcp.open-mexico.com/og-image.jpeg?v=`,
 		`<meta property="og:image:type" content="image/jpeg">`,
 		`<meta property="og:image:width" content="2400">`,
 		`<meta property="og:image:height" content="1260">`,
 		`<meta property="og:image:alt" content="Open México — Código Abierto, Datos Libres (github.com/open-mexico)">`,
 		`<meta name="twitter:card" content="summary_large_image">`,
-		`<meta name="twitter:url" content="https://mcp.openmexico.example/">`,
-		`<meta name="twitter:image" content="https://mcp.openmexico.example/og-image.jpeg?v=`,
+		`<meta name="twitter:url" content="https://mcp.open-mexico.com/">`,
+		`<meta name="twitter:image" content="https://mcp.open-mexico.com/og-image.jpeg?v=`,
 		`<meta name="twitter:image:alt" content="Open México — Código Abierto, Datos Libres (github.com/open-mexico)">`,
 		`src="/logo.png?v=`,
 		"Arturo Ortega (@macarthuror)",
 		"Open México",
-		"https://mcp.openmexico.example/mcp",
+		"https://mcp.open-mexico.com/mcp",
 		"https://github.com/macarthuror",
 		"https://github.com/open-mexico/mcp",
 		"git clone https://github.com/open-mexico/mcp.git",
@@ -203,6 +203,17 @@ func TestLandingPageSEOAEOWebMCPAndStrictCSP(t *testing.T) {
 				if logo, ok := node["logo"].(map[string]any); !ok || !strings.Contains(logo["url"].(string), "/logo.png?v=") {
 					t.Errorf("Organization JSON-LD missing logo ImageObject: %+v", node["logo"])
 				}
+				sameAs, _ := node["sameAs"].([]any)
+				foundProdURL := false
+				for _, entry := range sameAs {
+					if entry == CanonicalPublicURL {
+						foundProdURL = true
+						break
+					}
+				}
+				if !foundProdURL {
+					t.Errorf("Organization JSON-LD sameAs missing CanonicalPublicURL %q: %+v", CanonicalPublicURL, node["sameAs"])
+				}
 			}
 			if tp == "WebPage" || tp == "SoftwareApplication" {
 				if img, ok := node["image"].(map[string]any); !ok || !strings.Contains(img["url"].(string), "/og-image.jpeg?v=") {
@@ -222,7 +233,7 @@ func TestLandingCompanionEndpointsAndGzipAnd404Preservation(t *testing.T) {
 	srv, err := New(Config{
 		Name:      "mcp-mexico",
 		Version:   "v1.2.3",
-		PublicURL: "https://mcp.openmexico.example",
+		PublicURL: "https://mcp.open-mexico.com",
 		Portals:   samplePortals(),
 	})
 	if err != nil {
@@ -336,7 +347,7 @@ func TestLandingCompanionEndpointsAndGzipAnd404Preservation(t *testing.T) {
 	if llmsRec.Code != http.StatusOK || !strings.HasPrefix(llmsRec.Header().Get("Content-Type"), "text/markdown") {
 		t.Fatalf("GET /llms.txt unexpected response: code=%d ct=%q", llmsRec.Code, llmsRec.Header().Get("Content-Type"))
 	}
-	if !strings.Contains(llmsRec.Body.String(), "# mcp-mexico") || !strings.Contains(llmsRec.Body.String(), "https://mcp.openmexico.example/mcp") || !strings.Contains(llmsRec.Body.String(), "https://github.com/open-mexico/mcp") || strings.Contains(llmsRec.Body.String(), "https://github.com/open-mexico/mcp-mexico") {
+	if !strings.Contains(llmsRec.Body.String(), "# mcp-mexico") || !strings.Contains(llmsRec.Body.String(), "https://mcp.open-mexico.com/mcp") || !strings.Contains(llmsRec.Body.String(), "https://github.com/open-mexico/mcp") || strings.Contains(llmsRec.Body.String(), "https://github.com/open-mexico/mcp-mexico") {
 		t.Fatalf("unexpected /llms.txt content: %s", llmsRec.Body.String())
 	}
 
@@ -350,7 +361,7 @@ func TestLandingCompanionEndpointsAndGzipAnd404Preservation(t *testing.T) {
 	// Verify /robots.txt.
 	robotsRec := httptest.NewRecorder()
 	handler.ServeHTTP(robotsRec, httptest.NewRequest(http.MethodGet, "/robots.txt", nil))
-	if robotsRec.Code != http.StatusOK || !strings.Contains(robotsRec.Body.String(), "Sitemap: https://mcp.openmexico.example/sitemap.xml") {
+	if robotsRec.Code != http.StatusOK || !strings.Contains(robotsRec.Body.String(), "Sitemap: https://mcp.open-mexico.com/sitemap.xml") {
 		t.Fatalf("GET /robots.txt unexpected: code=%d body=%s", robotsRec.Code, robotsRec.Body.String())
 	}
 
@@ -364,7 +375,7 @@ func TestLandingCompanionEndpointsAndGzipAnd404Preservation(t *testing.T) {
 	if err := xml.Unmarshal(smRec.Body.Bytes(), &parsed); err != nil {
 		t.Fatalf("invalid sitemap.xml: %v", err)
 	}
-	if len(parsed.URLs) != 2 || parsed.URLs[0].Loc != "https://mcp.openmexico.example/" {
+	if len(parsed.URLs) != 2 || parsed.URLs[0].Loc != "https://mcp.open-mexico.com/" {
 		t.Fatalf("unexpected sitemap URLs: %+v", parsed.URLs)
 	}
 
@@ -399,18 +410,18 @@ func TestResolvePublicBaseURLSecurity(t *testing.T) {
 
 	// 2. Trusted proxy honors X-Forwarded-Proto: https.
 	r2 := httptest.NewRequest(http.MethodGet, "/", nil)
-	r2.Host = "mcp.mexico.example"
+	r2.Host = "mcp.open-mexico.com"
 	r2.RemoteAddr = "10.0.0.2:4321"
 	r2.Header.Set("X-Forwarded-Proto", "https, http")
-	if got := srv.resolvePublicBaseURL(r2); got != "https://mcp.mexico.example" {
+	if got := srv.resolvePublicBaseURL(r2); got != "https://mcp.open-mexico.com" {
 		t.Fatalf("trusted XFP should produce https URL, got %q", got)
 	}
 
 	// 3. Direct TLS request uses https.
 	r3 := httptest.NewRequest(http.MethodGet, "/", nil)
-	r3.Host = "mcp.mexico.example"
+	r3.Host = "mcp.open-mexico.com"
 	r3.TLS = &tls.ConnectionState{}
-	if got := srv.resolvePublicBaseURL(r3); got != "https://mcp.mexico.example" {
+	if got := srv.resolvePublicBaseURL(r3); got != "https://mcp.open-mexico.com" {
 		t.Fatalf("TLS request should produce https URL, got %q", got)
 	}
 
@@ -422,11 +433,11 @@ func TestResolvePublicBaseURLSecurity(t *testing.T) {
 	}
 
 	// 5. Explicit PublicURL always takes precedence.
-	srvExplicit, err := New(Config{Name: "mcp-mexico", Version: "test", PublicURL: "https://canonical.example.mx"})
+	srvExplicit, err := New(Config{Name: "mcp-mexico", Version: "test", PublicURL: CanonicalPublicURL})
 	if err != nil {
 		t.Fatalf("New failed: %v", err)
 	}
-	if got := srvExplicit.resolvePublicBaseURL(r4); got != "https://canonical.example.mx" {
+	if got := srvExplicit.resolvePublicBaseURL(r4); got != CanonicalPublicURL {
 		t.Fatalf("explicit PublicURL must override request Host, got %q", got)
 	}
 }
@@ -528,7 +539,7 @@ func TestLandingPlatformCountsDistinguishSpecializedAPIs(t *testing.T) {
 	srv, err := New(Config{
 		Name:      "mcp-mexico",
 		Version:   "v1.3.0",
-		PublicURL: "https://mcp.openmexico.example",
+		PublicURL: "https://mcp.open-mexico.com",
 		Portals:   portals,
 	})
 	if err != nil {

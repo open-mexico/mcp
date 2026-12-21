@@ -20,7 +20,7 @@ import (
 
 func TestParseFlagsDefaultsAndEnv(t *testing.T) {
 	t.Setenv("PORT", "9091")
-	t.Setenv("MCP_PUBLIC_URL", "https://mcp.openmexico.example/")
+	t.Setenv("MCP_PUBLIC_URL", "https://mcp.open-mexico.com/")
 	t.Setenv("DATAMX_BASE_URL", "https://ckan.example.mx/")
 	t.Setenv("MCP_PORTALS", "cdmx, IMSS")
 	t.Setenv("SENTRY_DSN", "https://key@sentry.example.mx/1")
@@ -39,7 +39,7 @@ func TestParseFlagsDefaultsAndEnv(t *testing.T) {
 	if cfg.datamxURL != "https://ckan.example.mx" {
 		t.Fatalf("expected env DATAMX_BASE_URL override trimmed, got %q", cfg.datamxURL)
 	}
-	if cfg.publicURL != "https://mcp.openmexico.example" {
+	if cfg.publicURL != "https://mcp.open-mexico.com" {
 		t.Fatalf("expected env MCP_PUBLIC_URL trimmed, got %q", cfg.publicURL)
 	}
 	if len(cfg.portalIDs) != 2 || cfg.portalIDs[0] != "cdmx" || cfg.portalIDs[1] != "imss" {
@@ -64,7 +64,7 @@ func TestParseFlagsOverrides(t *testing.T) {
 		"--transport=http",
 		"--host=127.0.0.1",
 		"--port=9090",
-		"--public-url=https://datos.openmexico.org/",
+		"--public-url=https://mcp.open-mexico.com/",
 		"--format=markdown",
 		"--datamx-url=https://datos.test",
 		"--portals=datamx,jalisco,datamx",
@@ -89,7 +89,7 @@ func TestParseFlagsOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.transport != "http" || cfg.host != "127.0.0.1" || cfg.port != 9090 || cfg.publicURL != "https://datos.openmexico.org" || cfg.defaultFormat != format.FormatMarkdown {
+	if cfg.transport != "http" || cfg.host != "127.0.0.1" || cfg.port != 9090 || cfg.publicURL != "https://mcp.open-mexico.com" || cfg.defaultFormat != format.FormatMarkdown {
 		t.Fatalf("unexpected core overrides: %+v", cfg)
 	}
 	if cfg.httpTimeout != 5*time.Second || cfg.httpRetries != 2 || cfg.cacheTTL != 0 || cfg.cacheMaxEntries != 100 || cfg.cacheMaxBytes != 1048576 {

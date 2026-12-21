@@ -25,6 +25,8 @@ ARG VERSION=dev
 
 LABEL org.opencontainers.image.title="mcp-mexico" \
       org.opencontainers.image.description="Unified Go MCP server for Mexican public open data (27 federated open-data portals & APIs and expanding)" \
+      org.opencontainers.image.url="https://mcp.open-mexico.com" \
+      org.opencontainers.image.documentation="https://mcp.open-mexico.com/llms.txt" \
       org.opencontainers.image.source="https://github.com/open-mexico/mcp" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.version="${VERSION}"

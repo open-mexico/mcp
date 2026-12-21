@@ -15,6 +15,9 @@ import (
 )
 
 const (
+	// CanonicalPublicURL is the official hosted production URL of mcp-mexico.
+	CanonicalPublicURL = "https://mcp.open-mexico.com"
+
 	// DefaultMaxRequestBodyBytes is the default 1 MiB cap for HTTP request bodies and stdio lines.
 	DefaultMaxRequestBodyBytes int64 = 1 << 20
 	// DefaultMaxConcurrentRequests is the default semaphore cap for concurrent HTTP /mcp calls.
@@ -29,7 +32,7 @@ const (
 	defaultReadinessTimeout    = 3 * time.Second
 	defaultReadinessCacheTTL   = 5 * time.Second
 	defaultDiscoveryCacheTTLMs = 300_000 // 5 minutes for discovery / lists / static resources
-	defaultCatalogPortalCount  = 20
+	defaultCatalogPortalCount  = 27
 	maxCompletionValues        = 100
 	maxToolNameLogRunes        = 64
 	maxLandingCacheEntries     = 16
@@ -145,7 +148,7 @@ func defaultInstructionsForPortals(portalCount int) string {
 		portalWord = "portal"
 	}
 	return "Servidor MCP unificado y federado de datos abiertos de México (catálogo activo en expansión: " +
-		strconv.Itoa(portalCount) + " " + portalWord + " CKAN v3, DKAN y GeoNode nacional, federal, estatales, municipales y académicos). " +
+		strconv.Itoa(portalCount) + " " + portalWord + " CKAN v3, DKAN, GeoNode, ArcGIS Hub, OGC WFS, Tesseract OLAP y APIs REST nacional, federal, estatales, municipales y académicos). " +
 		"Herramientas: (1) buscar_conjuntos_datos para búsqueda paralela federada con filtros, facetas y cursor de paginación (pasa portal para enfocar un portal específico), " +
 		"(2) listar_portales para ver IDs, plataformas y ámbitos, " +
 		"(3) listar_organizaciones para descubrir instituciones publicadoras y su organizacion_id exacto, " +
@@ -242,7 +245,7 @@ func New(cfg Config) (*Server, error) {
 		Title:       "MCP México — Datos Abiertos",
 		Description: "Servidor MCP unificado de datos abiertos de México",
 		Version:     version,
-		WebsiteURL:  "https://github.com/open-mexico/mcp",
+		WebsiteURL:  CanonicalPublicURL,
 	}, &mcp.ServerOptions{
 		Instructions:      instructions,
 		Logger:            logger,
