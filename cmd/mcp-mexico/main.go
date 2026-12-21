@@ -26,7 +26,19 @@ var version = "dev"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			// Release signal interception after the first signal so a second SIGINT/SIGTERM forces exit.
+			stop()
+		case <-done:
+		}
+	}()
+	defer func() {
+		close(done)
+		stop()
+	}()
 
 	if err := run(ctx, os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -1210,5 +1211,257 @@ func TestMultiProviderCachePolicyAndCompletionMerging(t *testing.T) {
 	result, _ := frame["result"].(map[string]any)
 	if ttl, ok := result["ttlMs"].(float64); !ok || int(ttl) != 120_000 {
 		t.Fatalf("expected custom ttlMs=120000 from ResourceCachePolicyProvider, got %#v", result)
+	}
+}
+
+func TestHTTPBodyDeadlineGracefulShutdownAndReadinessHardening(t *testing.T) {
+	tr := initTestSentry(t)
+
+	// 1. Readiness: canceled caller must NOT poison cache; Sentry fires only on healthy->unhealthy transition.
+	var probeHealthy atomic.Bool
+	probeHealthy.Store(true)
+	var probeCalls atomic.Int32
+
+	srv, err := New(Config{
+		Name:              "mcp-mexico",
+		Version:           "test",
+		HTTPReadTimeout:   80 * time.Millisecond,
+		HTTPWriteTimeout:  2 * time.Second,
+		PublicURL:         "https://mcp.openmexico.mx",
+		TrustedProxies:    []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
+		ReadinessCacheTTL: time.Second,
+		ReadinessCheck: func(ctx context.Context) error {
+			probeCalls.Add(1)
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if !probeHealthy.Load() {
+				return errors.New("upstream database 503")
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+
+	// Register a slow tool (180ms > HTTPReadTimeout 80ms) to verify body deadline does NOT kill slow tool handlers.
+	startedTool := make(chan struct{}, 1)
+	srv.MCPServer().AddTool(&mcp.Tool{
+		Name:        "herramienta_lenta",
+		InputSchema: map[string]any{"type": "object"},
+	}, func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		select {
+		case startedTool <- struct{}{}:
+		default:
+		}
+		select {
+		case <-time.After(180 * time.Millisecond):
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{&mcp.TextContent{Text: "completado_sin_corte"}},
+			}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+
+	// Canceled /readyz HTTP caller should not poison cache because probe uses detached timeout context.
+	cancelCtx, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	canceledReq := httptest.NewRequest(http.MethodGet, "/readyz", nil).WithContext(cancelCtx)
+	rec1 := httptest.NewRecorder()
+	srv.HTTPHandler().ServeHTTP(rec1, canceledReq)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("expected detached /readyz probe to succeed despite canceled caller, got %d: %s", rec1.Code, rec1.Body.String())
+	}
+
+	// Expire cache and transition healthy -> unhealthy twice: only 1 Sentry event must fire.
+	srv.readyMu.Lock()
+	srv.readyUntil = time.Time{}
+	srv.readyMu.Unlock()
+	probeHealthy.Store(false)
+
+	recFail1 := httptest.NewRecorder()
+	srv.HTTPHandler().ServeHTTP(recFail1, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if recFail1.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when unhealthy, got %d", recFail1.Code)
+	}
+	if tr.count() != 1 {
+		t.Fatalf("expected 1 Sentry event on healthy->unhealthy transition, got %d", tr.count())
+	}
+
+	srv.readyMu.Lock()
+	srv.readyUntil = time.Time{}
+	srv.readyMu.Unlock()
+	recFail2 := httptest.NewRecorder()
+	srv.HTTPHandler().ServeHTTP(recFail2, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if tr.count() != 1 {
+		t.Fatalf("expected repeated unhealthy probe deduplicated in Sentry, got %d", tr.count())
+	}
+
+	// 2. RunHTTP live socket test:
+	// - slow tool (> HTTPReadTimeout) succeeds when body arrives fast;
+	// - same-origin POST from PublicURL succeeds even when proxy rewrites Host;
+	// - graceful shutdown drains an in-flight request without canceling BaseContext.
+	runCtx, stopServer := context.WithCancel(context.Background())
+	defer stopServer()
+
+	// Pick an ephemeral loopback port.
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen ephemeral port: %v", err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- srv.RunHTTP(runCtx, addr)
+	}()
+
+	hc := &http.Client{Timeout: 3 * time.Second}
+	baseURL := "http://" + addr
+	for range 40 {
+		hReq, _ := http.NewRequest(http.MethodGet, baseURL+"/healthz", nil)
+		resp, err := hc.Do(hReq)
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	callSlowTool := func() (*http.Response, string, error) {
+		body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":"herramienta_lenta","arguments":{}}}`
+		req, err := http.NewRequest(http.MethodPost, baseURL+"/mcp", strings.NewReader(body))
+		if err != nil {
+			return nil, "", err
+		}
+		// Simulate reverse proxy rewriting Host while browser sends Origin matching PublicURL.
+		req.Host = "internal-upstream:8080"
+		req.Header.Set("Origin", "https://mcp.openmexico.mx")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("MCP-Protocol-Version", "2026-07-28")
+		req.Header.Set("Mcp-Method", "tools/call")
+		req.Header.Set("Mcp-Name", "herramienta_lenta")
+		resp, err := hc.Do(req)
+		if err != nil {
+			return nil, "", err
+		}
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(resp.Body)
+		return resp, string(raw), err
+	}
+
+	// Start in-flight slow tool (>80ms HTTPReadTimeout) and trigger graceful shutdown mid-flight!
+	type callOutcome struct {
+		status int
+		body   string
+		err    error
+	}
+	outcomeCh := make(chan callOutcome, 1)
+	go func() {
+		resp, raw, err := callSlowTool()
+		code := 0
+		if resp != nil {
+			code = resp.StatusCode
+		}
+		outcomeCh <- callOutcome{status: code, body: raw, err: err}
+	}()
+
+	select {
+	case <-startedTool:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for herramienta_lenta to start")
+	}
+	// Cancel server lifecycle while tool is mid-flight; BaseContext must NOT cancel it.
+	stopServer()
+
+	out := <-outcomeCh
+	if out.err != nil || out.status != http.StatusOK || !strings.Contains(out.body, "completado_sin_corte") {
+		t.Fatalf("expected in-flight slow tool to drain cleanly during shutdown (and pass PublicURL Origin check), got status=%d err=%v body=%s", out.status, out.err, out.body)
+	}
+	if err := <-runDone; err != nil {
+		t.Fatalf("expected RunHTTP clean exit, got %v", err)
+	}
+}
+
+func TestMultiHeaderXFFFlushPanicErrAbortAndDynamicVary(t *testing.T) {
+	tr := initTestSentry(t)
+
+	// 1. Multi-header X-Forwarded-For spoofing defense:
+	// Client injects "X-Forwarded-For: 198.51.100.99" before proxy appends "X-Forwarded-For: 203.0.113.7".
+	extractor := ipExtractor{trustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}}
+	req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	req.RemoteAddr = "127.0.0.1:43210"
+	req.Header.Add("X-Forwarded-For", "198.51.100.99")
+	req.Header.Add("X-Forwarded-For", "203.0.113.7")
+	if got := extractor.clientIP(req); got != "203.0.113.7" {
+		t.Fatalf("expected rightmost untrusted IP 203.0.113.7 across multiple XFF headers, got %q", got)
+	}
+
+	// 2. Flush() marks wroteHeader=true so panicRecovery does not append corrupt 500 JSON;
+	// http.ErrAbortHandler re-panics without consuming Sentry quota.
+	srv, err := New(Config{Name: "mcp-mexico", Version: "test"})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+
+	flushedHandler := srv.panicRecoveryMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		panic("panic after flush")
+	}))
+	recFlush := httptest.NewRecorder()
+	flushedHandler.ServeHTTP(recFlush, httptest.NewRequest(http.MethodGet, "/mcp", nil))
+	if recFlush.Body.Len() != 0 {
+		t.Fatalf("expected empty body when panic happens after Flush(), got %q", recFlush.Body.String())
+	}
+	if tr.count() != 1 {
+		t.Fatalf("expected 1 Sentry event for flush panic, got %d", tr.count())
+	}
+
+	abortHandler := srv.panicRecoveryMiddleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic(http.ErrAbortHandler)
+	}))
+	var sawAbort bool
+	func() {
+		defer func() {
+			if r := recover(); r == http.ErrAbortHandler {
+				sawAbort = true
+			}
+		}()
+		abortHandler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/mcp", nil))
+	}()
+	if !sawAbort {
+		t.Fatal("expected http.ErrAbortHandler to re-panic cleanly")
+	}
+	if tr.count() != 1 {
+		t.Fatalf("expected http.ErrAbortHandler NOT to emit a Sentry panic event, got %d", tr.count())
+	}
+
+	// 3. Dynamic landing page without PublicURL sets Vary: Host.
+	recLanding := httptest.NewRecorder()
+	reqLanding := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqLanding.Host = "datos.ejemplo.mx"
+	srv.HTTPHandler().ServeHTTP(recLanding, reqLanding)
+	if !strings.Contains(recLanding.Header().Get("Vary"), "Host") {
+		t.Fatalf("expected Vary: Host when PublicURL is unset, got %q", recLanding.Header().Get("Vary"))
+	}
+
+	// 4. DNS rebinding protection on loopback listener rejects untrusted Host with 403 Forbidden.
+	loopbackLocalAddr := &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080}
+	rebindCtx := context.WithValue(context.Background(), http.LocalAddrContextKey, loopbackLocalAddr)
+	rebindReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)).WithContext(rebindCtx)
+	rebindReq.RemoteAddr = "127.0.0.1:54321"
+	rebindReq.Host = "rebind.evil.example"
+	rebindRec := httptest.NewRecorder()
+	srv.HTTPHandler().ServeHTTP(rebindRec, rebindReq)
+	if rebindRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for DNS rebinding Host on loopback listener, got %d: %s", rebindRec.Code, rebindRec.Body.String())
 	}
 }

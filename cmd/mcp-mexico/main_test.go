@@ -15,6 +15,7 @@ import (
 
 	"github.com/open-mexico/mcp-mexico/internal/client"
 	"github.com/open-mexico/mcp-mexico/internal/format"
+	"github.com/open-mexico/mcp-mexico/internal/server"
 )
 
 func TestParseFlagsDefaultsAndEnv(t *testing.T) {
@@ -47,7 +48,7 @@ func TestParseFlagsDefaultsAndEnv(t *testing.T) {
 	if cfg.federatedTimeout != 8*time.Second {
 		t.Fatalf("expected default federatedTimeout 8s, got %v", cfg.federatedTimeout)
 	}
-	if cfg.cacheMaxBytes != client.DefaultCacheMaxBytes || cfg.maxConcurrentRequests != defaultMaxConcurrentRequests {
+	if cfg.cacheMaxBytes != client.DefaultCacheMaxBytes || cfg.maxConcurrentRequests != server.DefaultMaxConcurrentRequests {
 		t.Fatalf("unexpected safety defaults: %+v", cfg)
 	}
 	if cfg.sentryDSN != "https://key@sentry.example.mx/1" || cfg.sentryEnvironment != "staging" || cfg.sentrySampleRate != 0.25 {
@@ -146,6 +147,9 @@ func TestParseFlagsErrors(t *testing.T) {
 		{name: "bad log format", args: []string{"--log-format=yaml"}, want: "--log-format"},
 		{name: "removed enable-metrics", args: []string{"--enable-metrics"}, want: "flag provided"},
 		{name: "removed enable-pprof", args: []string{"--enable-pprof"}, want: "flag provided"},
+		{name: "cors bad scheme rejected", args: []string{"--cors-allowed-origins=ftp://a.mx"}, want: "--cors-allowed-origins"},
+		{name: "cors path rejected", args: []string{"--cors-allowed-origins=https://a.mx/app"}, want: "--cors-allowed-origins"},
+		{name: "cors userinfo rejected", args: []string{"--cors-allowed-origins=https://u:p@a.mx"}, want: "--cors-allowed-origins"},
 	}
 
 	for _, tc := range cases {

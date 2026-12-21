@@ -790,6 +790,78 @@
         },
       },
       {
+        name: 'listar_organizaciones',
+        description: 'Lista las instituciones publicadoras de un portal con su id (slug exacto) y conteo de conjuntos de datos.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            portal: { type: 'string', description: 'ID del portal a consultar (por defecto datamx).' },
+            busqueda: { type: 'string', description: 'Texto opcional para filtrar organizaciones.' },
+            limite: { type: 'integer', minimum: 1, maximum: 100, description: 'Máximo de organizaciones a devolver.' },
+            formato: { type: 'string', enum: ['toon', 'json', 'markdown'], description: 'Formato de salida (por defecto json).' },
+          },
+          additionalProperties: false,
+        },
+        annotations: { readOnlyHint: true },
+        execute: async (input = {}) => {
+          const args = { formato: typeof input.formato === 'string' ? input.formato : 'json' };
+          if (typeof input.portal === 'string' && input.portal.trim()) args.portal = input.portal.trim();
+          if (typeof input.busqueda === 'string' && input.busqueda.trim()) args.busqueda = input.busqueda.trim();
+          if (Number.isInteger(input.limite)) args.limite = input.limite;
+          return await callMCPTool('listar_organizaciones', args);
+        },
+      },
+      {
+        name: 'consultar_datos',
+        description: 'Consulta y filtra filas de un recurso tabular (DataStore, CSV, TSV, JSON, GeoJSON, XLSX o ZIP) con proyección de columnas y ordenamiento.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            recurso_id: { type: 'string', description: 'UUID o identificador portal:recurso_id del recurso.' },
+            portal: { type: 'string', description: 'ID opcional del portal propietario.' },
+            consulta: { type: 'string', description: 'Filtro de texto libre opcional.' },
+            limite: { type: 'integer', minimum: 1, maximum: 100, description: 'Filas a devolver (1-100).' },
+            formato: { type: 'string', enum: ['toon', 'json', 'markdown'], description: 'Formato de salida (por defecto json).' },
+          },
+          required: ['recurso_id'],
+          additionalProperties: false,
+        },
+        annotations: { readOnlyHint: true },
+        execute: async (input = {}) => {
+          const args = {
+            recurso_id: String(input.recurso_id || ''),
+            formato: typeof input.formato === 'string' ? input.formato : 'json',
+          };
+          if (typeof input.portal === 'string' && input.portal.trim()) args.portal = input.portal.trim();
+          if (typeof input.consulta === 'string' && input.consulta.trim()) args.consulta = input.consulta.trim();
+          if (Number.isInteger(input.limite)) args.limite = input.limite;
+          return await callMCPTool('consultar_datos', args);
+        },
+      },
+      {
+        name: 'resumir_recurso',
+        description: 'Perfila las columnas de un recurso tabular (tipos inferidos, nulos, rangos numéricos y valores más frecuentes).',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            recurso_id: { type: 'string', description: 'UUID o identificador portal:recurso_id del recurso.' },
+            portal: { type: 'string', description: 'ID opcional del portal propietario.' },
+            formato: { type: 'string', enum: ['toon', 'json', 'markdown'], description: 'Formato de salida (por defecto json).' },
+          },
+          required: ['recurso_id'],
+          additionalProperties: false,
+        },
+        annotations: { readOnlyHint: true },
+        execute: async (input = {}) => {
+          const args = {
+            recurso_id: String(input.recurso_id || ''),
+            formato: typeof input.formato === 'string' ? input.formato : 'json',
+          };
+          if (typeof input.portal === 'string' && input.portal.trim()) args.portal = input.portal.trim();
+          return await callMCPTool('resumir_recurso', args);
+        },
+      },
+      {
         name: 'obtener_configuracion_instalacion',
         description: 'Genera el snippet de configuración listo para conectar un cliente LLM (claude, cursor, vscode, claude-cli, gemini-cli o http) a este servidor mcp-mexico.',
         inputSchema: {

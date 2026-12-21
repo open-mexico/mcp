@@ -300,6 +300,13 @@ func TestLandingCompanionEndpointsAndGzipAnd404Preservation(t *testing.T) {
 		t.Fatalf("unexpected /llms.txt content: %s", llmsRec.Body.String())
 	}
 
+	// Verify the singular /llm.txt alias permanently redirects to /llms.txt.
+	llmAliasRec := httptest.NewRecorder()
+	handler.ServeHTTP(llmAliasRec, httptest.NewRequest(http.MethodGet, "/llm.txt", nil))
+	if llmAliasRec.Code != http.StatusMovedPermanently || llmAliasRec.Header().Get("Location") != "/llms.txt" {
+		t.Fatalf("GET /llm.txt expected 301 -> /llms.txt, got code=%d location=%q", llmAliasRec.Code, llmAliasRec.Header().Get("Location"))
+	}
+
 	// Verify /robots.txt.
 	robotsRec := httptest.NewRecorder()
 	handler.ServeHTTP(robotsRec, httptest.NewRequest(http.MethodGet, "/robots.txt", nil))

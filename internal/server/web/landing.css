@@ -1457,6 +1457,37 @@ details p {
   margin: 0.25rem 0 0;
 }
 
+.footer-thanks {
+  margin: 0.25rem 0 0;
+  font-size: 0.85rem;
+}
+
+/* Discreet sponsor credit: orange + bold (non-color cue), underline only on hover/focus. */
+.thanks-link {
+  color: #c2410c;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.thanks-link:hover,
+.thanks-link:focus-visible {
+  text-decoration: underline;
+}
+
+@media (prefers-color-scheme: dark) {
+  .thanks-link {
+    color: #fb923c;
+  }
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .thanks-link {
+  color: #fb923c;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) .thanks-link {
+  color: #c2410c;
+}
+
 .copy-fallback {
   position: fixed;
   opacity: 0;
@@ -1483,6 +1514,9 @@ details p {
   .tab-btn,
   .eyebrow {
     border: 1px solid CanvasText;
+  }
+  .thanks-link {
+    color: LinkText;
   }
   .btn-primary,
   .tab-btn[aria-selected="true"],

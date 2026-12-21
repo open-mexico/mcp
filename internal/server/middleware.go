@@ -3,6 +3,7 @@ package server
 import (
 	"container/list"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net"
 	"net/http"
@@ -25,7 +26,7 @@ type rateBucket struct {
 }
 
 // ipRateLimiter is a thread-safe per-IP token bucket with IPv6 /64 bucketing
-// and O(1) LRU eviction so attackers cannot trigger a global lockout.
+// and amortized O(1) LRU eviction so attackers cannot trigger a global lockout.
 type ipRateLimiter struct {
 	mu      sync.Mutex
 	rate    float64
@@ -63,6 +64,8 @@ func (l *ipRateLimiter) allow(rawIP string) bool {
 		if elapsed > 0 {
 			b.tokens = math.Min(l.burst, b.tokens+elapsed*l.rate)
 			b.lastSeen = now
+		} else if now.After(b.lastSeen) {
+			b.lastSeen = now
 		}
 		l.order.MoveToFront(elem)
 		if b.tokens < 1 {
@@ -93,12 +96,15 @@ func (l *ipRateLimiter) allow(rawIP string) bool {
 }
 
 func (l *ipRateLimiter) evictStaleLocked(now time.Time) {
+	// order is strictly ordered from most-recently-seen (Front) to least-recently-seen (Back),
+	// so we can stop as soon as we reach the first non-stale bucket.
 	for elem := l.order.Back(); elem != nil; {
 		prev := elem.Prev()
 		b := elem.Value.(*rateBucket)
-		if now.Sub(b.lastSeen) > rateLimiterIdleTTL {
-			l.removeElementLocked(elem)
+		if now.Sub(b.lastSeen) <= rateLimiterIdleTTL {
+			break
 		}
+		l.removeElementLocked(elem)
 		elem = prev
 	}
 }
@@ -127,24 +133,37 @@ type ipExtractor struct {
 	trustedProxies []netip.Prefix
 }
 
-func (e ipExtractor) clientIP(r *http.Request) string {
-	peerRaw := r.RemoteAddr
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && host != "" {
+func parsePeerAddr(remoteAddr string) (netip.Addr, string, bool) {
+	peerRaw := remoteAddr
+	if host, _, err := net.SplitHostPort(remoteAddr); err == nil && host != "" {
 		peerRaw = host
 	}
-	peerAddr, err := netip.ParseAddr(strings.TrimSpace(peerRaw))
+	addr, err := netip.ParseAddr(strings.TrimSpace(peerRaw))
 	if err != nil {
-		return peerRaw
+		return netip.Addr{}, peerRaw, false
 	}
-	peerAddr = peerAddr.Unmap()
+	unmapped := addr.Unmap()
+	return unmapped, unmapped.String(), true
+}
 
+func (e ipExtractor) clientIP(r *http.Request) string {
+	peerAddr, fallback, ok := parsePeerAddr(r.RemoteAddr)
+	if !ok {
+		return fallback
+	}
 	if !e.isTrusted(peerAddr) {
-		return peerAddr.String()
+		return fallback
 	}
 
-	xff := r.Header.Get("X-Forwarded-For")
-	if xff == "" {
-		return peerAddr.String()
+	// Join all X-Forwarded-For header field lines in wire order so a client-injected
+	// first header line cannot shadow a second header line appended by a trusted proxy.
+	xffLines := r.Header.Values("X-Forwarded-For")
+	if len(xffLines) == 0 {
+		return fallback
+	}
+	xff := strings.Join(xffLines, ",")
+	if strings.TrimSpace(xff) == "" {
+		return fallback
 	}
 	parts := strings.Split(xff, ",")
 	for i := len(parts) - 1; i >= 0; i-- {
@@ -158,22 +177,18 @@ func (e ipExtractor) clientIP(r *http.Request) string {
 			return addr.String()
 		}
 	}
-	return peerAddr.String()
+	return fallback
 }
 
 func (e ipExtractor) isTrustedPeer(r *http.Request) bool {
 	if len(e.trustedProxies) == 0 {
 		return false
 	}
-	peerRaw := r.RemoteAddr
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && host != "" {
-		peerRaw = host
-	}
-	peerAddr, err := netip.ParseAddr(strings.TrimSpace(peerRaw))
-	if err != nil {
+	peerAddr, _, ok := parsePeerAddr(r.RemoteAddr)
+	if !ok {
 		return false
 	}
-	return e.isTrusted(peerAddr.Unmap())
+	return e.isTrusted(peerAddr)
 }
 
 func (e ipExtractor) isTrusted(addr netip.Addr) bool {
@@ -220,10 +235,61 @@ func concurrencyLimitMiddleware(maxConcurrent int, next http.Handler) http.Handl
 	})
 }
 
+// ValidateCORSOrigin validates and normalizes a single CORS origin entry ("*" or "http(s)://host[:port]").
+func ValidateCORSOrigin(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("origen CORS vacío")
+	}
+	if trimmed == "*" {
+		return "*", nil
+	}
+	norm, ok := parseBareOrigin(trimmed)
+	if !ok {
+		return "", fmt.Errorf("origen CORS inválido %q (usa '*' o 'http(s)://host[:puerto]' sin ruta ni credenciales)", raw)
+	}
+	cop := http.NewCrossOriginProtection()
+	if err := cop.AddTrustedOrigin(norm); err != nil {
+		return "", fmt.Errorf("origen CORS inválido %q: %w", raw, err)
+	}
+	return norm, nil
+}
+
+func parseBareOrigin(raw string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", false
+	}
+	if u.Host == "" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" {
+		return "", false
+	}
+	return scheme + "://" + strings.ToLower(u.Host), true
+}
+
+func extractOriginFromBaseURL(baseURL string) string {
+	trimmed := strings.TrimSpace(baseURL)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || u.Host == "" || u.User != nil {
+		return ""
+	}
+	return scheme + "://" + strings.ToLower(u.Host)
+}
+
 // originAndCORSMiddleware enforces MCP Streamable HTTP Origin/CSRF validation
 // (rejecting disallowed Origins and cross-site Sec-Fetch-Site requests with 403 Forbidden)
 // and emits CORS headers for explicitly allowed origins.
-func originAndCORSMiddleware(allowedOrigins []string, next http.Handler) http.Handler {
+func originAndCORSMiddleware(allowedOrigins []string, publicURL string, next http.Handler) http.Handler {
 	allowAll := false
 	exact := make(map[string]struct{}, len(allowedOrigins))
 	cop := http.NewCrossOriginProtection()
@@ -236,8 +302,15 @@ func originAndCORSMiddleware(allowedOrigins []string, next http.Handler) http.Ha
 			allowAll = true
 			continue
 		}
-		exact[o] = struct{}{}
-		_ = cop.AddTrustedOrigin(o)
+		if norm, ok := parseBareOrigin(o); ok {
+			if err := cop.AddTrustedOrigin(norm); err == nil {
+				exact[norm] = struct{}{}
+			}
+		}
+	}
+	publicOrigin := extractOriginFromBaseURL(publicURL)
+	if publicOrigin != "" {
+		_ = cop.AddTrustedOrigin(publicOrigin)
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -248,9 +321,10 @@ func originAndCORSMiddleware(allowedOrigins []string, next http.Handler) http.Ha
 
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
 		if origin != "" {
-			_, inAllowlist := exact[origin]
-			sameOrigin := isSameOrigin(r, origin)
-			if !allowAll && !inAllowlist && !sameOrigin {
+			normOrigin, validOrigin := parseBareOrigin(origin)
+			_, inAllowlist := exact[normOrigin]
+			sameOrigin := validOrigin && isSameOrigin(r, normOrigin, publicOrigin)
+			if !validOrigin || (!allowAll && !inAllowlist && !sameOrigin) {
 				writeForbiddenOrigin(w)
 				return
 			}
@@ -285,16 +359,12 @@ func setCORSHeaders(w http.ResponseWriter) {
 	w.Header().Set("Access-Control-Max-Age", "600")
 }
 
-func isSameOrigin(r *http.Request, origin string) bool {
-	u, err := url.Parse(origin)
+func isSameOrigin(r *http.Request, normOrigin, publicOrigin string) bool {
+	if publicOrigin != "" && strings.EqualFold(normOrigin, publicOrigin) {
+		return true
+	}
+	u, err := url.Parse(normOrigin)
 	if err != nil {
-		return false
-	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "http" && scheme != "https" {
-		return false
-	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
 		return false
 	}
 	return u.Host != "" && r.Host != "" && strings.EqualFold(u.Host, r.Host)
@@ -315,6 +385,20 @@ type statusRecorder struct {
 	wroteHeader bool
 }
 
+func ensureStatusRecorder(w http.ResponseWriter) *statusRecorder {
+	for cur := w; cur != nil; {
+		if sr, ok := cur.(*statusRecorder); ok {
+			return sr
+		}
+		u, ok := cur.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			break
+		}
+		cur = u.Unwrap()
+	}
+	return &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+}
+
 func (sr *statusRecorder) WriteHeader(code int) {
 	if sr.wroteHeader {
 		return
@@ -327,12 +411,20 @@ func (sr *statusRecorder) WriteHeader(code int) {
 func (sr *statusRecorder) Write(b []byte) (int, error) {
 	if !sr.wroteHeader {
 		sr.wroteHeader = true
-		sr.status = http.StatusOK
+		if sr.status == 0 {
+			sr.status = http.StatusOK
+		}
 	}
 	return sr.ResponseWriter.Write(b)
 }
 
 func (sr *statusRecorder) Flush() {
+	if !sr.wroteHeader {
+		sr.wroteHeader = true
+		if sr.status == 0 {
+			sr.status = http.StatusOK
+		}
+	}
 	if f, ok := sr.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}

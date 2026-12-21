@@ -74,6 +74,18 @@ type sitemapURL struct {
 	Priority   string `xml:"priority,omitempty"`
 }
 
+type precompressedPayload struct {
+	raw []byte
+	gz  []byte
+}
+
+type cachedLandingAssets struct {
+	html    precompressedPayload
+	llmsTxt precompressedPayload
+	robots  precompressedPayload
+	sitemap precompressedPayload
+}
+
 var (
 	landingTmpl    *template.Template
 	landingCSS     string
@@ -249,7 +261,7 @@ func (s *Server) resolvePublicBaseURL(r *http.Request) string {
 	if r.TLS != nil {
 		scheme = "https"
 	} else if s.ips.isTrustedPeer(r) {
-		xfp := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))
+		xfp := strings.TrimSpace(strings.Join(r.Header.Values("X-Forwarded-Proto"), ","))
 		if idx := strings.IndexByte(xfp, ','); idx >= 0 {
 			xfp = strings.TrimSpace(xfp[:idx])
 		}
@@ -444,57 +456,67 @@ func acceptsGzip(r *http.Request) bool {
 	return false
 }
 
-func (s *Server) writeCompressed(w http.ResponseWriter, r *http.Request, contentType, cacheControl string, body []byte) {
-	h := w.Header()
-	h.Set("Content-Type", contentType)
-	h.Set("Cache-Control", cacheControl)
-	h.Add("Vary", "Accept-Encoding")
-
-	if acceptsGzip(r) && len(body) > 256 {
-		var buf bytes.Buffer
-		gz, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
-		if err == nil {
-			if _, wErr := gz.Write(body); wErr == nil {
-				if cErr := gz.Close(); cErr == nil {
-					h.Set("Content-Encoding", "gzip")
-					h.Set("Content-Length", strconv.Itoa(buf.Len()))
-					w.WriteHeader(http.StatusOK)
-					if _, err := w.Write(buf.Bytes()); err != nil {
-						s.logger.Debug("write gzipped response failed", "path", r.URL.Path, "error", err)
-					}
-					return
-				}
-			}
-		}
+func gzipBestSpeed(body []byte) []byte {
+	if len(body) <= 256 {
+		return nil
 	}
+	var buf bytes.Buffer
+	gz, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		return nil
+	}
+	if _, err := gz.Write(body); err != nil {
+		return nil
+	}
+	if err := gz.Close(); err != nil {
+		return nil
+	}
+	return buf.Bytes()
+}
 
-	h.Set("Content-Length", strconv.Itoa(len(body)))
-	w.WriteHeader(http.StatusOK)
-	if _, err := w.Write(body); err != nil {
-		s.logger.Debug("write response failed", "path", r.URL.Path, "error", err)
+func newPrecompressedPayload(raw []byte) precompressedPayload {
+	return precompressedPayload{
+		raw: raw,
+		gz:  gzipBestSpeed(raw),
 	}
 }
 
-func (s *Server) writePrecompressed(w http.ResponseWriter, r *http.Request, contentType, cacheControl string, raw, gz []byte) {
-	h := w.Header()
-	h.Set("Content-Type", contentType)
-	h.Set("Cache-Control", cacheControl)
-	h.Add("Vary", "Accept-Encoding")
-
-	payload := raw
-	if acceptsGzip(r) && len(gz) > 0 && len(gz) < len(raw) {
-		h.Set("Content-Encoding", "gzip")
-		payload = gz
+func (s *Server) addDynamicHostVary(w http.ResponseWriter) {
+	if s.publicURL != "" {
+		return
 	}
-	h.Set("Content-Length", strconv.Itoa(len(payload)))
-	w.WriteHeader(http.StatusOK)
-	if _, err := w.Write(payload); err != nil {
-		s.logger.Debug("write static asset failed", "path", r.URL.Path, "error", err)
+	w.Header().Add("Vary", "Host")
+	if len(s.ips.trustedProxies) > 0 {
+		w.Header().Add("Vary", "X-Forwarded-Proto")
 	}
 }
 
-func (s *Server) handleLandingPage(w http.ResponseWriter, r *http.Request) {
-	baseURL := s.resolvePublicBaseURL(r)
+func (s *Server) getOrBuildLandingAssets(baseURL string) (cachedLandingAssets, error) {
+	s.landingCacheMu.RLock()
+	if cached, ok := s.landingCache[baseURL]; ok {
+		s.landingCacheMu.RUnlock()
+		return cached, nil
+	}
+	s.landingCacheMu.RUnlock()
+
+	assets, err := s.renderLandingAssets(baseURL)
+	if err != nil {
+		return cachedLandingAssets{}, err
+	}
+
+	s.landingCacheMu.Lock()
+	if s.landingCache == nil {
+		s.landingCache = make(map[string]cachedLandingAssets)
+	}
+	if len(s.landingCache) >= maxLandingCacheEntries {
+		clear(s.landingCache)
+	}
+	s.landingCache[baseURL] = assets
+	s.landingCacheMu.Unlock()
+	return assets, nil
+}
+
+func (s *Server) renderLandingAssets(baseURL string) (cachedLandingAssets, error) {
 	mcpEndpoint := baseURL + "/mcp"
 	total, ckanCount, dkanCount := s.portalPlatformCounts()
 	faqs := s.landingFAQs(mcpEndpoint)
@@ -519,8 +541,102 @@ func (s *Server) handleLandingPage(w http.ResponseWriter, r *http.Request) {
 		OGImageHash:  ogImageHash,
 	}
 
-	var buf bytes.Buffer
-	if err := landingTmpl.Execute(&buf, data); err != nil {
+	var htmlBuf bytes.Buffer
+	if err := landingTmpl.Execute(&htmlBuf, data); err != nil {
+		return cachedLandingAssets{}, fmt.Errorf("render landing html: %w", err)
+	}
+
+	llmsRaw := s.buildLLMsTxtBytes(baseURL, mcpEndpoint, total, ckanCount, dkanCount)
+	robotsRaw := []byte(fmt.Sprintf("User-agent: *\nAllow: /\nDisallow: /mcp\nDisallow: /healthz\nDisallow: /readyz\n\nSitemap: %s/sitemap.xml\n", baseURL))
+
+	doc := sitemapURLSet{
+		Xmlns: "http://www.sitemaps.org/schemas/sitemap/0.9",
+		URLs: []sitemapURL{
+			{Loc: baseURL + "/", ChangeFreq: "weekly", Priority: "1.0"},
+			{Loc: baseURL + "/llms.txt", ChangeFreq: "weekly", Priority: "0.8"},
+		},
+	}
+	encodedSitemap, err := xml.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return cachedLandingAssets{}, fmt.Errorf("marshal sitemap.xml: %w", err)
+	}
+	sitemapRaw := make([]byte, 0, len(xml.Header)+len(encodedSitemap)+1)
+	sitemapRaw = append(sitemapRaw, xml.Header...)
+	sitemapRaw = append(sitemapRaw, encodedSitemap...)
+	sitemapRaw = append(sitemapRaw, '\n')
+
+	return cachedLandingAssets{
+		html:    newPrecompressedPayload(htmlBuf.Bytes()),
+		llmsTxt: newPrecompressedPayload(llmsRaw),
+		robots:  newPrecompressedPayload(robotsRaw),
+		sitemap: newPrecompressedPayload(sitemapRaw),
+	}, nil
+}
+
+func (s *Server) buildLLMsTxtBytes(baseURL, mcpEndpoint string, total, ckanCount, dkanCount int) []byte {
+	var b strings.Builder
+	b.WriteString("# mcp-mexico — Servidor MCP de Datos Abiertos de México\n\n")
+	fmt.Fprintf(&b, "> Servidor Model Context Protocol (MCP) unificado y de código abierto (MIT) hecho por **Open México** (autor: %s %s, %s) para consultar todos los datos abiertos publicados en México desde un solo punto.\n\n", authorName, authorHandle, authorGitHubURL)
+	fmt.Fprintf(&b, "- **Endpoint MCP (Streamable HTTP stateless):** %s\n", mcpEndpoint)
+	b.WriteString("- **Protocolos soportados:** MCP `2025-03-26`, `2025-11-25` y `2026-07-28` (`server/discover` sessionless)\n")
+	fmt.Fprintf(&b, "- **Versión:** %s\n", s.version)
+	fmt.Fprintf(&b, "- **Catálogo activo:** %d portales verificados (%d CKAN v3 + %d DKAN), en expansión continua\n", total, ckanCount, dkanCount)
+	fmt.Fprintf(&b, "- **Repositorio:** %s\n\n", repoGitHubURL)
+
+	b.WriteString("## Instalación rápida en LLMs\n\n")
+	fmt.Fprintf(&b, "- **Claude Code:** `claude mcp add --transport http mcp-mexico %s`\n", mcpEndpoint)
+	fmt.Fprintf(&b, "- **Claude.ai / Claude Desktop:** agregar conector remoto `%s` (o vía `npx -y mcp-remote %s`).\n", mcpEndpoint, mcpEndpoint)
+	fmt.Fprintf(&b, "- **Cursor (`.cursor/mcp.json`):** `{\"mcpServers\":{\"mcp-mexico\":{\"url\":\"%s\"}}}`\n", mcpEndpoint)
+	fmt.Fprintf(&b, "- **VS Code (`.vscode/mcp.json`):** `{\"servers\":{\"mcp-mexico\":{\"type\":\"http\",\"url\":\"%s\"}}}`\n", mcpEndpoint)
+	fmt.Fprintf(&b, "- **Gemini CLI (`~/.gemini/settings.json`):** `{\"mcpServers\":{\"mcp-mexico\":{\"httpUrl\":\"%s\"}}}`\n\n", mcpEndpoint)
+
+	b.WriteString("## Herramientas MCP disponibles\n\n")
+	b.WriteString("- `listar_portales`: Lista los portales mexicanos habilitados (ID, plataforma, ámbito, entidad y URL).\n")
+	b.WriteString("- `buscar_conjuntos_datos`: Búsqueda paralela federada con filtros (`organizacion`, `etiqueta`, `formato_recurso`, `modificado_desde`/`hasta`, `ambito`), facetas opcionales y `cursor` de paginación.\n")
+	b.WriteString("- `listar_organizaciones`: Lista instituciones publicadoras de un portal con su `id` (slug exacto) y conteo de conjuntos.\n")
+	b.WriteString("- `obtener_conjunto_datos`: Metadatos completos y recursos de un dataset por `id` o `portal:id` (auto-resuelve `portal` si se omite).\n")
+	b.WriteString("- `previsualizar_recurso`: Vista previa tabular acotada (DataStore CKAN/DKAN, CSV, TSV, JSON, GeoJSON, XLSX y ZIP).\n")
+	b.WriteString("- `consultar_datos`: Filtra filas (`filtros` por columna y `consulta`), proyecta `campos`, ordena y obtiene valores `distintos`.\n")
+	b.WriteString("- `resumir_recurso`: Perfila columnas de un recurso tabular (tipos inferidos, nulos, mínimo/máximo/promedio y valores frecuentes).\n\n")
+
+	b.WriteString("## Recursos y enlaces\n\n")
+	fmt.Fprintf(&b, "- [Página principal e instalador](%s/)\n", baseURL)
+	fmt.Fprintf(&b, "- [Sitemap XML](%s/sitemap.xml)\n", baseURL)
+	fmt.Fprintf(&b, "- [Estado del servidor (/healthz)](%s/healthz)\n", baseURL)
+	fmt.Fprintf(&b, "- [Código fuente en GitHub](%s)\n", repoGitHubURL)
+	fmt.Fprintf(&b, "- [Autor: %s (%s)](%s)\n", authorName, authorHandle, authorGitHubURL)
+
+	if len(s.portals) > 0 {
+		b.WriteString("\n## Portales activos\n\n")
+		for _, p := range s.portals {
+			fmt.Fprintf(&b, "- `%s`: [%s](%s) (%s, %s, %s)\n", p.ID, p.Name, p.BaseURL, p.Platform, p.Scope, p.Entity)
+		}
+	}
+	return []byte(b.String())
+}
+
+func (s *Server) writePrecompressed(w http.ResponseWriter, r *http.Request, contentType, cacheControl string, raw, gz []byte) {
+	h := w.Header()
+	h.Set("Content-Type", contentType)
+	h.Set("Cache-Control", cacheControl)
+	h.Add("Vary", "Accept-Encoding")
+
+	payload := raw
+	if acceptsGzip(r) && len(gz) > 0 && len(gz) < len(raw) {
+		h.Set("Content-Encoding", "gzip")
+		payload = gz
+	}
+	h.Set("Content-Length", strconv.Itoa(len(payload)))
+	w.WriteHeader(http.StatusOK)
+	if _, err := w.Write(payload); err != nil {
+		s.logger.Debug("write static asset failed", "path", r.URL.Path, "error", err)
+	}
+}
+
+func (s *Server) handleLandingPage(w http.ResponseWriter, r *http.Request) {
+	baseURL := s.resolvePublicBaseURL(r)
+	assets, err := s.getOrBuildLandingAssets(baseURL)
+	if err != nil {
 		s.logger.Error("failed to render landing page", "error", err)
 		http.Error(w, "error interno del servidor", http.StatusInternalServerError)
 		return
@@ -529,7 +645,8 @@ func (s *Server) handleLandingPage(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Content-Security-Policy", landingCSP)
 	h.Set("Cross-Origin-Opener-Policy", "same-origin")
-	s.writeCompressed(w, r, "text/html; charset=utf-8", "public, max-age=300", buf.Bytes())
+	s.addDynamicHostVary(w)
+	s.writePrecompressed(w, r, "text/html; charset=utf-8", "public, max-age=300", assets.html.raw, assets.html.gz)
 }
 
 func (s *Server) handleLandingJS(w http.ResponseWriter, r *http.Request) {
@@ -563,70 +680,43 @@ func (s *Server) handleOGImageJPEG(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLLMsTxt(w http.ResponseWriter, r *http.Request) {
 	baseURL := s.resolvePublicBaseURL(r)
-	mcpEndpoint := baseURL + "/mcp"
-	total, ckanCount, dkanCount := s.portalPlatformCounts()
-
-	var b strings.Builder
-	b.WriteString("# mcp-mexico — Servidor MCP de Datos Abiertos de México\n\n")
-	fmt.Fprintf(&b, "> Servidor Model Context Protocol (MCP) unificado y de código abierto (MIT) hecho por **Open México** (autor: %s %s, %s) para consultar todos los datos abiertos publicados en México desde un solo punto.\n\n", authorName, authorHandle, authorGitHubURL)
-	fmt.Fprintf(&b, "- **Endpoint MCP (Streamable HTTP stateless):** %s\n", mcpEndpoint)
-	b.WriteString("- **Protocolos soportados:** MCP `2025-03-26`, `2025-11-25` y `2026-07-28` (`server/discover` sessionless)\n")
-	fmt.Fprintf(&b, "- **Versión:** %s\n", s.version)
-	fmt.Fprintf(&b, "- **Catálogo activo:** %d portales verificados (%d CKAN v3 + %d DKAN), en expansión continua\n", total, ckanCount, dkanCount)
-	fmt.Fprintf(&b, "- **Repositorio:** %s\n\n", repoGitHubURL)
-
-	b.WriteString("## Instalación rápida en LLMs\n\n")
-	fmt.Fprintf(&b, "- **Claude Code:** `claude mcp add --transport http mcp-mexico %s`\n", mcpEndpoint)
-	fmt.Fprintf(&b, "- **Claude.ai / Claude Desktop:** agregar conector remoto `%s` (o vía `npx -y mcp-remote %s`).\n", mcpEndpoint, mcpEndpoint)
-	fmt.Fprintf(&b, "- **Cursor (`.cursor/mcp.json`):** `{\"mcpServers\":{\"mcp-mexico\":{\"url\":\"%s\"}}}`\n", mcpEndpoint)
-	fmt.Fprintf(&b, "- **VS Code (`.vscode/mcp.json`):** `{\"servers\":{\"mcp-mexico\":{\"type\":\"http\",\"url\":\"%s\"}}}`\n", mcpEndpoint)
-	fmt.Fprintf(&b, "- **Gemini CLI (`~/.gemini/settings.json`):** `{\"mcpServers\":{\"mcp-mexico\":{\"httpUrl\":\"%s\"}}}`\n\n", mcpEndpoint)
-
-	b.WriteString("## Herramientas MCP disponibles\n\n")
-	b.WriteString("- `listar_portales`: Lista los portales mexicanos habilitados (ID, plataforma, ámbito, entidad y URL).\n")
-	b.WriteString("- `buscar_conjuntos_datos`: Búsqueda paralela federada (o por `portal` específico con paginación exacta).\n")
-	b.WriteString("- `obtener_conjunto_datos`: Metadatos y recursos de un dataset por `id` (auto-resuelve `portal` si se omite).\n")
-	b.WriteString("- `previsualizar_recurso`: Vista previa tabular acotada (DataStore CKAN/DKAN, CSV, TSV, JSON, GeoJSON).\n\n")
-
-	b.WriteString("## Recursos y enlaces\n\n")
-	fmt.Fprintf(&b, "- [Página principal e instalador](%s/)\n", baseURL)
-	fmt.Fprintf(&b, "- [Sitemap XML](%s/sitemap.xml)\n", baseURL)
-	fmt.Fprintf(&b, "- [Estado del servidor (/healthz)](%s/healthz)\n", baseURL)
-	fmt.Fprintf(&b, "- [Código fuente en GitHub](%s)\n", repoGitHubURL)
-	fmt.Fprintf(&b, "- [Autor: %s (%s)](%s)\n", authorName, authorHandle, authorGitHubURL)
-
-	if len(s.portals) > 0 {
-		b.WriteString("\n## Portales activos\n\n")
-		for _, p := range s.portals {
-			fmt.Fprintf(&b, "- `%s`: [%s](%s) (%s, %s, %s)\n", p.ID, p.Name, p.BaseURL, p.Platform, p.Scope, p.Entity)
-		}
+	assets, err := s.getOrBuildLandingAssets(baseURL)
+	if err != nil {
+		s.logger.Error("failed to render llms.txt", "error", err)
+		http.Error(w, "error interno del servidor", http.StatusInternalServerError)
+		return
 	}
+	s.addDynamicHostVary(w)
+	s.writePrecompressed(w, r, "text/markdown; charset=utf-8", "public, max-age=3600", assets.llmsTxt.raw, assets.llmsTxt.gz)
+}
 
-	s.writeCompressed(w, r, "text/markdown; charset=utf-8", "public, max-age=3600", []byte(b.String()))
+// handleLLMTxtAlias permanently redirects the common singular typo /llm.txt to the
+// canonical /llms.txt (llmstxt.org convention) so humans and agents never hit a 404.
+func handleLLMTxtAlias(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	http.Redirect(w, r, "/llms.txt", http.StatusMovedPermanently)
 }
 
 func (s *Server) handleRobotsTxt(w http.ResponseWriter, r *http.Request) {
 	baseURL := s.resolvePublicBaseURL(r)
-	body := fmt.Sprintf("User-agent: *\nAllow: /\nDisallow: /mcp\nDisallow: /healthz\nDisallow: /readyz\n\nSitemap: %s/sitemap.xml\n", baseURL)
-	s.writeCompressed(w, r, "text/plain; charset=utf-8", "public, max-age=3600", []byte(body))
+	assets, err := s.getOrBuildLandingAssets(baseURL)
+	if err != nil {
+		s.logger.Error("failed to render robots.txt", "error", err)
+		http.Error(w, "error interno del servidor", http.StatusInternalServerError)
+		return
+	}
+	s.addDynamicHostVary(w)
+	s.writePrecompressed(w, r, "text/plain; charset=utf-8", "public, max-age=3600", assets.robots.raw, assets.robots.gz)
 }
 
 func (s *Server) handleSitemapXML(w http.ResponseWriter, r *http.Request) {
 	baseURL := s.resolvePublicBaseURL(r)
-	doc := sitemapURLSet{
-		Xmlns: "http://www.sitemaps.org/schemas/sitemap/0.9",
-		URLs: []sitemapURL{
-			{Loc: baseURL + "/", ChangeFreq: "weekly", Priority: "1.0"},
-			{Loc: baseURL + "/llms.txt", ChangeFreq: "weekly", Priority: "0.8"},
-		},
-	}
-	encoded, err := xml.MarshalIndent(doc, "", "  ")
+	assets, err := s.getOrBuildLandingAssets(baseURL)
 	if err != nil {
-		s.logger.Error("failed to marshal sitemap.xml", "error", err)
+		s.logger.Error("failed to render sitemap.xml", "error", err)
 		http.Error(w, "error interno del servidor", http.StatusInternalServerError)
 		return
 	}
-	body := append([]byte(xml.Header), encoded...)
-	body = append(body, '\n')
-	s.writeCompressed(w, r, "application/xml; charset=utf-8", "public, max-age=3600", body)
+	s.addDynamicHostVary(w)
+	s.writePrecompressed(w, r, "application/xml; charset=utf-8", "public, max-age=3600", assets.sitemap.raw, assets.sitemap.gz)
 }

@@ -482,7 +482,7 @@ make build
         <div class="tech-details-body">
           <ul>
             <li><strong>Stack minimalista:</strong> servidor en Go 1.27+ con solo 3 dependencias directas (<code>go-sdk</code>, <code>jsonschema-go</code> y <code>sentry-go</code> opt-in).</li>
-            <li><strong>Herramientas MCP:</strong> <code>listar_portales</code>, <code>buscar_conjuntos_datos</code>, <code>obtener_conjunto_datos</code> y <code>previsualizar_recurso</code> sobre {{.CKANCount}} portales CKAN v3 y {{.DKANCount}} DKAN.</li>
+            <li><strong>Herramientas MCP:</strong> <code>listar_portales</code>, <code>buscar_conjuntos_datos</code>, <code>listar_organizaciones</code>, <code>obtener_conjunto_datos</code>, <code>previsualizar_recurso</code>, <code>consultar_datos</code> y <code>resumir_recurso</code> sobre {{.CKANCount}} portales CKAN v3 y {{.DKANCount}} DKAN.</li>
             <li><strong>Recursos y prompts:</strong> URIs <code>mexico://portales</code>, <code>mexico://portal/{portal}</code>, <code>mexico://conjunto/{portal}/{id}</code>, prompts guiados y autocompletado nativo.</li>
             <li><strong>Formatos de salida:</strong> <code>TOON</code> por defecto (compacto para ahorrar tokens), además de <code>JSON</code> y <code>Markdown</code>.</li>
             <li><strong>Seguridad y WebMCP:</strong> protección SSRF en clientes HTTP, validación de origen/CSRF, límites de tasa, sanitización Unicode anti-<span lang="en">prompt injection</span> y soporte declarativo/imperativo para WebMCP en esta página.</li>
@@ -538,6 +538,7 @@ make build
       <div>
         <p class="footer-note"><strong>mcp-mexico</strong> · Hecho por <a href="https://github.com/open-mexico" rel="noopener noreferrer">Open México</a> · Autor: <a href="https://github.com/macarthuror" rel="author noopener noreferrer">Arturo Ortega (@macarthuror)</a> · Licencia MIT.</p>
         <p class="footer-legal">Los datos consultados pertenecen a sus respectivas instituciones públicas en México bajo sus licencias abiertas originales.</p>
+        <p class="footer-thanks">Gracias <a class="thanks-link" href="https://increde.mx" rel="noopener noreferrer">Increde</a> por la aportación del servidor</p>
       </div>
       <nav aria-label="Enlaces del proyecto">
         <ul class="footer-links">

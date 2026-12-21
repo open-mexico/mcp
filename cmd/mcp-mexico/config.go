@@ -15,13 +15,12 @@ import (
 
 	"github.com/open-mexico/mcp-mexico/internal/client"
 	"github.com/open-mexico/mcp-mexico/internal/format"
+	"github.com/open-mexico/mcp-mexico/internal/server"
 	"github.com/open-mexico/mcp-mexico/internal/tools"
 )
 
 const (
-	defaultMaxRequestBodyBytes   int64   = 1 << 20 // 1 MiB
-	defaultMaxConcurrentRequests int     = 64
-	defaultSentrySampleRate      float64 = 0.1
+	defaultSentrySampleRate float64 = 0.1
 )
 
 type config struct {
@@ -116,8 +115,8 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 		corsOrigins           = fs.String("cors-allowed-origins", "", "Orígenes CORS permitidos separados por coma en modo http (vacío = solo same-origin/sin Origin)")
 		rateLimit             = fs.Float64("rate-limit", 0, "Límite de peticiones por segundo por IP en modo http (0 para desactivar)")
 		trustedProxiesRaw     = fs.String("trusted-proxies", "", "CIDRs o IPs de proxies confiables separados por coma para leer X-Forwarded-For")
-		maxRequestBodyBytes   = fs.Int64("max-request-body-bytes", defaultMaxRequestBodyBytes, "Tamaño máximo permitido del body HTTP y líneas stdio en bytes")
-		maxConcurrentRequests = fs.Int("max-concurrent-requests", defaultMaxConcurrentRequests, "Máximo de peticiones HTTP concurrentes en /mcp")
+		maxRequestBodyBytes   = fs.Int64("max-request-body-bytes", server.DefaultMaxRequestBodyBytes, "Tamaño máximo permitido del body HTTP y líneas stdio en bytes")
+		maxConcurrentRequests = fs.Int("max-concurrent-requests", server.DefaultMaxConcurrentRequests, "Máximo de peticiones HTTP concurrentes en /mcp")
 		sentryDSN             = fs.String("sentry-dsn", defaultSentryDSN, "DSN de Sentry para errores, panics y tracing (env: SENTRY_DSN; vacío = desactivado)")
 		sentryEnv             = fs.String("sentry-environment", defaultSentryEnv, "Entorno reportado a Sentry (env: SENTRY_ENVIRONMENT)")
 		sentrySampleRate      = fs.Float64("sentry-traces-sample-rate", defaultSampleRate, "Tasa de muestreo de traces en Sentry entre 0 y 1 (env: SENTRY_TRACES_SAMPLE_RATE)")
@@ -212,7 +211,11 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 	var parsedOrigins []string
 	for _, o := range strings.Split(*corsOrigins, ",") {
 		if trimmed := strings.TrimSpace(o); trimmed != "" {
-			parsedOrigins = append(parsedOrigins, trimmed)
+			normOrigin, err := server.ValidateCORSOrigin(trimmed)
+			if err != nil {
+				return config{}, fmt.Errorf("valor inválido en --cors-allowed-origins: %w", err)
+			}
+			parsedOrigins = append(parsedOrigins, normOrigin)
 		}
 	}
 
