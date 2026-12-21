@@ -111,6 +111,7 @@ func NewCKANProvider(httpClient *client.Client, portals []CKANPortal, opts CKANO
 			continue
 		}
 		portal.ID = id
+		portal.Plataforma = portal.platform()
 		portal.BaseURL = baseURL
 		normalized = append(normalized, portal)
 		byID[id] = portal
@@ -191,19 +192,19 @@ func (p *DataMXProvider) CheckHealth(ctx context.Context) error {
 // SearchDatasetsInput defines parameters for buscar_conjuntos_datos.
 type SearchDatasetsInput struct {
 	Consulta     string `json:"consulta,omitempty" jsonschema:"Texto libre de búsqueda (máx. 500 caracteres; ej. transporte, salud, calidad del aire)."`
-	Portal       string `json:"portal,omitempty" jsonschema:"Identificador opcional del portal CKAN (obtenido con listar_portales). Si se omite, busca en todos los portales activos en paralelo; úsalo para enfocar o paginar un portal específico."`
-	Organizacion string `json:"organizacion,omitempty" jsonschema:"Slug exacto de la organización en el portal CKAN (solo letras ASCII, números, '.', '_' o '-')."`
+	Portal       string `json:"portal,omitempty" jsonschema:"Identificador opcional del portal de datos abiertos (obtenido con listar_portales). Si se omite, busca en todos los portales activos (CKAN v3 y DKAN) en paralelo; úsalo para enfocar o paginar un portal específico."`
+	Organizacion string `json:"organizacion,omitempty" jsonschema:"Slug exacto de la organización en el portal (solo letras ASCII, números, '.', '_' o '-')."`
 	Etiqueta     string `json:"etiqueta,omitempty" jsonschema:"Etiqueta exacta para filtrar conjuntos de datos (sin espacios ni operadores Solr)."`
 	Limite       *int   `json:"limite,omitempty" jsonschema:"Número máximo de conjuntos a devolver por página (default 5, entre 1 y 50)."`
 	Inicio       *int   `json:"inicio,omitempty" jsonschema:"Desplazamiento inicial para paginación (default 0, mínimo 0)."`
-	Orden        string `json:"orden,omitempty" jsonschema:"Ordenamiento CKAN permitido: campos score, metadata_modified, metadata_created, name, title o views_recent con dirección asc o desc (ej. metadata_modified desc)."`
+	Orden        string `json:"orden,omitempty" jsonschema:"Ordenamiento permitido: campos score, metadata_modified, metadata_created, name, title o views_recent con dirección asc o desc (ej. metadata_modified desc)."`
 	Formato      string `json:"formato,omitempty" jsonschema:"Formato de salida: toon (compacto, por defecto), json o markdown."`
 }
 
 // GetDatasetInput defines parameters for obtener_conjunto_datos.
 type GetDatasetInput struct {
 	ID          string `json:"id" jsonschema:"UUID o nombre corto (slug) del conjunto de datos."`
-	Portal      string `json:"portal,omitempty" jsonschema:"Identificador opcional del portal CKAN (obtenido con listar_portales). Si se omite, el servidor localiza automáticamente el conjunto en todos los portales activos."`
+	Portal      string `json:"portal,omitempty" jsonschema:"Identificador opcional del portal de datos abiertos (obtenido con listar_portales). Si se omite, el servidor localiza automáticamente el conjunto en todos los portales activos."`
 	MaxRecursos *int   `json:"max_recursos,omitempty" jsonschema:"Número máximo de recursos a listar (default 25, entre 1 y 200)."`
 	Formato     string `json:"formato,omitempty" jsonschema:"Formato de salida: toon (compacto, por defecto), json o markdown."`
 }
@@ -293,11 +294,11 @@ func (p *DataMXProvider) Register(s *mcp.Server) error {
 	if err != nil {
 		return fmt.Errorf("build schema for listar_portales: %w", err)
 	}
-	const listTitle = "Listar portales CKAN disponibles"
+	const listTitle = "Listar portales de datos abiertos disponibles"
 	if err := registerTool[ListPortalsInput, ListPortalsOutput](s, &mcp.Tool{
 		Name:        "listar_portales",
 		Title:       listTitle,
-		Description: "Lista el catálogo de portales de datos abiertos CKAN v3 de México habilitados en el servidor (id, nombre, ámbito, entidad, URL y descripción). Úsala para conocer los identificadores válidos del parámetro opcional portal.",
+		Description: "Lista el catálogo de portales de datos abiertos de México (CKAN v3 y DKAN) habilitados en el servidor (id, nombre, plataforma, ámbito, entidad, URL y descripción). Úsala para conocer los identificadores válidos del parámetro opcional portal.",
 		InputSchema: listSchema,
 		Annotations: readOnlyLocalAnnotations(listTitle),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, args ListPortalsInput) *mcp.CallToolResult {
@@ -314,7 +315,7 @@ func (p *DataMXProvider) Register(s *mcp.Server) error {
 	if err := registerTool[SearchDatasetsInput, SearchDatasetsOutput](s, &mcp.Tool{
 		Name:        "buscar_conjuntos_datos",
 		Title:       searchTitle,
-		Description: "Busca conjuntos de datos abiertos en todos los portales CKAN v3 de México habilitados (API package_search en paralelo, best-effort). Devuelve resultados intercalados junto con el conteo por portal y errores parciales si algún portal no responde. Pasa el parámetro opcional portal para enfocar y paginar un portal específico (consulta listar_portales para ver los IDs).",
+		Description: "Busca conjuntos de datos abiertos en todos los portales de México habilitados (CKAN v3 y DKAN en paralelo, best-effort). Devuelve resultados intercalados junto con el conteo por portal y errores parciales si algún portal no responde. Pasa el parámetro opcional portal para enfocar y paginar un portal específico (consulta listar_portales para ver los IDs).",
 		InputSchema: searchSchema,
 		Annotations: readOnlyOpenWorldAnnotations(searchTitle),
 	}, p.handleSearchDatasetsWithReq); err != nil {
@@ -329,7 +330,7 @@ func (p *DataMXProvider) Register(s *mcp.Server) error {
 	if err := registerTool[GetDatasetInput, DatasetDetailOutput](s, &mcp.Tool{
 		Name:        "obtener_conjunto_datos",
 		Title:       getTitle,
-		Description: "Obtiene los metadatos completos y la lista acotada de recursos descargables (CSV, JSON, GeoJSON, PDF, etc.) de un conjunto de datos usando su UUID o nombre corto (slug). Si se omite el parámetro opcional portal, localiza automáticamente el conjunto en paralelo en todos los portales activos.",
+		Description: "Obtiene los metadatos completos y la lista acotada de recursos descargables (CSV, JSON, GeoJSON, PDF, etc.) de un conjunto de datos usando su UUID o nombre corto (slug). Si se omite el parámetro opcional portal, localiza automáticamente el conjunto en paralelo en todos los portales activos (CKAN v3 y DKAN).",
 		InputSchema: getSchema,
 		Annotations: readOnlyOpenWorldAnnotations(getTitle),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, args GetDatasetInput) *mcp.CallToolResult {
@@ -346,7 +347,7 @@ func (p *DataMXProvider) Register(s *mcp.Server) error {
 	if err := registerTool[PreviewResourceInput, PreviewResourceOutput](s, &mcp.Tool{
 		Name:        "previsualizar_recurso",
 		Title:       previewTitle,
-		Description: "Muestra una vista previa acotada de filas y columnas de un recurso usando su recurso_id (CKAN DataStore cuando está activo o lectura directa segura de los primeros 256 KiB para CSV, TSV, JSON y GeoJSON). Si se omite el parámetro opcional portal, localiza automáticamente el recurso en paralelo en todos los portales activos.",
+		Description: "Muestra una vista previa acotada de filas y columnas de un recurso usando su recurso_id (DataStore CKAN/DKAN cuando está activo o lectura directa segura de los primeros 256 KiB para CSV, TSV, JSON y GeoJSON). Si se omite el parámetro opcional portal, localiza automáticamente el recurso en paralelo en todos los portales activos.",
 		InputSchema: previewSchema,
 		Annotations: readOnlyOpenWorldAnnotations(previewTitle),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, args PreviewResourceInput) *mcp.CallToolResult {
@@ -522,22 +523,57 @@ func (p *DataMXProvider) handleSearchDatasetsWithReq(ctx context.Context, req *m
 	return p.searchFederated(ctx, req, query, org, tag, limit, start, sortExpr, outFmt)
 }
 
-func (p *DataMXProvider) searchSinglePortal(ctx context.Context, portal CKANPortal, query, org, tag string, limit, start int, sortExpr string, outFmt format.Format) *mcp.CallToolResult {
+type portalAPIError struct {
+	portal  string
+	message string
+}
+
+func (e *portalAPIError) Error() string {
+	return e.message
+}
+
+func (p *DataMXProvider) searchCKANPortal(ctx context.Context, portal CKANPortal, query, org, tag string, limit, start int, sortExpr string) (int, []DatasetSummary, error) {
 	endpoint := buildSearchURL(portal.BaseURL, query, org, tag, limit, start, sortExpr)
 
 	var resp ckanResponse[ckanSearchResult]
 	if _, err := p.httpClient.GetJSONConditional(ctx, endpoint, &resp, func() bool { return resp.Success }); err != nil {
-		telemetry.CaptureUpstreamError(ctx, "ckan.package_search", err)
-		p.logger.Error("ckan package_search failed", "portal", portal.ID, "url", client.RedactURL(endpoint), "error", err)
-		return toolError(formatHTTPError("buscar conjuntos de datos en "+portal.ID, err))
+		return 0, nil, err
 	}
 	if !resp.Success {
-		msg := extractCKANError(resp.Error)
-		return toolError(fmt.Sprintf("la API de %s respondió con error: %s", portal.ID, msg))
+		return 0, nil, &portalAPIError{portal: portal.ID, message: extractCKANError(resp.Error)}
+	}
+	summaries := make([]DatasetSummary, 0, len(resp.Result.Results))
+	for _, pkg := range resp.Result.Results {
+		summaries = append(summaries, p.summarizePackage(portal, pkg))
+	}
+	return resp.Result.Count, summaries, nil
+}
+
+func (p *DataMXProvider) searchPortal(ctx context.Context, portal CKANPortal, query, org, tag string, limit, start int, sortExpr string) (int, []DatasetSummary, error) {
+	switch portal.platform() {
+	case PlatformDKAN2:
+		return p.searchDKAN2Portal(ctx, portal, query, org, tag, limit, start, sortExpr)
+	case PlatformDKAN1:
+		return p.searchDKAN1Portal(ctx, portal, query, org, tag, limit, start, sortExpr)
+	default:
+		return p.searchCKANPortal(ctx, portal, query, org, tag, limit, start, sortExpr)
+	}
+}
+
+func (p *DataMXProvider) searchSinglePortal(ctx context.Context, portal CKANPortal, query, org, tag string, limit, start int, sortExpr string, outFmt format.Format) *mcp.CallToolResult {
+	total, summaries, err := p.searchPortal(ctx, portal, query, org, tag, limit, start, sortExpr)
+	if err != nil {
+		var apiErr *portalAPIError
+		if errors.As(err, &apiErr) {
+			return toolError(fmt.Sprintf("la API de %s respondió con error: %s", portal.ID, apiErr.message))
+		}
+		telemetry.CaptureUpstreamError(ctx, portal.platform()+".search", err)
+		p.logger.Error("portal search failed", "portal", portal.ID, "platform", portal.platform(), "error", err)
+		return toolError(formatHTTPError("buscar conjuntos de datos en "+portal.ID, err))
 	}
 
-	shown := len(resp.Result.Results)
-	hasMore := start+shown < resp.Result.Count
+	shown := len(summaries)
+	hasMore := start+shown < total
 	var nextStart *int
 	if hasMore {
 		n := start + shown
@@ -548,16 +584,13 @@ func (p *DataMXProvider) searchSinglePortal(ctx context.Context, portal CKANPort
 		Portal:          portal.ID,
 		Fuente:          portal.BaseURL,
 		Consulta:        query,
-		Total:           resp.Result.Count,
+		Total:           total,
 		Inicio:          start,
 		Limite:          limit,
 		Mostrados:       shown,
 		HayMas:          hasMore,
 		SiguienteInicio: nextStart,
-		Conjuntos:       make([]DatasetSummary, 0, shown),
-	}
-	for _, pkg := range resp.Result.Results {
-		out.Conjuntos = append(out.Conjuntos, p.summarizePackage(portal, pkg))
+		Conjuntos:       summaries,
 	}
 
 	rendered, err := renderSearchOutput(out, outFmt)
@@ -608,9 +641,17 @@ func (p *DataMXProvider) searchFederated(ctx context.Context, req *mcp.CallToolR
 				return
 			}
 
-			endpoint := buildSearchURL(pt.BaseURL, query, org, tag, limit, start, sortExpr)
-			var resp ckanResponse[ckanSearchResult]
-			if _, err := p.httpClient.GetJSONConditional(fedCtx, endpoint, &resp, func() bool { return resp.Success }); err != nil {
+			total, summaries, err := p.searchPortal(fedCtx, pt, query, org, tag, limit, start, sortExpr)
+			if err != nil {
+				var apiErr *portalAPIError
+				if errors.As(err, &apiErr) {
+					outcomes[idx] = portalSearchOutcome{
+						portal: pt,
+						errMsg: fmt.Sprintf("error de la API en %s: %s", pt.ID, apiErr.message),
+						rawErr: fmt.Errorf("%s: api error: %s", pt.ID, apiErr.message),
+					}
+					return
+				}
 				outcomes[idx] = portalSearchOutcome{
 					portal: pt,
 					errMsg: formatHTTPError("buscar en "+pt.ID, err),
@@ -618,23 +659,9 @@ func (p *DataMXProvider) searchFederated(ctx context.Context, req *mcp.CallToolR
 				}
 				return
 			}
-			if !resp.Success {
-				msg := extractCKANError(resp.Error)
-				outcomes[idx] = portalSearchOutcome{
-					portal: pt,
-					errMsg: fmt.Sprintf("error de la API en %s: %s", pt.ID, msg),
-					rawErr: fmt.Errorf("%s: ckan api error: %s", pt.ID, msg),
-				}
-				return
-			}
-
-			summaries := make([]DatasetSummary, 0, len(resp.Result.Results))
-			for _, pkg := range resp.Result.Results {
-				summaries = append(summaries, p.summarizePackage(pt, pkg))
-			}
 			outcomes[idx] = portalSearchOutcome{
 				portal:    pt,
-				count:     resp.Result.Count,
+				count:     total,
 				summaries: summaries,
 				ok:        true,
 			}
@@ -822,6 +849,13 @@ func resolveAcrossPortals[T any](
 }
 
 func (p *DataMXProvider) fetchDatasetFromPortal(ctx context.Context, portal CKANPortal, id string) (ckanPackage, bool, error) {
+	switch portal.platform() {
+	case PlatformDKAN2:
+		return p.fetchDKAN2Dataset(ctx, portal, id)
+	case PlatformDKAN1:
+		return p.fetchDKAN1Dataset(ctx, portal, id)
+	}
+
 	params := url.Values{}
 	params.Set("id", id)
 	endpoint := portal.BaseURL + "/api/3/action/package_show?" + params.Encode()
@@ -1051,7 +1085,7 @@ func (p *DataMXProvider) summarizePackage(portal CKANPortal, pkg ckanPackage) Da
 		ID:               sanitizeUntrustedText(pkg.ID, false),
 		Nombre:           truncateText(sanitizeUntrustedText(pkg.Name, false), maxTitleRunes),
 		Titulo:           truncateText(sanitizeUntrustedText(firstNonEmpty(pkg.Title, pkg.Name), false), maxTitleRunes),
-		Descripcion:      truncateText(cleanWhitespace(sanitizeUntrustedText(pkg.Notes, false)), maxSummaryRunes),
+		Descripcion:      truncateText(cleanWhitespace(sanitizeUntrustedText(stripHTMLTags(pkg.Notes), false)), maxSummaryRunes),
 		Organizacion:     org,
 		Etiquetas:        extractTagNames(pkg.Tags),
 		NumRecursos:      len(pkg.Resources),
@@ -1083,7 +1117,7 @@ func (p *DataMXProvider) detailPackage(portal CKANPortal, pkg ckanPackage, maxRe
 			ID:            sanitizeUntrustedText(r.ID, false),
 			Nombre:        truncateText(sanitizeUntrustedText(firstNonEmpty(r.Name, normFmt, r.ID), false), maxTitleRunes),
 			Formato:       normFmt,
-			Descripcion:   truncateText(cleanWhitespace(sanitizeUntrustedText(r.Description, false)), maxResourceDescRunes),
+			Descripcion:   truncateText(cleanWhitespace(sanitizeUntrustedText(stripHTMLTags(r.Description), false)), maxResourceDescRunes),
 			URL:           sanitizeExternalURL(r.URL),
 			Tamano:        rawSize,
 			TamanoLegible: formatHumanSize(rawSize),
@@ -1097,7 +1131,7 @@ func (p *DataMXProvider) detailPackage(portal CKANPortal, pkg ckanPackage, maxRe
 		ID:                sanitizeUntrustedText(pkg.ID, false),
 		Nombre:            truncateText(sanitizeUntrustedText(pkg.Name, false), maxTitleRunes),
 		Titulo:            truncateText(sanitizeUntrustedText(firstNonEmpty(pkg.Title, pkg.Name), false), maxTitleRunes),
-		Descripcion:       truncateText(strings.TrimSpace(sanitizeUntrustedText(pkg.Notes, true)), maxDetailDescRunes),
+		Descripcion:       truncateText(strings.TrimSpace(sanitizeUntrustedText(stripHTMLTags(pkg.Notes), true)), maxDetailDescRunes),
 		Organizacion:      org,
 		Licencia:          truncateText(sanitizeUntrustedText(firstNonEmpty(pkg.LicenseTitle, pkg.LicenseID), false), maxTitleRunes),
 		Creado:            shortDate(pkg.MetadataCreated),

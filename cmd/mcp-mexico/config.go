@@ -103,7 +103,7 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 		port                  = fs.Int("port", defaultPort, "Puerto de escucha en modo http (env: PORT)")
 		rawFormat             = fs.String("format", defaultFormat, "Formato de salida por defecto: toon, json o markdown (env: MCP_FORMAT)")
 		datamxURL             = fs.String("datamx-url", defaultDataMXURL, "URL base de la instancia CKAN principal datamx (env: DATAMX_BASE_URL)")
-		rawPortals            = fs.String("portals", defaultPortalsRaw, "IDs de portales CKAN a habilitar separados por coma (env: MCP_PORTALS; vacío = todos los portales)")
+		rawPortals            = fs.String("portals", defaultPortalsRaw, "IDs de portales de datos abiertos (CKAN/DKAN) a habilitar separados por coma (env: MCP_PORTALS; vacío = todos los portales)")
 		federatedTimeout      = fs.Duration("federated-timeout", tools.DefaultFederatedTimeout, "Timeout máximo para búsquedas y resoluciones federadas en múltiples portales")
 		httpTimeout           = fs.Duration("http-timeout", client.DefaultTimeout, "Timeout por petición HTTP hacia APIs externas")
 		httpRetries           = fs.Int("http-retries", client.DefaultMaxAttempts, "Número máximo de intentos HTTP ante errores transitorios (mínimo 1)")

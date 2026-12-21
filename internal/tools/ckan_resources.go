@@ -50,8 +50,8 @@ func (p *DataMXProvider) registerResourcesAndPrompts(s *mcp.Server) {
 	s.AddResource(&mcp.Resource{
 		URI:         PortalsCatalogResourceURI,
 		Name:        "catalogo_portales",
-		Title:       "Catálogo de portales CKAN de México",
-		Description: "Catálogo JSON de los portales públicos CKAN v3 de México activos en el servidor.",
+		Title:       "Catálogo de portales de datos abiertos de México",
+		Description: "Catálogo JSON de los portales públicos de México (CKAN v3 y DKAN) activos en el servidor.",
 		MIMEType:    "application/json",
 		Annotations: &mcp.Annotations{Audience: audience},
 	}, p.handleReadPortalsResource)
@@ -59,8 +59,8 @@ func (p *DataMXProvider) registerResourcesAndPrompts(s *mcp.Server) {
 	s.AddResourceTemplate(&mcp.ResourceTemplate{
 		URITemplate: PortalDetailURITemplate,
 		Name:        "detalle_portal",
-		Title:       "Metadatos de un portal CKAN de México",
-		Description: "Información detallada (ámbito, entidad, URL base y descripción) de un portal CKAN habilitado.",
+		Title:       "Metadatos de un portal de datos abiertos de México",
+		Description: "Información detallada (plataforma, ámbito, entidad, URL base y descripción) de un portal habilitado (CKAN v3 o DKAN).",
 		MIMEType:    "application/json",
 		Annotations: &mcp.Annotations{Audience: audience},
 	}, p.handleReadPortalTemplate)
@@ -87,8 +87,8 @@ func (p *DataMXProvider) registerResourcesAndPrompts(s *mcp.Server) {
 			},
 			{
 				Name:        "portal",
-				Title:       "Portal CKAN opcional",
-				Description: "ID del portal si deseas enfocar la búsqueda en una institución o entidad específica.",
+				Title:       "Portal opcional",
+				Description: "ID del portal (CKAN v3 o DKAN) si deseas enfocar la búsqueda en una institución o entidad específica.",
 				Required:    false,
 			},
 			{
@@ -113,8 +113,8 @@ func (p *DataMXProvider) registerResourcesAndPrompts(s *mcp.Server) {
 			},
 			{
 				Name:        "portal",
-				Title:       "Portal CKAN opcional",
-				Description: "ID del portal donde reside el conjunto (si se conoce).",
+				Title:       "Portal opcional",
+				Description: "ID del portal (CKAN v3 o DKAN) donde reside el conjunto (si se conoce).",
 				Required:    false,
 			},
 		},
@@ -187,8 +187,8 @@ func (p *DataMXProvider) handleReadDatasetTemplate(ctx context.Context, req *mcp
 
 	pkg, notFound, fetchErr := p.fetchDatasetFromPortal(ctx, portal, datasetID)
 	if fetchErr != nil {
-		telemetry.CaptureUpstreamError(ctx, "ckan.resource_package_show", fetchErr)
-		p.logger.Error("ckan resource package_show failed", "portal", portal.ID, "url", client.RedactURL(portal.BaseURL+"/api/3/action/package_show"), "error", fetchErr)
+		telemetry.CaptureUpstreamError(ctx, portal.platform()+".resource_package_show", fetchErr)
+		p.logger.Error("resource dataset fetch failed", "portal", portal.ID, "platform", portal.platform(), "url", client.RedactURL(datasetErrorEndpoint(portal)), "error", fetchErr)
 		return nil, errors.New(formatHTTPError("obtener conjunto de datos en "+portal.ID, fetchErr))
 	}
 	if notFound {

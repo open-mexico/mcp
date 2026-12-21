@@ -803,8 +803,8 @@ func TestDatasetIDNotesCapAndPreviewColumnAndContentTypeLimits(t *testing.T) {
 	if prop := searchSchema.Properties["orden"]; prop == nil || prop.MaxLength == nil || *prop.MaxLength != maxSortRunes {
 		t.Fatalf("expected orden maxLength=%d, got %+v", maxSortRunes, prop)
 	}
-	if prop := searchSchema.Properties["portal"]; prop == nil || len(prop.Enum) != 15 {
-		t.Fatalf("expected portal enum with 15 portals, got %+v", prop)
+	if prop := searchSchema.Properties["portal"]; prop == nil || len(prop.Enum) != 18 {
+		t.Fatalf("expected portal enum with 18 portals, got %+v", prop)
 	}
 	previewSchema, err := buildPreviewSchema(format.FormatTOON, DefaultPortals())
 	if err != nil {
@@ -864,12 +864,12 @@ func initTestSentry(t *testing.T) *mockSentryTransport {
 
 func TestDefaultPortalsCatalog(t *testing.T) {
 	portals := DefaultPortals()
-	if len(portals) != 15 {
-		t.Fatalf("expected 15 default portals, got %d", len(portals))
+	if len(portals) != 18 {
+		t.Fatalf("expected 18 default portals, got %d", len(portals))
 	}
 
 	seen := make(map[string]struct{}, len(portals))
-	var foundJalisco, foundSonora bool
+	var foundJalisco, foundSonora, foundNL, foundPuebla, foundPueblaCap, foundZapopan bool
 	for _, p := range portals {
 		if _, dup := seen[p.ID]; dup {
 			t.Fatalf("duplicate portal id %q", p.ID)
@@ -885,21 +885,41 @@ func TestDefaultPortalsCatalog(t *testing.T) {
 		if strings.HasSuffix(p.BaseURL, "/") {
 			t.Fatalf("portal %q BaseURL should not end with '/': %q", p.ID, p.BaseURL)
 		}
-		if p.ID == "jalisco" {
+		switch p.ID {
+		case "jalisco":
 			foundJalisco = true
 			if p.BaseURL != "https://iieg.jalisco.gob.mx/datos-abiertos" {
 				t.Fatalf("unexpected jalisco BaseURL: %q", p.BaseURL)
 			}
-		}
-		if p.ID == "sonora" {
+		case "sonora":
 			foundSonora = true
 			if p.healthEndpoint() != "/api/3/action/package_search?rows=0" {
 				t.Fatalf("unexpected sonora healthEndpoint: %q", p.healthEndpoint())
 			}
+		case "nl":
+			foundNL = true
+			if p.BaseURL != "https://catalogodatos.nl.gob.mx" || p.platform() != PlatformCKAN {
+				t.Fatalf("unexpected nl portal: %+v", p)
+			}
+		case "puebla":
+			foundPuebla = true
+			if p.platform() != PlatformDKAN2 || p.healthEndpoint() != defaultDKAN2HealthPath {
+				t.Fatalf("unexpected puebla portal: %+v", p)
+			}
+		case "puebla_capital":
+			foundPueblaCap = true
+			if p.platform() != PlatformDKAN2 || p.healthEndpoint() != defaultDKAN2HealthPath {
+				t.Fatalf("unexpected puebla_capital portal: %+v", p)
+			}
+		case "zapopan":
+			foundZapopan = true
+			if p.platform() != PlatformDKAN1 || p.healthEndpoint() != defaultDKAN1HealthPath {
+				t.Fatalf("unexpected zapopan portal: %+v", p)
+			}
 		}
 	}
-	if !foundJalisco || !foundSonora {
-		t.Fatalf("expected jalisco and sonora in default catalog")
+	if !foundJalisco || !foundSonora || !foundNL || !foundPuebla || !foundPueblaCap || !foundZapopan {
+		t.Fatalf("missing expected portals in default catalog")
 	}
 
 	// FilterPortals deduplicates case-insensitively and preserves order.
@@ -933,7 +953,7 @@ func TestListPortalsFormats(t *testing.T) {
 		t.Fatalf("TOON list failed: %s", firstText(t, resTOON))
 	}
 	toonText := firstText(t, resTOON)
-	for _, needle := range []string{"total: 15", "portales[15]{id,nombre,ambito,entidad,url,descripcion}:", "datamx,", "imss,", "jalisco,", "sonora,"} {
+	for _, needle := range []string{"total: 18", "portales[18]{id,nombre,plataforma,ambito,entidad,url,descripcion}:", "datamx,", "imss,", "jalisco,", "sonora,", "puebla,", "puebla_capital,", "zapopan,"} {
 		if !strings.Contains(toonText, needle) {
 			t.Errorf("TOON list missing %q:\n%s", needle, toonText)
 		}
@@ -947,8 +967,8 @@ func TestListPortalsFormats(t *testing.T) {
 	if err := json.Unmarshal([]byte(firstText(t, resJSON)), &out); err != nil {
 		t.Fatalf("invalid JSON list output: %v", err)
 	}
-	if out.Total != 15 || len(out.Portales) != 15 {
-		t.Fatalf("expected 15 portals in JSON, got total=%d len=%d", out.Total, len(out.Portales))
+	if out.Total != 18 || len(out.Portales) != 18 {
+		t.Fatalf("expected 18 portals in JSON, got total=%d len=%d", out.Total, len(out.Portales))
 	}
 
 	resMD := provider.handleListPortals(context.Background(), ListPortalsInput{Formato: "markdown"})
@@ -956,7 +976,7 @@ func TestListPortalsFormats(t *testing.T) {
 		t.Fatalf("Markdown list failed: %s", firstText(t, resMD))
 	}
 	mdText := firstText(t, resMD)
-	if !strings.Contains(mdText, "## Portales CKAN disponibles (15)") || !strings.Contains(mdText, "| datamx |") {
+	if !strings.Contains(mdText, "## Portales de datos abiertos disponibles (18)") || !strings.Contains(mdText, "| datamx |") || !strings.Contains(mdText, "| zapopan |") {
 		t.Fatalf("unexpected Markdown list output:\n%s", mdText)
 	}
 }

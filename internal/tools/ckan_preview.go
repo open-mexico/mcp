@@ -36,10 +36,10 @@ const (
 // PreviewResourceInput defines parameters for previsualizar_recurso.
 type PreviewResourceInput struct {
 	RecursoID string `json:"recurso_id" jsonschema:"UUID del recurso obtenido mediante obtener_conjunto_datos."`
-	Portal    string `json:"portal,omitempty" jsonschema:"Identificador opcional del portal CKAN (obtenido con listar_portales). Si se omite, el servidor localiza automáticamente el recurso en todos los portales activos."`
+	Portal    string `json:"portal,omitempty" jsonschema:"Identificador opcional del portal de datos abiertos (obtenido con listar_portales). Si se omite, el servidor localiza automáticamente el recurso en todos los portales activos."`
 	Limite    *int   `json:"limite,omitempty" jsonschema:"Número máximo de filas a devolver (default 10, entre 1 y 50)."`
 	Inicio    *int   `json:"inicio,omitempty" jsonschema:"Fila inicial para paginación (default 0, mínimo 0)."`
-	Consulta  string `json:"consulta,omitempty" jsonschema:"Filtro de texto opcional (aplicado únicamente cuando el recurso tiene DataStore activo)."`
+	Consulta  string `json:"consulta,omitempty" jsonschema:"Filtro de texto opcional (aplicado únicamente cuando el recurso tiene DataStore CKAN o DKAN 1 activo)."`
 	Formato   string `json:"formato,omitempty" jsonschema:"Formato de salida: toon (compacto, por defecto), json o markdown."`
 }
 
@@ -76,6 +76,9 @@ type ckanDatastoreField struct {
 }
 
 func (p *DataMXProvider) fetchResourceFromPortal(ctx context.Context, portal CKANPortal, resID string) (ckanResource, bool, error) {
+	if portal.platform() == PlatformDKAN2 {
+		return p.fetchDKAN2Resource(ctx, portal, resID)
+	}
 	params := url.Values{}
 	params.Set("id", resID)
 	showURL := portal.BaseURL + "/api/3/action/resource_show?" + params.Encode()
@@ -187,17 +190,42 @@ func (p *DataMXProvider) handlePreviewResource(ctx context.Context, args Preview
 	normFmt := normalizeResourceFormat(res.Format)
 	name := truncateText(sanitizeUntrustedText(firstNonEmpty(res.Name, normFmt, res.ID), false), maxTitleRunes)
 
-	// Step 2: Prefer CKAN DataStore when active.
-	if res.DatastoreActive {
-		out, errMsg := p.previewFromDatastore(ctx, resolvedPortal, res, normFmt, name, limit, start, q)
-		if errMsg != "" {
-			return toolError(errMsg)
+	// Step 2: Prefer portal DataStore when active/available.
+	switch resolvedPortal.platform() {
+	case PlatformDKAN2:
+		if out, used, errMsg := p.previewFromDKAN2Datastore(ctx, resolvedPortal, res, normFmt, name, limit, start, q); used {
+			if errMsg != "" {
+				return toolError(errMsg)
+			}
+			rendered, err := renderPreviewOutput(out, outFmt)
+			if err != nil {
+				return toolError("error interno formateando la vista previa")
+			}
+			return structuredTextResult(rendered, out)
 		}
-		rendered, err := renderPreviewOutput(out, outFmt)
-		if err != nil {
-			return toolError("error interno formateando la vista previa")
+	case PlatformDKAN1:
+		if out, used, errMsg := p.previewFromDKAN1Datastore(ctx, resolvedPortal, res, normFmt, name, limit, start, q); used {
+			if errMsg != "" {
+				return toolError(errMsg)
+			}
+			rendered, err := renderPreviewOutput(out, outFmt)
+			if err != nil {
+				return toolError("error interno formateando la vista previa")
+			}
+			return structuredTextResult(rendered, out)
 		}
-		return structuredTextResult(rendered, out)
+	default:
+		if res.DatastoreActive {
+			out, errMsg := p.previewFromDatastore(ctx, resolvedPortal, res, normFmt, name, limit, start, q)
+			if errMsg != "" {
+				return toolError(errMsg)
+			}
+			rendered, err := renderPreviewOutput(out, outFmt)
+			if err != nil {
+				return toolError("error interno formateando la vista previa")
+			}
+			return structuredTextResult(rendered, out)
+		}
 	}
 
 	// Step 3: Direct SSRF-safe bounded prefix preview for supported text/tabular formats.

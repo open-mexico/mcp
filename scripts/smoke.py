@@ -151,9 +151,9 @@ def check_stdio(binary: str, mock_url: str) -> None:
 
     assert_tools_payload(by_id[2]["result"]["tools"], "stdio")
     list_text = by_id[3]["result"]["content"][0]["text"]
-    assert "total: 15" in list_text, f"stdio listar_portales expected 15 portals, got: {list_text!r}"
+    assert "total: 18" in list_text, f"stdio listar_portales expected 18 portals, got: {list_text!r}"
     list_sc = by_id[3]["result"].get("structuredContent") or {}
-    assert list_sc.get("total") == 15, f"stdio listar_portales missing structuredContent.total=15: {list_sc!r}"
+    assert list_sc.get("total") == 18, f"stdio listar_portales missing structuredContent.total=18: {list_sc!r}"
     resources = by_id[4]["result"].get("resources") or []
     assert any(r.get("uri") == "mexico://portales" for r in resources), f"stdio missing mexico://portales: {resources}"
     prompts = by_id[5]["result"].get("prompts") or []

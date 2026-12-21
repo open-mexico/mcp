@@ -2,12 +2,31 @@ package tools
 
 import (
 	"fmt"
+	"html"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 )
+
+var (
+	htmlBreakRegex  = regexp.MustCompile(`(?i)<(?:br\s*/?|/p|/div|/li)>`)
+	htmlTagRegex    = regexp.MustCompile(`</?[a-zA-Z][^>]*>`)
+	drupalDateRegex = regexp.MustCompile(`\b(\d{2})/(\d{2})/(\d{4})\b`)
+)
+
+// stripHTMLTags converts basic HTML block breaks to newlines, removes markup tags
+// without mangling math comparisons like "x < 5", and unescapes HTML entities.
+func stripHTMLTags(s string) string {
+	if s == "" || !strings.ContainsAny(s, "<&") {
+		return s
+	}
+	out := htmlBreakRegex.ReplaceAllString(s, "\n")
+	out = htmlTagRegex.ReplaceAllString(out, "")
+	return html.UnescapeString(out)
+}
 
 // sanitizeUntrustedText removes control characters, BiDi overrides, zero-width invisibles,
 // variation selectors, interlinear annotations, and Unicode Tag characters (U+E0000-U+E007F)
@@ -126,6 +145,12 @@ func truncateText(s string, maxRunes int) string {
 
 func shortDate(ts string) string {
 	ts = strings.TrimSpace(ts)
+	if len(ts) >= 10 && ts[4] == '-' && ts[7] == '-' {
+		return ts[:10]
+	}
+	if m := drupalDateRegex.FindStringSubmatch(ts); len(m) == 4 {
+		return m[3] + "-" + m[1] + "-" + m[2]
+	}
 	if len(ts) >= 10 {
 		return ts[:10]
 	}

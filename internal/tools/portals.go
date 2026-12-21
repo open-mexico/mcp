@@ -9,17 +9,27 @@ import (
 )
 
 const (
-	// DefaultFederatedTimeout is the default deadline for federated multi-portal CKAN operations.
+	// DefaultFederatedTimeout is the default deadline for federated multi-portal open-data operations.
 	DefaultFederatedTimeout     = 8 * time.Second
-	defaultFederatedConcurrency = 8
+	defaultFederatedConcurrency = 16
 	defaultHealthPath           = "/api/3/action/status_show"
+	defaultDKAN2HealthPath      = "/api/1/search?page=1&page-size=1"
+	defaultDKAN1HealthPath      = "/api/3/action/package_list"
 	maxPortalIDRunes            = 64
+
+	// PlatformCKAN identifies a standard CKAN v3 open-data portal.
+	PlatformCKAN = "ckan"
+	// PlatformDKAN2 identifies a DKAN 2.x (API v1) open-data portal.
+	PlatformDKAN2 = "dkan2"
+	// PlatformDKAN1 identifies a legacy DKAN 1.x (Drupal 7) open-data portal.
+	PlatformDKAN1 = "dkan1"
 )
 
-// CKANPortal describes a verified Mexican CKAN v3 open-data portal.
+// CKANPortal describes a verified Mexican open-data portal (CKAN v3 or DKAN).
 type CKANPortal struct {
 	ID          string `json:"id"`
 	Nombre      string `json:"nombre"`
+	Plataforma  string `json:"plataforma,omitempty"`
 	Ambito      string `json:"ambito"`
 	Entidad     string `json:"entidad"`
 	BaseURL     string `json:"url"`
@@ -27,17 +37,36 @@ type CKANPortal struct {
 	HealthPath  string `json:"-"`
 }
 
+func (p CKANPortal) platform() string {
+	switch strings.ToLower(strings.TrimSpace(p.Plataforma)) {
+	case PlatformDKAN2:
+		return PlatformDKAN2
+	case PlatformDKAN1:
+		return PlatformDKAN1
+	default:
+		return PlatformCKAN
+	}
+}
+
 func (p CKANPortal) healthEndpoint() string {
 	if trimmed := strings.TrimSpace(p.HealthPath); trimmed != "" {
 		return trimmed
 	}
-	return defaultHealthPath
+	switch p.platform() {
+	case PlatformDKAN2:
+		return defaultDKAN2HealthPath
+	case PlatformDKAN1:
+		return defaultDKAN1HealthPath
+	default:
+		return defaultHealthPath
+	}
 }
 
 var defaultPortalsCatalog = []CKANPortal{
 	{
 		ID:          "datamx",
 		Nombre:      "Datamx.io",
+		Plataforma:  PlatformCKAN,
 		Ambito:      "nacional",
 		Entidad:     "Nacional",
 		BaseURL:     "https://datamx.io",
@@ -46,6 +75,7 @@ var defaultPortalsCatalog = []CKANPortal{
 	{
 		ID:          "imss",
 		Nombre:      "IMSS — Portal de Datos Abiertos",
+		Plataforma:  PlatformCKAN,
 		Ambito:      "federal",
 		Entidad:     "Nacional",
 		BaseURL:     "https://datos.imss.gob.mx",
@@ -54,6 +84,7 @@ var defaultPortalsCatalog = []CKANPortal{
 	{
 		ID:          "cdmx",
 		Nombre:      "Portal de Datos Abiertos CDMX",
+		Plataforma:  PlatformCKAN,
 		Ambito:      "estatal",
 		Entidad:     "Ciudad de México",
 		BaseURL:     "https://datos.cdmx.gob.mx",
@@ -62,6 +93,7 @@ var defaultPortalsCatalog = []CKANPortal{
 	{
 		ID:          "ciudadanos_cdmx",
 		Nombre:      "Datos Ciudadanos CDMX",
+		Plataforma:  PlatformCKAN,
 		Ambito:      "estatal",
 		Entidad:     "Ciudad de México",
 		BaseURL:     "https://datos.ciudadanos.cdmx.gob.mx",
@@ -70,6 +102,7 @@ var defaultPortalsCatalog = []CKANPortal{
 	{
 		ID:          "infocdmx",
 		Nombre:      "INFO CDMX — Datos Abiertos de Transparencia",
+		Plataforma:  PlatformCKAN,
 		Ambito:      "estatal",
 		Entidad:     "Ciudad de México",
 		BaseURL:     "https://datosabiertos.infocdmx.org.mx",
@@ -78,6 +111,7 @@ var defaultPortalsCatalog = []CKANPortal{
 	{
 		ID:          "coahuila",
 		Nombre:      "Datos Abiertos Coahuila (SEFIR)",
+		Plataforma:  PlatformCKAN,
 		Ambito:      "estatal",
 		Entidad:     "Coahuila",
 		BaseURL:     "https://datosabiertos.sefircoahuila.gob.mx",
@@ -86,6 +120,7 @@ var defaultPortalsCatalog = []CKANPortal{
 	{
 		ID:          "jalisco",
 		Nombre:      "IIEG Jalisco — Plataforma de Datos Abiertos",
+		Plataforma:  PlatformCKAN,
 		Ambito:      "estatal",
 		Entidad:     "Jalisco",
 		BaseURL:     "https://iieg.jalisco.gob.mx/datos-abiertos",
@@ -94,6 +129,7 @@ var defaultPortalsCatalog = []CKANPortal{
 	{
 		ID:          "nl",
 		Nombre:      "Catálogo de Datos Abiertos de Nuevo León",
+		Plataforma:  PlatformCKAN,
 		Ambito:      "estatal",
 		Entidad:     "Nuevo León",
 		BaseURL:     "https://catalogodatos.nl.gob.mx",
@@ -102,6 +138,7 @@ var defaultPortalsCatalog = []CKANPortal{
 	{
 		ID:          "qroo",
 		Nombre:      "Datos Abiertos Quintana Roo",
+		Plataforma:  PlatformCKAN,
 		Ambito:      "estatal",
 		Entidad:     "Quintana Roo",
 		BaseURL:     "http://datos.qroo.gob.mx",
@@ -110,6 +147,7 @@ var defaultPortalsCatalog = []CKANPortal{
 	{
 		ID:          "slp",
 		Nombre:      "Datos Abiertos San Luis Potosí",
+		Plataforma:  PlatformCKAN,
 		Ambito:      "estatal",
 		Entidad:     "San Luis Potosí",
 		BaseURL:     "https://datos.slp.gob.mx",
@@ -118,6 +156,7 @@ var defaultPortalsCatalog = []CKANPortal{
 	{
 		ID:          "sonora",
 		Nombre:      "Datos Abiertos Sonora",
+		Plataforma:  PlatformCKAN,
 		Ambito:      "estatal",
 		Entidad:     "Sonora",
 		BaseURL:     "https://datos.sonora.gob.mx",
@@ -127,6 +166,7 @@ var defaultPortalsCatalog = []CKANPortal{
 	{
 		ID:          "veracruz_mun",
 		Nombre:      "Datos Abiertos Municipio de Veracruz",
+		Plataforma:  PlatformCKAN,
 		Ambito:      "municipal",
 		Entidad:     "Veracruz (Municipio)",
 		BaseURL:     "https://datos.veracruzmunicipio.gob.mx",
@@ -135,6 +175,7 @@ var defaultPortalsCatalog = []CKANPortal{
 	{
 		ID:          "xalapa",
 		Nombre:      "Datos Abiertos Ayuntamiento de Xalapa",
+		Plataforma:  PlatformCKAN,
 		Ambito:      "municipal",
 		Entidad:     "Xalapa, Veracruz",
 		BaseURL:     "https://datosabiertos.xalapa.gob.mx",
@@ -143,6 +184,7 @@ var defaultPortalsCatalog = []CKANPortal{
 	{
 		ID:          "observatoriogeo",
 		Nombre:      "Repositorio del Observatorio Metropolitano CentroGeo",
+		Plataforma:  PlatformCKAN,
 		Ambito:      "academico",
 		Entidad:     "Nacional (CentroGeo)",
 		BaseURL:     "https://repositorio.observatoriogeo.mx",
@@ -151,14 +193,42 @@ var defaultPortalsCatalog = []CKANPortal{
 	{
 		ID:          "unison",
 		Nombre:      "Observatorio Tecnológico Mar de Cortés (UNISON)",
+		Plataforma:  PlatformCKAN,
 		Ambito:      "academico",
 		Entidad:     "Sonora (UNISON)",
 		BaseURL:     "https://ot-fmc.unison.mx",
 		Descripcion: "Portal de datos abiertos del Observatorio Tecnológico de la Universidad de Sonora.",
 	},
+	{
+		ID:          "puebla",
+		Nombre:      "Datos Abiertos Puebla",
+		Plataforma:  PlatformDKAN2,
+		Ambito:      "estatal",
+		Entidad:     "Puebla",
+		BaseURL:     "https://datosabiertos.puebla.gob.mx",
+		Descripcion: "Portal oficial de datos abiertos del Gobierno del Estado de Puebla (DKAN 2).",
+	},
+	{
+		ID:          "puebla_capital",
+		Nombre:      "Datos Abiertos Puebla Capital",
+		Plataforma:  PlatformDKAN2,
+		Ambito:      "municipal",
+		Entidad:     "Puebla, Puebla",
+		BaseURL:     "https://datos.pueblacapital.gob.mx",
+		Descripcion: "Portal oficial de datos abiertos del H. Ayuntamiento de Puebla (DKAN 2).",
+	},
+	{
+		ID:          "zapopan",
+		Nombre:      "Datos Abiertos Zapopan",
+		Plataforma:  PlatformDKAN1,
+		Ambito:      "municipal",
+		Entidad:     "Zapopan, Jalisco",
+		BaseURL:     "https://datos.zapopan.gob.mx",
+		Descripcion: "Portal oficial de datos abiertos del Municipio de Zapopan, Jalisco (DKAN 1).",
+	},
 }
 
-// DefaultPortals returns a defensive copy of the 15 verified Mexican CKAN v3 portals.
+// DefaultPortals returns a defensive copy of the 18 verified Mexican open-data portals (15 CKAN v3 + 3 DKAN).
 func DefaultPortals() []CKANPortal {
 	out := make([]CKANPortal, len(defaultPortalsCatalog))
 	copy(out, defaultPortalsCatalog)
@@ -243,25 +313,25 @@ func renderPortalsOutput(out ListPortalsOutput, outFmt format.Format) (string, e
 		return format.MarshalJSON(out)
 	case format.FormatMarkdown:
 		var b strings.Builder
-		fmt.Fprintf(&b, "## Portales CKAN disponibles (%d)\n\n", out.Total)
+		fmt.Fprintf(&b, "## Portales de datos abiertos disponibles (%d)\n\n", out.Total)
 		if len(out.Portales) == 0 {
 			b.WriteString("No hay portales configurados.\n")
 			return strings.TrimSpace(b.String()), nil
 		}
-		headers := []string{"ID", "Nombre", "Ámbito", "Entidad", "URL", "Descripción"}
+		headers := []string{"ID", "Nombre", "Plataforma", "Ámbito", "Entidad", "URL", "Descripción"}
 		rows := make([][]string, 0, len(out.Portales))
 		for _, p := range out.Portales {
-			rows = append(rows, []string{p.ID, p.Nombre, p.Ambito, p.Entidad, p.BaseURL, p.Descripcion})
+			rows = append(rows, []string{p.ID, p.Nombre, p.platform(), p.Ambito, p.Entidad, p.BaseURL, p.Descripcion})
 		}
 		format.WriteMarkdownTable(&b, headers, rows)
 		return strings.TrimSpace(b.String()), nil
 	default: // format.FormatTOON
 		var w format.TOONWriter
 		w.WriteInt("total", out.Total)
-		headers := []string{"id", "nombre", "ambito", "entidad", "url", "descripcion"}
+		headers := []string{"id", "nombre", "plataforma", "ambito", "entidad", "url", "descripcion"}
 		rows := make([][]string, 0, len(out.Portales))
 		for _, p := range out.Portales {
-			rows = append(rows, []string{p.ID, p.Nombre, p.Ambito, p.Entidad, p.BaseURL, p.Descripcion})
+			rows = append(rows, []string{p.ID, p.Nombre, p.platform(), p.Ambito, p.Entidad, p.BaseURL, p.Descripcion})
 		}
 		w.WriteTable("portales", headers, rows)
 		return w.String(), nil
