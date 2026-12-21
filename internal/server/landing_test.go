@@ -2,9 +2,7 @@ package server
 
 import (
 	"compress/gzip"
-	"crypto/sha256"
 	"crypto/tls"
-	"encoding/base64"
 	"encoding/json"
 	"encoding/xml"
 	"io"
@@ -55,39 +53,25 @@ func TestLandingPageSEOAEOWebMCPAndStrictCSP(t *testing.T) {
 	}
 
 	csp := rec.Header().Get("Content-Security-Policy")
-	if !strings.HasPrefix(csp, "default-src 'none'") || !strings.Contains(csp, "script-src 'self'") || strings.Contains(csp, "unsafe-inline") {
+	if !strings.HasPrefix(csp, "default-src 'none'") || !strings.Contains(csp, "style-src 'self'") || !strings.Contains(csp, "script-src 'self'") || strings.Contains(csp, "unsafe-inline") || strings.Contains(csp, "sha256-") {
 		t.Fatalf("unexpected CSP on /: %q", csp)
 	}
 
 	body := rec.Body.String()
 
-	// No inline style attributes (blocked by strict CSP without unsafe-inline).
+	// No inline style attributes or inline <style> blocks (immune to HTML formatters and proxy minifiers).
 	if strings.Contains(body, ` style="`) {
 		t.Fatalf("landing HTML must not contain inline style attributes under strict CSP")
 	}
-
-	// Verify rendered <style> matches the exact SHA-256 hash advertised in CSP.
-	styleRe := regexp.MustCompile(`(?s)<style>(.*?)</style>`)
-	styleMatch := styleRe.FindStringSubmatch(body)
-	if len(styleMatch) != 2 {
-		t.Fatalf("expected exactly one inline <style> block")
+	if strings.Contains(strings.ToLower(body), "<style") {
+		t.Fatalf("landing HTML must load external /styles.css instead of inline <style> blocks")
 	}
-	sum := sha256.Sum256([]byte(styleMatch[1]))
-	wantHashToken := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
-	if !strings.Contains(csp, wantHashToken) {
-		t.Fatalf("CSP missing matching style hash %s; csp=%q", wantHashToken, csp)
+	if strings.Contains(body, "{ {") || strings.Contains(body, "} }") {
+		t.Fatalf("landing HTML contains formatter-corrupted Go template delimiters")
 	}
-
-	// Verify rendered inline theme-init <script> matches the exact SHA-256 hash in CSP.
-	scriptRe := regexp.MustCompile(`(?s)<script>(.*?)</script>`)
-	scriptMatch := scriptRe.FindStringSubmatch(body)
-	if len(scriptMatch) != 2 {
-		t.Fatalf("expected exactly one inline theme-init <script> block")
-	}
-	scriptSum := sha256.Sum256([]byte(scriptMatch[1]))
-	wantScriptHash := "'sha256-" + base64.StdEncoding.EncodeToString(scriptSum[:]) + "'"
-	if !strings.Contains(csp, wantScriptHash) {
-		t.Fatalf("CSP missing matching script hash %s; csp=%q", wantScriptHash, csp)
+	// Only external /theme.js, external /app.js, and non-executable application/ld+json <script> tags are allowed.
+	if strings.Contains(body, "<script>") {
+		t.Fatalf("landing HTML must not contain inline executable <script> blocks")
 	}
 
 	// Verify order: LLM installation section appears BEFORE project description.
@@ -101,6 +85,9 @@ func TestLandingPageSEOAEOWebMCPAndStrictCSP(t *testing.T) {
 	for _, needle := range []string{
 		`<html lang="es-MX">`,
 		`<meta name="color-scheme" content="light dark">`,
+		`<script src="/theme.js?v=`,
+		`<link rel="stylesheet" href="/styles.css?v=`,
+		`<script defer src="/app.js?v=`,
 		`<meta name="author" content="Arturo Ortega (@macarthuror)">`,
 		`<link rel="author" href="https://github.com/macarthuror">`,
 		`<link rel="canonical" href="https://mcp.openmexico.example/">`,
@@ -237,6 +224,48 @@ func TestLandingCompanionEndpointsAndGzipAnd404Preservation(t *testing.T) {
 		t.Fatalf("New failed: %v", err)
 	}
 	handler := srv.HTTPHandler()
+
+	// Verify /styles.css (gzipped + immutable).
+	cssReq := httptest.NewRequest(http.MethodGet, "/styles.css", nil)
+	cssReq.Header.Set("Accept-Encoding", "gzip")
+	cssRec := httptest.NewRecorder()
+	handler.ServeHTTP(cssRec, cssReq)
+	if cssRec.Code != http.StatusOK || cssRec.Header().Get("Content-Encoding") != "gzip" || !strings.HasPrefix(cssRec.Header().Get("Content-Type"), "text/css") {
+		t.Fatalf("GET /styles.css expected 200 gzip text/css, got code=%d enc=%q ct=%q", cssRec.Code, cssRec.Header().Get("Content-Encoding"), cssRec.Header().Get("Content-Type"))
+	}
+	if !strings.Contains(cssRec.Header().Get("Cache-Control"), "immutable") {
+		t.Fatalf("expected immutable Cache-Control on /styles.css, got %q", cssRec.Header().Get("Cache-Control"))
+	}
+	cssGz, err := gzip.NewReader(cssRec.Body)
+	if err != nil {
+		t.Fatalf("gzip reader failed for /styles.css: %v", err)
+	}
+	cssRaw, err := io.ReadAll(cssGz)
+	_ = cssGz.Close()
+	if err != nil || !strings.Contains(string(cssRaw), ".site-header") {
+		t.Fatalf("unexpected /styles.css payload (err=%v, len=%d)", err, len(cssRaw))
+	}
+
+	// Verify /theme.js (gzipped + immutable synchronous color-scheme init).
+	themeReq := httptest.NewRequest(http.MethodGet, "/theme.js", nil)
+	themeReq.Header.Set("Accept-Encoding", "gzip")
+	themeRec := httptest.NewRecorder()
+	handler.ServeHTTP(themeRec, themeReq)
+	if themeRec.Code != http.StatusOK || themeRec.Header().Get("Content-Encoding") != "gzip" || !strings.HasPrefix(themeRec.Header().Get("Content-Type"), "text/javascript") {
+		t.Fatalf("GET /theme.js expected 200 gzip text/javascript, got code=%d enc=%q ct=%q", themeRec.Code, themeRec.Header().Get("Content-Encoding"), themeRec.Header().Get("Content-Type"))
+	}
+	if !strings.Contains(themeRec.Header().Get("Cache-Control"), "immutable") {
+		t.Fatalf("expected immutable Cache-Control on /theme.js, got %q", themeRec.Header().Get("Cache-Control"))
+	}
+	themeGz, err := gzip.NewReader(themeRec.Body)
+	if err != nil {
+		t.Fatalf("gzip reader failed for /theme.js: %v", err)
+	}
+	themeRaw, err := io.ReadAll(themeGz)
+	_ = themeGz.Close()
+	if err != nil || !strings.Contains(string(themeRaw), "color-scheme") {
+		t.Fatalf("unexpected /theme.js payload (err=%v)", err)
+	}
 
 	// Verify /app.js (gzipped + WebMCP imperative API without duplicate buscar_conjuntos_datos).
 	jsReq := httptest.NewRequest(http.MethodGet, "/app.js", nil)
@@ -441,5 +470,46 @@ func TestLandingLiveSearchMCPEndpointContract(t *testing.T) {
 		if v, exists := first[field].(string); !exists || v == "" {
 			t.Errorf("conjunto[0] missing non-empty field %q: %+v", field, first)
 		}
+	}
+}
+
+func TestLandingTemplateValidatorRejectsFormatterCorruption(t *testing.T) {
+	validBase := `<!DOCTYPE html><html><head><script src="/theme.js?v={{.ThemeHash}}"></script><link rel="stylesheet" href="/styles.css?v={{.CSSHash}}"><script defer src="/app.js?v={{.AssetHash}}"></script></head><body>{{.PortalCount}}</body></html>`
+	if _, err := validateLandingTemplateSource(validBase); err != nil {
+		t.Fatalf("expected valid template to pass, got %v", err)
+	}
+
+	cases := []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "spaced opening braces from HTML formatter",
+			src:  strings.Replace(validBase, "{{.PortalCount}}", "{ {.PortalCount}}", 1),
+		},
+		{
+			name: "spaced closing braces from HTML formatter",
+			src:  strings.Replace(validBase, "{{.PortalCount}}", "{{.PortalCount} }", 1),
+		},
+		{
+			name: "inline style attribute",
+			src:  strings.Replace(validBase, "<body>", `<body style="margin:0">`, 1),
+		},
+		{
+			name: "inline style block",
+			src:  strings.Replace(validBase, "</head>", `<style>body{margin:0}</style></head>`, 1),
+		},
+		{
+			name: "missing external stylesheet link",
+			src:  strings.Replace(validBase, `<link rel="stylesheet" href="/styles.css?v={{.CSSHash}}">`, "", 1),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := validateLandingTemplateSource(tc.src); err == nil {
+				t.Fatalf("expected validateLandingTemplateSource to reject %s", tc.name)
+			}
+		})
 	}
 }

@@ -245,6 +245,8 @@ def check_http(binary: str, mock_url: str) -> None:
             ("/llms.txt", "text/markdown"),
             ("/robots.txt", "text/plain"),
             ("/sitemap.xml", "application/xml"),
+            ("/styles.css", "text/css"),
+            ("/theme.js", "text/javascript"),
             ("/app.js", "text/javascript"),
             ("/favicon.svg", "image/svg+xml"),
             ("/logo.png", "image/png"),

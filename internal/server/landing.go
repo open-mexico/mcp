@@ -5,7 +5,6 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"embed"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
@@ -18,7 +17,7 @@ import (
 	"strings"
 )
 
-//go:embed web/landing.html web/landing.css web/landing.js web/favicon.svg web/open-mexico-logo.png web/open-mexico-og.jpeg
+//go:embed web/landing.gohtml web/landing.css web/theme.js web/landing.js web/favicon.svg web/open-mexico-logo.png web/open-mexico-og.jpeg
 var webAssets embed.FS
 
 const (
@@ -29,7 +28,6 @@ const (
 	orgName                = "Open México"
 	orgGitHubURL           = "https://github.com/open-mexico"
 	repoGitHubURL          = "https://github.com/open-mexico/mcp"
-	themeInitJS            = `try{var s=localStorage.getItem("color-scheme");if(s==="light"||s==="dark")document.querySelector('meta[name="color-scheme"]').content=s;}catch(e){}`
 )
 
 type landingFAQ struct {
@@ -54,9 +52,9 @@ type landingViewData struct {
 	Portals      []PortalSummary
 	PortalGroups []portalGroup
 	FAQs         []landingFAQ
-	CSS          template.CSS
-	ThemeInitJS  template.JS
 	JSONLD       template.JS
+	CSSHash      string
+	ThemeHash    string
 	AssetHash    string
 	FaviconHash  string
 	LogoHash     string
@@ -89,7 +87,12 @@ type cachedLandingAssets struct {
 
 var (
 	landingTmpl    *template.Template
-	landingCSS     string
+	landingCSS     []byte
+	landingCSSGzip []byte
+	landingCSSHash string
+	themeJS        []byte
+	themeJSGzip    []byte
+	themeJSHash    string
 	landingJS      []byte
 	landingJSGzip  []byte
 	landingJSHash  string
@@ -103,14 +106,61 @@ var (
 	landingCSP     string
 )
 
-func init() {
-	htmlBytes, err := webAssets.ReadFile("web/landing.html")
+func validateLandingTemplateSource(htmlSrc string) (*template.Template, error) {
+	if strings.Contains(htmlSrc, "{ {") || strings.Contains(htmlSrc, "} }") {
+		return nil, fmt.Errorf("landing.gohtml contains formatter-corrupted template delimiters ('{ {' or '} }')")
+	}
+	if strings.Contains(htmlSrc, ` style="`) {
+		return nil, fmt.Errorf("landing.gohtml must not contain inline style attributes under strict CSP")
+	}
+	if strings.Contains(strings.ToLower(htmlSrc), "<style") {
+		return nil, fmt.Errorf("landing.gohtml must load external /styles.css instead of inline <style> blocks")
+	}
+	tmpl, err := template.New("landing").Parse(htmlSrc)
 	if err != nil {
-		panic(fmt.Errorf("read embedded landing.html: %w", err))
+		return nil, fmt.Errorf("parse landing.gohtml: %w", err)
+	}
+	var smokeBuf bytes.Buffer
+	err = tmpl.Execute(&smokeBuf, landingViewData{
+		BaseURL:     defaultFallbackBaseURL,
+		MCPEndpoint: defaultFallbackBaseURL + "/mcp",
+		Version:     "init-check",
+		CSSHash:     "000000000000",
+		ThemeHash:   "000000000000",
+		AssetHash:   "000000000000",
+		FaviconHash: "000000000000",
+		LogoHash:    "000000000000",
+		OGImageHash: "000000000000",
+		JSONLD:      template.JS(`{"@context":"https://schema.org"}`),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("smoke-render landing.gohtml: %w", err)
+	}
+	rendered := smokeBuf.String()
+	for _, required := range []string{
+		`href="/styles.css?v=000000000000"`,
+		`src="/theme.js?v=000000000000"`,
+		`src="/app.js?v=000000000000"`,
+	} {
+		if !strings.Contains(rendered, required) {
+			return nil, fmt.Errorf("landing.gohtml rendered output missing required asset %s", required)
+		}
+	}
+	return tmpl, nil
+}
+
+func init() {
+	htmlBytes, err := webAssets.ReadFile("web/landing.gohtml")
+	if err != nil {
+		panic(fmt.Errorf("read embedded landing.gohtml: %w", err))
 	}
 	cssBytes, err := webAssets.ReadFile("web/landing.css")
 	if err != nil {
 		panic(fmt.Errorf("read embedded landing.css: %w", err))
+	}
+	themeBytes, err := webAssets.ReadFile("web/theme.js")
+	if err != nil {
+		panic(fmt.Errorf("read embedded theme.js: %w", err))
 	}
 	jsBytes, err := webAssets.ReadFile("web/landing.js")
 	if err != nil {
@@ -129,18 +179,29 @@ func init() {
 		panic(fmt.Errorf("read embedded open-mexico-og.jpeg: %w", err))
 	}
 
-	landingTmpl = template.Must(template.New("landing").Parse(string(htmlBytes)))
-	landingCSS = string(cssBytes)
+	tmpl, err := validateLandingTemplateSource(string(htmlBytes))
+	if err != nil {
+		panic(err)
+	}
+	landingTmpl = tmpl
+	landingCSS = cssBytes
+	themeJS = themeBytes
 	landingJS = jsBytes
 	faviconSVG = iconBytes
 	logoPNG = logoBytes
 	ogImageJPEG = ogBytes
 
+	// Strict zero-inline CSP: all executable scripts and stylesheets are served from 'self',
+	// making the page immune to whitespace/formatter edits and reverse-proxy/CDN HTML minifiers.
+	landingCSP = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+
 	cssDigest := sha256.Sum256(cssBytes)
-	cssHashB64 := base64.StdEncoding.EncodeToString(cssDigest[:])
-	themeScriptDigest := sha256.Sum256([]byte(themeInitJS))
-	themeScriptHashB64 := base64.StdEncoding.EncodeToString(themeScriptDigest[:])
-	landingCSP = "default-src 'none'; style-src 'sha256-" + cssHashB64 + "'; script-src 'self' 'sha256-" + themeScriptHashB64 + "'; img-src 'self' data:; connect-src 'self'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+	landingCSSHash = hex.EncodeToString(cssDigest[:6])
+	landingCSSGzip = mustGzip(cssBytes)
+
+	themeDigest := sha256.Sum256(themeBytes)
+	themeJSHash = hex.EncodeToString(themeDigest[:6])
+	themeJSGzip = mustGzip(themeBytes)
 
 	jsDigest := sha256.Sum256(jsBytes)
 	landingJSHash = hex.EncodeToString(jsDigest[:6])
@@ -536,9 +597,9 @@ func (s *Server) renderLandingAssets(baseURL string) (cachedLandingAssets, error
 		Portals:      s.portals,
 		PortalGroups: s.groupedPortals(),
 		FAQs:         faqs,
-		CSS:          template.CSS(landingCSS),
-		ThemeInitJS:  template.JS(themeInitJS),
 		JSONLD:       buildLandingJSONLD(baseURL, mcpEndpoint, s.version, total, faqs),
+		CSSHash:      landingCSSHash,
+		ThemeHash:    themeJSHash,
 		AssetHash:    landingJSHash,
 		FaviconHash:  faviconHash,
 		LogoHash:     logoHash,
@@ -651,6 +712,14 @@ func (s *Server) handleLandingPage(w http.ResponseWriter, r *http.Request) {
 	h.Set("Cross-Origin-Opener-Policy", "same-origin")
 	s.addDynamicHostVary(w)
 	s.writePrecompressed(w, r, "text/html; charset=utf-8", "public, max-age=300", assets.html.raw, assets.html.gz)
+}
+
+func (s *Server) handleLandingCSS(w http.ResponseWriter, r *http.Request) {
+	s.writePrecompressed(w, r, "text/css; charset=utf-8", "public, max-age=31536000, immutable", landingCSS, landingCSSGzip)
+}
+
+func (s *Server) handleThemeJS(w http.ResponseWriter, r *http.Request) {
+	s.writePrecompressed(w, r, "text/javascript; charset=utf-8", "public, max-age=31536000, immutable", themeJS, themeJSGzip)
 }
 
 func (s *Server) handleLandingJS(w http.ResponseWriter, r *http.Request) {

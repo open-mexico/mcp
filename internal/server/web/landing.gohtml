@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
-  <script>{{.ThemeInitJS}}</script>
+  <script src="/theme.js?v={{.ThemeHash}}"></script>
   <title>mcp-mexico — Datos Públicos de México en tu IA | Open México</title>
   <meta name="description" content="Conecta Claude, ChatGPT y otros asistentes de IA a {{.PortalCount}} portales oficiales de datos abiertos de México. Gratis, sin registro y hecho por Open México.">
   <meta name="author" content="Arturo Ortega (@macarthuror)">
@@ -41,8 +41,8 @@
   <meta name="twitter:url" content="{{.BaseURL}}/">
   <meta name="twitter:image" content="{{.BaseURL}}/og-image.jpeg?v={{.OGImageHash}}">
   <meta name="twitter:image:alt" content="Open México — Código Abierto, Datos Libres (github.com/open-mexico)">
-  <style>{{.CSS}}</style>
-  <script type="application/ld+json">{{.JSONLD}}</script>
+  <link rel="stylesheet" href="/styles.css?v={{.CSSHash}}">
+  <script type="application/ld+json">{{- .JSONLD -}}</script>
   <script defer src="/app.js?v={{.AssetHash}}"></script>
 </head>
 <body data-mcp-endpoint="{{.MCPEndpoint}}" data-public-url="{{.BaseURL}}" data-version="{{.Version}}" data-portal-count="{{.PortalCount}}">

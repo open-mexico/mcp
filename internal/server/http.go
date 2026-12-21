@@ -21,7 +21,7 @@ import (
 )
 
 // HTTPHandler returns an http.Handler serving / (public landing page & WebMCP explorer),
-// /app.js, /favicon.svg, /logo.png, /og-image.jpeg, /llms.txt (+ /llm.txt alias), /robots.txt, /sitemap.xml,
+// /styles.css, /theme.js, /app.js, /favicon.svg, /logo.png, /og-image.jpeg, /llms.txt (+ /llm.txt alias), /robots.txt, /sitemap.xml,
 // /mcp (stateless Streamable HTTP), /healthz, and /readyz.
 func (s *Server) HTTPHandler() http.Handler {
 	mux := http.NewServeMux()
@@ -53,6 +53,8 @@ func (s *Server) HTTPHandler() http.Handler {
 	)
 
 	mux.HandleFunc("GET /{$}", s.handleLandingPage)
+	mux.HandleFunc("GET /styles.css", s.handleLandingCSS)
+	mux.HandleFunc("GET /theme.js", s.handleThemeJS)
 	mux.HandleFunc("GET /app.js", s.handleLandingJS)
 	mux.HandleFunc("GET /favicon.svg", s.handleFaviconSVG)
 	mux.HandleFunc("GET /logo.png", s.handleLogoPNG)
