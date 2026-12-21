@@ -310,6 +310,9 @@ make vuln
 
 # Abrir MCP Inspector interactivo (requiere Node.js / npx)
 make dev-inspect
+
+# Generar binarios precompilados multiplataforma + SHA256SUMS.txt en ./dist/ (ignorado por Git)
+make dist
 ```
 
 </details>

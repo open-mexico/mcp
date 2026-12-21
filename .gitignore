@@ -1,5 +1,6 @@
-# Binarios compilados
+# Binarios compilados y artefactos de release
 bin/
+dist/
 /mcp-mexico
 
 # Pruebas y cobertura

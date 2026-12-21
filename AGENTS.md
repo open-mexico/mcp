@@ -22,6 +22,9 @@ make help
 # Build static-style binary to ./bin/mcp-mexico
 make build
 
+# Build cross-platform release binaries + SHA256SUMS.txt into ./dist/ (gitignored)
+make dist
+
 # Start local dev server (127.0.0.1:8080, race detector, debug logs, MCP Inspector CORS, JSONL trace files in ./logs/, curl hints)
 # Supports DEV_TRANSPORT=http|stdio, DEV_HOST, PORT, DEV_FORMAT, DEV_PORTALS, DEV_LOG_LEVEL, DEV_CACHE_TTL, DEV_QUERY_LOG, DEV_UPSTREAM_LOG
 make dev

@@ -2,6 +2,7 @@
 .gitignore
 .github/
 bin/
+dist/
 logs/
 coverage.out
 *.out

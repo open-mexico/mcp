@@ -1,6 +1,8 @@
 APP_NAME         := mcp-mexico
 BIN_DIR          := bin
 BIN_PATH         := $(BIN_DIR)/$(APP_NAME)
+DIST_DIR         := dist
+DIST_TARGETS     := darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64 windows/arm64
 VERSION          ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS          := -s -w -X main.version=$(VERSION)
 DOCKER_TAG       ?= $(APP_NAME):$(VERSION)
@@ -19,7 +21,7 @@ GOPATH_BIN       := $(shell go env GOPATH)/bin
 STATICCHECK_VER  ?= v0.8.2
 GOVULNCHECK_VER  ?= v1.11.0
 
-.PHONY: help build dev dev-mock dev-inspect run-stdio run-http smoke check lint vuln precommit install-hooks test vet tidy docker-build clean
+.PHONY: help build dist dev dev-mock dev-inspect run-stdio run-http smoke check lint vuln precommit install-hooks test vet tidy docker-build clean
 
 help:
 	@echo "mcp-mexico development & verification commands:"
@@ -35,6 +37,7 @@ help:
 	@echo "  make precommit    Run full pre-commit gate (staging hygiene, tidy -diff, lint, vuln, test -race, smoke)"
 	@echo "  make install-hooks Configure Git to run scripts/git-hooks/pre-commit automatically on commit"
 	@echo "  make build        Build stripped binary to ./$(BIN_PATH)"
+	@echo "  make dist         Build cross-platform release binaries & SHA256SUMS.txt into ./$(DIST_DIR)/"
 	@echo "  make run-stdio    Run server in stdio mode"
 	@echo "  make run-http     Run server in HTTP mode on PORT=$(PORT)"
 	@echo "  make test         Run verbose unit tests with race detector"
@@ -46,6 +49,28 @@ help:
 build:
 	@mkdir -p $(BIN_DIR)
 	go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_PATH) ./cmd/mcp-mexico
+
+dist:
+	@echo "==> Building cross-platform release binaries (VERSION=$(VERSION)) into ./$(DIST_DIR)/..."
+	@rm -rf $(DIST_DIR)
+	@mkdir -p $(DIST_DIR)
+	@set -e; \
+	for target in $(DIST_TARGETS); do \
+		os="$${target%/*}"; \
+		arch="$${target#*/}"; \
+		ext=""; \
+		if [ "$$os" = "windows" ]; then ext=".exe"; fi; \
+		out="$(DIST_DIR)/$(APP_NAME)-$${os}-$${arch}$${ext}"; \
+		echo "  -> $$out"; \
+		CGO_ENABLED=0 GOOS="$$os" GOARCH="$$arch" go build -trimpath -ldflags "$(LDFLAGS)" -o "$$out" ./cmd/mcp-mexico; \
+	done
+	@cd $(DIST_DIR) && if command -v sha256sum >/dev/null 2>&1; then \
+		sha256sum $(APP_NAME)-* > SHA256SUMS.txt; \
+	else \
+		shasum -a 256 $(APP_NAME)-* > SHA256SUMS.txt; \
+	fi
+	@echo "✅ Release artifacts ready in ./$(DIST_DIR)/:"
+	@ls -lh $(DIST_DIR)
 
 dev:
 	@echo "Starting $(APP_NAME) in local dev mode (race detector, transport=$(DEV_TRANSPORT), log=$(DEV_LOG_LEVEL))..."
@@ -177,7 +202,7 @@ vuln:
 precommit:
 	@echo "==> [1/6] Checking git staging hygiene (.env / trace logs)..."
 	@if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then \
-		forbidden="$$(git ls-files --cached | grep -E '(^|/)\.env(\..+)?$$|^logs/' || true)"; \
+		forbidden="$$(git ls-files --cached | grep -E '(^|/)\.env(\..+)?$$|^logs/|^dist/' || true)"; \
 		if [ -n "$$forbidden" ]; then \
 			echo "Refusing commit: sensitive or local log files staged/tracked:"; \
 			echo "$$forbidden"; \
@@ -215,4 +240,4 @@ docker-build:
 	docker build --build-arg VERSION=$(VERSION) -t $(DOCKER_TAG) .
 
 clean:
-	rm -rf $(BIN_DIR) coverage.out *.test
+	rm -rf $(BIN_DIR) $(DIST_DIR) coverage.out *.test
