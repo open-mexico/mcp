@@ -15,7 +15,6 @@ import (
 	"unicode"
 
 	"github.com/open-mexico/mcp-mexico/internal/client"
-	"github.com/open-mexico/mcp-mexico/internal/telemetry"
 )
 
 const (
@@ -386,57 +385,171 @@ func (p *DataMXProvider) fetchDKAN2SearchPage(ctx context.Context, portal CKANPo
 	return resp, nil
 }
 
-func (p *DataMXProvider) searchDKAN2Portal(ctx context.Context, portal CKANPortal, query, org, tag string, limit, start int, sortExpr string) (int, []DatasetSummary, error) {
+// searchDKAN2Portal implements catalogAdapter.Search for DKAN 2.x portals.
+func (a *dkan2Adapter) Search(ctx context.Context, portal CKANPortal, params searchParams) (int, []DatasetSummary, *SearchFacets, error) {
+	return a.p.searchDKAN2Portal(ctx, portal, params)
+}
+
+func (a *dkan2Adapter) GetDataset(ctx context.Context, portal CKANPortal, id string) (ckanPackage, bool, error) {
+	return a.p.fetchDKAN2Dataset(ctx, portal, id)
+}
+
+func (a *dkan2Adapter) GetResource(ctx context.Context, portal CKANPortal, resID string) (ckanResource, bool, error) {
+	return a.p.fetchDKAN2Resource(ctx, portal, resID)
+}
+
+func (a *dkan2Adapter) QueryDatastore(ctx context.Context, portal CKANPortal, res ckanResource, q datastoreQuery) (datastorePage, bool, error) {
+	params := url.Values{}
+	params.Set("limit", strconv.Itoa(q.Limit))
+	params.Set("offset", strconv.Itoa(q.Offset))
+	for _, f := range q.Fields {
+		params.Add("properties[]", f)
+	}
+	if len(q.Filters) > 0 {
+		keys := make([]string, 0, len(q.Filters))
+		for k := range q.Filters {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for i, k := range keys {
+			prefix := fmt.Sprintf("conditions[%d]", i)
+			params.Set(prefix+"[property]", k)
+			params.Set(prefix+"[value]", q.Filters[k])
+			params.Set(prefix+"[operator]", "=")
+		}
+	}
+	if q.SortExpr != "" {
+		first := strings.TrimSpace(strings.Split(q.SortExpr, ",")[0])
+		if toks := strings.Fields(first); len(toks) > 0 {
+			order := "asc"
+			if len(toks) >= 2 && strings.EqualFold(toks[1], "desc") {
+				order = "desc"
+			}
+			params.Set("sorts[0][property]", toks[0])
+			params.Set("sorts[0][order]", order)
+		}
+	}
+	endpoint := portal.BaseURL + "/api/1/datastore/query/" + url.PathEscape(res.ID) + "?" + params.Encode()
+
+	var resp dkan2DatastoreResponse
+	if _, err := a.p.httpClient.GetJSONConditional(ctx, endpoint, &resp, nil); err != nil {
+		var httpErr *client.HTTPError
+		if errors.As(err, &httpErr) && (httpErr.StatusCode == http.StatusNotFound || httpErr.StatusCode == http.StatusBadRequest) {
+			return datastorePage{}, false, nil
+		}
+		if errors.Is(err, client.ErrInvalidJSON) {
+			return datastorePage{}, false, nil
+		}
+		return datastorePage{}, true, err
+	}
+
+	rawCols := resp.Schema.Fields
+	if len(rawCols) == 0 && len(resp.Results) > 0 {
+		for k := range resp.Results[0] {
+			rawCols = append(rawCols, k)
+		}
+		slices.Sort(rawCols)
+	}
+	if len(q.Fields) > 0 && len(rawCols) > 0 {
+		rawCols = filterRequestedColumns(rawCols, q.Fields)
+	}
+
+	var notices []string
+	if q.Query != "" {
+		notices = append(notices, "El filtro 'consulta' no es compatible con el DataStore de DKAN 2 y se omitió.")
+	}
+	if q.Distinct {
+		notices = append(notices, "El parámetro 'distintos' se aplicó sobre la página devuelta en DKAN 2.")
+	}
+
+	return datastorePage{
+		RawColumns: rawCols,
+		Records:    resp.Results,
+		Total:      int(resp.Count),
+		Notices:    notices,
+	}, true, nil
+}
+
+func (p *DataMXProvider) searchDKAN2Portal(ctx context.Context, portal CKANPortal, params searchParams) (int, []DatasetSummary, *SearchFacets, error) {
+	query, org, tag, limit, start, sortExpr := params.Query, params.Org, params.Tag, params.Limit, params.Start, params.SortExpr
+	hasLocalFilter := params.Format != "" || params.ModifiedFrom != "" || params.ModifiedTo != ""
 	var (
 		total int
 		items []dkan2Dataset
 	)
 
-	switch {
-	case start%limit == 0:
-		page := (start / limit) + 1
-		resp, err := p.fetchDKAN2SearchPage(ctx, portal, query, org, tag, page, limit, sortExpr)
+	if hasLocalFilter {
+		resp, err := p.fetchDKAN2SearchPage(ctx, portal, query, org, tag, 1, maxSearchLimit, sortExpr)
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, nil, err
 		}
-		total = int(resp.Total)
-		items = resp.Results
-	case start+limit <= maxSearchLimit:
-		resp, err := p.fetchDKAN2SearchPage(ctx, portal, query, org, tag, 1, start+limit, sortExpr)
-		if err != nil {
-			return 0, nil, err
+		filtered := make([]dkan2Dataset, 0, len(resp.Results))
+		for _, ds := range resp.Results {
+			pkg := dkan2ToPackage(ds)
+			if !matchesExtraPackageFilters(pkg, params.Format, params.ModifiedFrom, params.ModifiedTo) {
+				continue
+			}
+			filtered = append(filtered, ds)
 		}
-		total = int(resp.Total)
-		if start < len(resp.Results) {
-			end := min(start+limit, len(resp.Results))
-			items = resp.Results[start:end]
+		total = len(filtered)
+		if start < len(filtered) {
+			end := min(start+limit, len(filtered))
+			items = filtered[start:end]
 		}
-	default:
-		page := (start / limit) + 1
-		offset := start % limit
-		resp1, err := p.fetchDKAN2SearchPage(ctx, portal, query, org, tag, page, limit, sortExpr)
-		if err != nil {
-			return 0, nil, err
-		}
-		resp2, err := p.fetchDKAN2SearchPage(ctx, portal, query, org, tag, page+1, limit, sortExpr)
-		if err != nil {
-			return 0, nil, err
-		}
-		total = int(resp1.Total)
-		combined := make([]dkan2Dataset, 0, len(resp1.Results)+len(resp2.Results))
-		combined = append(combined, resp1.Results...)
-		combined = append(combined, resp2.Results...)
-		if offset < len(combined) {
-			end := min(offset+limit, len(combined))
-			items = combined[offset:end]
+	} else {
+		switch {
+		case start%limit == 0:
+			page := (start / limit) + 1
+			resp, err := p.fetchDKAN2SearchPage(ctx, portal, query, org, tag, page, limit, sortExpr)
+			if err != nil {
+				return 0, nil, nil, err
+			}
+			total = int(resp.Total)
+			items = resp.Results
+		case start+limit <= maxSearchLimit:
+			resp, err := p.fetchDKAN2SearchPage(ctx, portal, query, org, tag, 1, start+limit, sortExpr)
+			if err != nil {
+				return 0, nil, nil, err
+			}
+			total = int(resp.Total)
+			if start < len(resp.Results) {
+				end := min(start+limit, len(resp.Results))
+				items = resp.Results[start:end]
+			}
+		default:
+			page := (start / limit) + 1
+			offset := start % limit
+			resp1, err := p.fetchDKAN2SearchPage(ctx, portal, query, org, tag, page, limit, sortExpr)
+			if err != nil {
+				return 0, nil, nil, err
+			}
+			resp2, err := p.fetchDKAN2SearchPage(ctx, portal, query, org, tag, page+1, limit, sortExpr)
+			if err != nil {
+				return 0, nil, nil, err
+			}
+			total = int(resp1.Total)
+			combined := make([]dkan2Dataset, 0, len(resp1.Results)+len(resp2.Results))
+			combined = append(combined, resp1.Results...)
+			combined = append(combined, resp2.Results...)
+			if offset < len(combined) {
+				end := min(offset+limit, len(combined))
+				items = combined[offset:end]
+			}
 		}
 	}
 
+	pkgs := make([]ckanPackage, 0, len(items))
 	summaries := make([]DatasetSummary, 0, len(items))
 	for _, ds := range items {
-		summaries = append(summaries, p.summarizePackage(portal, dkan2ToPackage(ds)))
+		pkg := dkan2ToPackage(ds)
+		pkgs = append(pkgs, pkg)
+		summaries = append(summaries, p.summarizePackage(portal, pkg))
 	}
-	return total, summaries, nil
+	var facets *SearchFacets
+	if params.FacetLimit > 0 {
+		facets = computePackageFacets(pkgs, params.FacetLimit)
+	}
+	return total, summaries, facets, nil
 }
 
 func dkan2ToPackage(ds dkan2Dataset) ckanPackage {
@@ -519,88 +632,7 @@ func (p *DataMXProvider) fetchDKAN2Resource(ctx context.Context, portal CKANPort
 	}, false, nil
 }
 
-func (p *DataMXProvider) previewFromDKAN2Datastore(ctx context.Context, portal CKANPortal, res ckanResource, normFmt, name string, limit, start int, q string) (PreviewResourceOutput, bool, string) {
-	params := url.Values{}
-	params.Set("limit", strconv.Itoa(limit))
-	params.Set("offset", strconv.Itoa(start))
-	endpoint := portal.BaseURL + "/api/1/datastore/query/" + url.PathEscape(res.ID) + "?" + params.Encode()
-
-	var resp dkan2DatastoreResponse
-	if _, err := p.httpClient.GetJSONConditional(ctx, endpoint, &resp, nil); err != nil {
-		var httpErr *client.HTTPError
-		if errors.As(err, &httpErr) && (httpErr.StatusCode == http.StatusNotFound || httpErr.StatusCode == http.StatusBadRequest) {
-			return PreviewResourceOutput{}, false, ""
-		}
-		if errors.Is(err, client.ErrInvalidJSON) {
-			return PreviewResourceOutput{}, false, ""
-		}
-		if res.URL != "" {
-			p.logger.Warn("dkan2 datastore unavailable; falling back to direct preview", "portal", portal.ID, "resource_id", res.ID, "url", client.RedactURL(endpoint), "error", err)
-			return PreviewResourceOutput{}, false, ""
-		}
-		telemetry.CaptureUpstreamError(ctx, "dkan2.datastore_query", err)
-		p.logger.Error("dkan2 datastore query failed", "portal", portal.ID, "url", client.RedactURL(endpoint), "error", err)
-		return PreviewResourceOutput{}, true, formatHTTPError("consultar el DataStore de "+portal.ID, err)
-	}
-
-	cols := resp.Schema.Fields
-	if len(cols) == 0 && len(resp.Results) > 0 {
-		for k := range resp.Results[0] {
-			cols = append(cols, k)
-		}
-		slices.Sort(cols)
-	}
-	cols, colNotice := capAndSanitizeColumns(cols, len(cols))
-
-	rows := make([][]string, 0, len(resp.Results))
-	for _, rec := range resp.Results {
-		row := make([]string, len(cols))
-		for i, col := range cols {
-			row[i] = sanitizeCell(stringifyValue(rec[col]))
-		}
-		rows = append(rows, row)
-	}
-
-	total := int(resp.Count)
-	shown := len(rows)
-	hasMore := start+shown < total
-	var nextStart *int
-	if hasMore {
-		n := start + shown
-		nextStart = &n
-	}
-
-	aviso := colNotice
-	if q != "" {
-		notice := "El filtro 'consulta' no es compatible con el DataStore de DKAN 2 y se omitió."
-		if aviso != "" {
-			aviso += " " + notice
-		} else {
-			aviso = notice
-		}
-	}
-
-	return PreviewResourceOutput{
-		Portal:          portal.ID,
-		Fuente:          portal.BaseURL,
-		RecursoID:       res.ID,
-		Nombre:          name,
-		Formato:         normFmt,
-		Origen:          "datastore",
-		URL:             res.URL,
-		Columnas:        cols,
-		Filas:           rows,
-		Total:           &total,
-		Inicio:          start,
-		Limite:          limit,
-		Mostradas:       shown,
-		HayMas:          hasMore,
-		SiguienteInicio: nextStart,
-		Aviso:           aviso,
-	}, true, ""
-}
-
-// --- DKAN 1 (Drupal 7) models ---
+// --- DKAN 1 (Drupal 7) models & adapter methods ---
 
 // dkan1PackageList handles both nested result: [[pkg, ...]] (Zapopan) and flat [pkg, ...].
 type dkan1PackageList []ckanPackage
@@ -668,33 +700,148 @@ type dkan1DatastoreResponse struct {
 	Result  ckanDatastoreResult `json:"result"`
 }
 
-func (p *DataMXProvider) searchDKAN1Portal(ctx context.Context, portal CKANPortal, query, org, tag string, limit, start int, sortExpr string) (int, []DatasetSummary, error) {
-	endpoint := fmt.Sprintf("%s/api/3/action/current_package_list_with_resources?limit=%d", portal.BaseURL, dkan1PackageListLimit)
-	var resp ckanResponse[dkan1PackageList]
-	if _, err := p.httpClient.GetJSONConditional(ctx, endpoint, &resp, func() bool { return resp.Success }); err != nil {
-		return 0, nil, err
-	}
-	if !resp.Success {
-		return 0, nil, fmt.Errorf("dkan1 api error: %s", extractCKANError(resp.Error))
+func (a *dkan1Adapter) Search(ctx context.Context, portal CKANPortal, params searchParams) (int, []DatasetSummary, *SearchFacets, error) {
+	pkgs, err := a.loadPackages(ctx, portal)
+	if err != nil {
+		return 0, nil, nil, err
 	}
 
-	filtered := filterDKAN1Packages(resp.Result, query, org, tag)
-	sortDKAN1Packages(filtered, sortExpr)
+	filtered := filterDKAN1Packages(pkgs, params.Query, params.Org, params.Tag, params.Format, params.ModifiedFrom, params.ModifiedTo)
+	sortDKAN1Packages(filtered, params.SortExpr)
+
+	var facets *SearchFacets
+	if params.FacetLimit > 0 {
+		facets = computePackageFacets(filtered, params.FacetLimit)
+	}
 
 	total := len(filtered)
-	if start >= total {
-		return total, []DatasetSummary{}, nil
+	if params.Start >= total {
+		return total, []DatasetSummary{}, facets, nil
 	}
-	end := min(start+limit, total)
-	summaries := make([]DatasetSummary, 0, end-start)
-	for _, pkg := range filtered[start:end] {
-		summaries = append(summaries, p.summarizePackage(portal, pkg))
+	end := min(params.Start+params.Limit, total)
+	summaries := make([]DatasetSummary, 0, end-params.Start)
+	for _, pkg := range filtered[params.Start:end] {
+		summaries = append(summaries, a.p.summarizePackage(portal, pkg))
 	}
-	return total, summaries, nil
+	return total, summaries, facets, nil
 }
 
-func filterDKAN1Packages(pkgs []ckanPackage, query, org, tag string) []ckanPackage {
-	qTokens := strings.Fields(foldSearchText(query))
+func (a *dkan1Adapter) GetDataset(ctx context.Context, portal CKANPortal, id string) (ckanPackage, bool, error) {
+	return a.p.fetchDKAN1Dataset(ctx, portal, id)
+}
+
+func (a *dkan1Adapter) GetResource(ctx context.Context, portal CKANPortal, resID string) (ckanResource, bool, error) {
+	return a.p.ckan.GetResource(ctx, portal, resID)
+}
+
+func (a *dkan1Adapter) QueryDatastore(ctx context.Context, portal CKANPortal, res ckanResource, q datastoreQuery) (datastorePage, bool, error) {
+	params := url.Values{}
+	params.Set("resource_id", res.ID)
+	params.Set("limit", strconv.Itoa(q.Limit))
+	params.Set("offset", strconv.Itoa(q.Offset))
+	if q.Query != "" {
+		params.Set("query", q.Query)
+	}
+	for k, v := range q.Filters {
+		params.Set("filters["+k+"]", v)
+	}
+	if len(q.Fields) > 0 {
+		params.Set("fields", strings.Join(q.Fields, ","))
+	}
+	if q.SortExpr != "" {
+		params.Set("sort", q.SortExpr)
+	}
+	endpoint := portal.BaseURL + "/api/action/datastore/search.json?" + params.Encode()
+
+	var resp dkan1DatastoreResponse
+	if _, err := a.p.httpClient.GetJSONConditional(ctx, endpoint, &resp, func() bool { return resp.Success && resp.Error == nil }); err != nil {
+		var httpErr *client.HTTPError
+		if errors.As(err, &httpErr) && (httpErr.StatusCode == http.StatusNotFound || httpErr.StatusCode == http.StatusBadRequest) {
+			return datastorePage{}, false, nil
+		}
+		if errors.Is(err, client.ErrInvalidJSON) {
+			return datastorePage{}, false, nil
+		}
+		return datastorePage{}, true, err
+	}
+	if resp.Error != nil || !resp.Success {
+		return datastorePage{}, false, nil
+	}
+
+	rawCols := make([]string, 0, len(resp.Result.Fields))
+	for _, f := range resp.Result.Fields {
+		if f.ID != "" {
+			rawCols = append(rawCols, f.ID)
+		}
+	}
+	if len(rawCols) == 0 && len(resp.Result.Records) > 0 {
+		for k := range resp.Result.Records[0] {
+			rawCols = append(rawCols, k)
+		}
+		slices.Sort(rawCols)
+	}
+	if len(q.Fields) > 0 && len(rawCols) > 0 {
+		rawCols = filterRequestedColumns(rawCols, q.Fields)
+	}
+
+	return datastorePage{
+		RawColumns: rawCols,
+		Records:    resp.Result.Records,
+		Total:      resp.Result.Total,
+	}, true, nil
+}
+
+func (a *dkan1Adapter) ListOrganizations(ctx context.Context, portal CKANPortal) ([]OrganizationSummary, error) {
+	pkgs, err := a.loadPackages(ctx, portal)
+	if err != nil {
+		return nil, err
+	}
+	byKey := make(map[string]*OrganizationSummary)
+	order := make([]string, 0)
+	for _, pkg := range pkgs {
+		if pkg.Organization == nil {
+			continue
+		}
+		slug := truncateText(cleanWhitespace(sanitizeUntrustedText(firstNonEmpty(pkg.Organization.Name, pkg.Organization.ID, pkg.Organization.Title), false)), maxFilterRunes)
+		if slug == "" {
+			continue
+		}
+		key := strings.ToLower(slug)
+		if existing, ok := byKey[key]; ok {
+			existing.NumConjuntos++
+			continue
+		}
+		byKey[key] = &OrganizationSummary{
+			Portal:       portal.ID,
+			ID:           slug,
+			Titulo:       truncateText(cleanWhitespace(sanitizeUntrustedText(firstNonEmpty(pkg.Organization.Title, slug), false)), maxTitleRunes),
+			NumConjuntos: 1,
+			Descripcion:  truncateText(cleanWhitespace(sanitizeUntrustedText(stripHTMLTags(pkg.Organization.Description), false)), maxSummaryRunes),
+		}
+		order = append(order, key)
+	}
+	out := make([]OrganizationSummary, 0, len(order))
+	for _, k := range order {
+		out = append(out, *byKey[k])
+	}
+	return out, nil
+}
+
+func filterDKAN1Packages(pkgs []ckanPackage, query, org, tag, resFmt, modFrom, modTo string) []ckanPackage {
+	rawTokens := strings.Fields(query)
+	qTokens := make([]string, 0, len(rawTokens))
+	for _, rawTok := range rawTokens {
+		cleaned := strings.Trim(rawTok, `()*?"'`)
+		if cleaned == "" {
+			continue
+		}
+		if _, isOp := reservedSolrKeywords[strings.ToUpper(cleaned)]; isOp {
+			continue
+		}
+		if folded := foldSearchText(cleaned); folded != "" {
+			qTokens = append(qTokens, folded)
+		}
+	}
 	orgNorm := foldSearchText(org)
 	tagNorm := foldSearchText(tag)
 
@@ -722,12 +869,14 @@ func filterDKAN1Packages(pkgs []ckanPackage, query, org, tag string) []ckanPacka
 				continue
 			}
 		}
+		if !matchesExtraPackageFilters(pkg, resFmt, modFrom, modTo) {
+			continue
+		}
 		if len(qTokens) > 0 {
 			haystack := buildDKAN1SearchHaystack(pkg)
 			allMatch := true
 			for _, tok := range qTokens {
-				tok = strings.Trim(tok, `*?"`)
-				if tok != "" && !strings.Contains(haystack, tok) {
+				if !strings.Contains(haystack, tok) {
 					allMatch = false
 					break
 				}
@@ -737,6 +886,129 @@ func filterDKAN1Packages(pkgs []ckanPackage, query, org, tag string) []ckanPacka
 			}
 		}
 		out = append(out, pkg)
+	}
+	return out
+}
+
+func matchesExtraPackageFilters(pkg ckanPackage, resFmt, modFrom, modTo string) bool {
+	if resFmt != "" {
+		matchedFmt := false
+		for _, r := range pkg.Resources {
+			if normalizeResourceFormat(r.Format) == resFmt {
+				matchedFmt = true
+				break
+			}
+		}
+		if !matchedFmt {
+			return false
+		}
+	}
+	if modFrom != "" || modTo != "" {
+		mod := shortDate(firstNonEmpty(pkg.MetadataModified, pkg.MetadataCreated))
+		if len(mod) != 10 {
+			return false
+		}
+		if modFrom != "" && mod < modFrom {
+			return false
+		}
+		if modTo != "" && mod > modTo {
+			return false
+		}
+	}
+	return true
+}
+
+func computePackageFacets(pkgs []ckanPackage, limit int) *SearchFacets {
+	if len(pkgs) == 0 || limit <= 0 {
+		return nil
+	}
+	type counter struct {
+		id    string
+		label string
+		total int
+	}
+	orgMap := make(map[string]*counter)
+	fmtMap := make(map[string]*counter)
+	tagMap := make(map[string]*counter)
+
+	for _, pkg := range pkgs {
+		if pkg.Organization != nil {
+			slug := cleanWhitespace(sanitizeUntrustedText(firstNonEmpty(pkg.Organization.Name, pkg.Organization.Title), false))
+			title := cleanWhitespace(sanitizeUntrustedText(firstNonEmpty(pkg.Organization.Title, slug), false))
+			if slug != "" {
+				k := strings.ToLower(slug)
+				if c, ok := orgMap[k]; ok {
+					c.total++
+				} else {
+					orgMap[k] = &counter{id: truncateText(slug, maxFilterRunes), label: truncateText(title, maxTitleRunes), total: 1}
+				}
+			}
+		}
+		for _, f := range extractUniqueFormats(pkg.Resources) {
+			if c, ok := fmtMap[f]; ok {
+				c.total++
+			} else {
+				fmtMap[f] = &counter{id: f, label: f, total: 1}
+			}
+		}
+		for _, t := range extractTagNamesLimited(pkg.Tags, 0) {
+			k := strings.ToLower(t)
+			if c, ok := tagMap[k]; ok {
+				c.total++
+			} else {
+				tagMap[k] = &counter{id: t, label: t, total: 1}
+			}
+		}
+	}
+
+	topN := func(m map[string]*counter) []FacetCount {
+		if len(m) == 0 {
+			return nil
+		}
+		list := make([]FacetCount, 0, len(m))
+		for _, c := range m {
+			list = append(list, FacetCount{ID: c.id, Nombre: c.label, Total: c.total})
+		}
+		slices.SortFunc(list, func(a, b FacetCount) int {
+			if a.Total != b.Total {
+				return b.Total - a.Total
+			}
+			return strings.Compare(a.ID, b.ID)
+		})
+		if len(list) > limit {
+			list = list[:limit]
+		}
+		return list
+	}
+
+	sf := &SearchFacets{
+		Organizaciones: topN(orgMap),
+		Formatos:       topN(fmtMap),
+		Etiquetas:      topN(tagMap),
+	}
+	if len(sf.Organizaciones) == 0 && len(sf.Formatos) == 0 && len(sf.Etiquetas) == 0 {
+		return nil
+	}
+	return sf
+}
+
+func filterRequestedColumns(rawCols, requested []string) []string {
+	byFold := make(map[string]string, len(rawCols))
+	for _, c := range rawCols {
+		byFold[foldSearchText(c)] = c
+	}
+	out := make([]string, 0, len(requested))
+	seen := make(map[string]struct{}, len(requested))
+	for _, req := range requested {
+		match, ok := byFold[foldSearchText(req)]
+		if !ok {
+			continue
+		}
+		if _, dup := seen[match]; dup {
+			continue
+		}
+		seen[match] = struct{}{}
+		out = append(out, match)
 	}
 	return out
 }
@@ -874,89 +1146,6 @@ func (p *DataMXProvider) fetchDKAN1Dataset(ctx context.Context, portal CKANPorta
 		return ckanPackage{}, true, nil
 	}
 	return resp.Result.pkg, false, nil
-}
-
-func (p *DataMXProvider) previewFromDKAN1Datastore(ctx context.Context, portal CKANPortal, res ckanResource, normFmt, name string, limit, start int, q string) (PreviewResourceOutput, bool, string) {
-	params := url.Values{}
-	params.Set("resource_id", res.ID)
-	params.Set("limit", strconv.Itoa(limit))
-	params.Set("offset", strconv.Itoa(start))
-	if q != "" {
-		params.Set("query", q)
-	}
-	endpoint := portal.BaseURL + "/api/action/datastore/search.json?" + params.Encode()
-
-	var resp dkan1DatastoreResponse
-	if _, err := p.httpClient.GetJSONConditional(ctx, endpoint, &resp, func() bool { return resp.Success && resp.Error == nil }); err != nil {
-		var httpErr *client.HTTPError
-		if errors.As(err, &httpErr) && (httpErr.StatusCode == http.StatusNotFound || httpErr.StatusCode == http.StatusBadRequest) {
-			return PreviewResourceOutput{}, false, ""
-		}
-		if errors.Is(err, client.ErrInvalidJSON) {
-			return PreviewResourceOutput{}, false, ""
-		}
-		if res.URL != "" {
-			p.logger.Warn("dkan1 datastore unavailable; falling back to direct preview", "portal", portal.ID, "resource_id", res.ID, "url", client.RedactURL(endpoint), "error", err)
-			return PreviewResourceOutput{}, false, ""
-		}
-		telemetry.CaptureUpstreamError(ctx, "dkan1.datastore_search", err)
-		p.logger.Error("dkan1 datastore search failed", "portal", portal.ID, "url", client.RedactURL(endpoint), "error", err)
-		return PreviewResourceOutput{}, true, formatHTTPError("consultar el DataStore de "+portal.ID, err)
-	}
-	if resp.Error != nil || !resp.Success {
-		return PreviewResourceOutput{}, false, ""
-	}
-
-	cols := make([]string, 0, len(resp.Result.Fields))
-	for _, f := range resp.Result.Fields {
-		if f.ID != "" {
-			cols = append(cols, f.ID)
-		}
-	}
-	if len(cols) == 0 && len(resp.Result.Records) > 0 {
-		for k := range resp.Result.Records[0] {
-			cols = append(cols, k)
-		}
-		slices.Sort(cols)
-	}
-	cols, colNotice := capAndSanitizeColumns(cols, len(cols))
-
-	rows := make([][]string, 0, len(resp.Result.Records))
-	for _, rec := range resp.Result.Records {
-		row := make([]string, len(cols))
-		for i, col := range cols {
-			row[i] = sanitizeCell(stringifyValue(rec[col]))
-		}
-		rows = append(rows, row)
-	}
-
-	total := resp.Result.Total
-	shown := len(rows)
-	hasMore := start+shown < total
-	var nextStart *int
-	if hasMore {
-		n := start + shown
-		nextStart = &n
-	}
-
-	return PreviewResourceOutput{
-		Portal:          portal.ID,
-		Fuente:          portal.BaseURL,
-		RecursoID:       res.ID,
-		Nombre:          name,
-		Formato:         normFmt,
-		Origen:          "datastore",
-		URL:             res.URL,
-		Columnas:        cols,
-		Filas:           rows,
-		Total:           &total,
-		Inicio:          start,
-		Limite:          limit,
-		Mostradas:       shown,
-		HayMas:          hasMore,
-		SiguienteInicio: nextStart,
-		Aviso:           colNotice,
-	}, true, ""
 }
 
 // datasetErrorEndpoint returns a redacted upstream path label suitable for logs.

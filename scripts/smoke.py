@@ -22,8 +22,11 @@ import urllib.request
 EXPECTED_TOOLS = {
     "listar_portales",
     "buscar_conjuntos_datos",
+    "listar_organizaciones",
     "obtener_conjunto_datos",
     "previsualizar_recurso",
+    "consultar_datos",
+    "resumir_recurso",
 }
 
 
@@ -157,7 +160,10 @@ def check_stdio(binary: str, mock_url: str) -> None:
     resources = by_id[4]["result"].get("resources") or []
     assert any(r.get("uri") == "mexico://portales" for r in resources), f"stdio missing mexico://portales: {resources}"
     prompts = by_id[5]["result"].get("prompts") or []
-    assert len(prompts) >= 2, f"stdio expected >=2 prompts: {prompts}"
+    assert len(prompts) >= 3, f"stdio expected >=3 prompts: {prompts}"
+    assert any(p.get("name") == "consultar_datos_cuantitativos" for p in prompts), (
+        f"stdio missing consultar_datos_cuantitativos: {prompts}"
+    )
     print(f"stdio smoke OK: 5 JSON-RPC frames, {len(EXPECTED_TOOLS)} tools (outputSchema + structuredContent), resources, prompts verified; stderr bytes={len(err)}")
 
 
@@ -220,7 +226,18 @@ def check_http(binary: str, mock_url: str) -> None:
         assert status == 200, f"GET / failed: {status}"
         assert "text/html" in headers.get("content-type", ""), f"GET / bad content-type: {headers}"
         assert "unsafe-inline" not in headers.get("content-security-policy", ""), f"GET / CSP allows unsafe-inline: {headers}"
-        for needle in ("Arturo Ortega", "@macarthuror", "Open México", 'toolname="buscar_conjuntos_datos"', "application/ld+json", 'property="og:image"', 'name="twitter:card" content="summary_large_image"'):
+        for needle in (
+            "Arturo Ortega",
+            "@macarthuror",
+            "Open México",
+            'toolname="buscar_conjuntos_datos"',
+            "listar_organizaciones",
+            "consultar_datos",
+            "resumir_recurso",
+            "application/ld+json",
+            'property="og:image"',
+            'name="twitter:card" content="summary_large_image"',
+        ):
             assert needle in body, f"GET / missing {needle!r}"
 
         for asset_path, expected_ct in (

@@ -1,11 +1,14 @@
 package tools
 
 import (
+	"bytes"
+	"cmp"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -28,29 +31,44 @@ const (
 	// DefaultDataMXBaseURL is the default CKAN portal base URL for Mexico open data.
 	DefaultDataMXBaseURL = "https://datamx.io"
 
-	defaultSearchLimit   = 5
-	maxSearchLimit       = 50
-	defaultMaxResources  = 25
-	maxResourcesLimit    = 200
-	maxQueryRunes        = 500
-	maxQueryWildcards    = 2
-	maxFilterRunes       = 128
-	maxDatasetIDRunes    = 200
-	maxSortClauses       = 3
-	maxSortRunes         = 200
-	maxSummaryRunes      = 280
-	maxDetailDescRunes   = 4000
-	maxResourceDescRunes = 300
-	maxTitleRunes        = 300
-	maxCKANErrorRunes    = 300
-	maxMarkdownDesc      = 120
+	defaultSearchLimit     = 5
+	maxSearchLimit         = 50
+	maxPaginationStart     = 10_000
+	defaultFacetLimit      = 10
+	defaultMaxResources    = 25
+	maxResourcesLimit      = 200
+	maxQueryRunes          = 500
+	maxQueryWildcards      = 2
+	maxFilterRunes         = 128
+	maxDatasetIDRunes      = 200
+	maxScopedDatasetRunes  = maxPortalIDRunes + 1 + maxDatasetIDRunes
+	maxScopedResourceRunes = maxPortalIDRunes + 1 + maxFilterRunes
+	maxCursorRunes         = 2048
+	maxSortClauses         = 3
+	maxSortRunes           = 200
+	maxSummaryRunes        = 280
+	maxDetailDescRunes     = 4000
+	maxResourceDescRunes   = 300
+	maxTitleRunes          = 300
+	maxCKANErrorRunes      = 300
+	maxMarkdownDesc        = 120
 )
 
 var (
-	orgSlugRegex   = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,128}$`)
-	tagFilterRegex = regexp.MustCompile(`^[\p{L}\p{N}._-]{1,128}$`)
-	datasetIDRx    = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,200}$`)
-	resourceIDRx   = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,128}$`)
+	// ECMA-262 & RE2 portable patterns allowing Spanish accented letters and spaces
+	// while blocking quotes, backslashes, colons, wildcards, and leading operators.
+	orgFilterRegex = regexp.MustCompile(`^[A-Za-z0-9À-ÖØ-öø-ÿ][A-Za-z0-9À-ÖØ-öø-ÿ._ -]{0,127}$`)
+	tagFilterRegex = regexp.MustCompile(`^[A-Za-z0-9À-ÖØ-öø-ÿ][A-Za-z0-9À-ÖØ-öø-ÿ._ -]{0,127}$`)
+
+	// Strict bare IDs must start with alphanumeric or '_' (never '.' / '..' path traversal).
+	datasetIDRx  = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,199}$`)
+	resourceIDRx = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$`)
+
+	// Scoped schema patterns also allow optional "<portal>:" global identifiers.
+	scopedDatasetSchemaPattern  = `^([a-z0-9_]{1,64}:)?[a-zA-Z0-9_][a-zA-Z0-9._-]{0,199}$`
+	scopedResourceSchemaPattern = `^([a-z0-9_]{1,64}:)?[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$`
+
+	isoDateRx = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 
 	allowedSortFields = map[string]struct{}{
 		"score":             {},
@@ -61,6 +79,8 @@ var (
 		"views_recent":      {},
 	}
 
+	validPortalScopes = []string{"nacional", "federal", "estatal", "municipal", "academico"}
+
 	reservedSolrKeywords = map[string]struct{}{
 		"AND": {},
 		"OR":  {},
@@ -68,7 +88,7 @@ var (
 	}
 )
 
-// CKANOptions configures multi-portal CKAN provider behavior.
+// CKANOptions configures multi-portal CKAN/DKAN provider behavior.
 type CKANOptions struct {
 	DefaultFormat        format.Format
 	FederatedTimeout     time.Duration
@@ -76,7 +96,7 @@ type CKANOptions struct {
 	Logger               *slog.Logger
 }
 
-// DataMXProvider exposes CKAN API v3 tools for one or more compatible Mexican CKAN portals.
+// DataMXProvider exposes federated open-data tools across verified Mexican CKAN v3 and DKAN portals.
 type DataMXProvider struct {
 	httpClient           *client.Client
 	portals              []CKANPortal
@@ -86,12 +106,16 @@ type DataMXProvider struct {
 	federatedTimeout     time.Duration
 	federatedConcurrency int
 	logger               *slog.Logger
+
+	ckan  *ckanAdapter
+	dkan2 *dkan2Adapter
+	dkan1 *dkan1Adapter
 }
 
-// CKANProvider aliases DataMXProvider to reflect its federated multi-portal CKAN v3 scope.
+// CKANProvider aliases DataMXProvider to reflect its federated multi-portal scope.
 type CKANProvider = DataMXProvider
 
-// NewCKANProvider constructs a federated CKAN v3 provider across portals.
+// NewCKANProvider constructs a federated CKAN v3 + DKAN provider across portals.
 // When portals is empty, DefaultPortals() is used.
 func NewCKANProvider(httpClient *client.Client, portals []CKANPortal, opts CKANOptions) *DataMXProvider {
 	raw := portals
@@ -150,7 +174,7 @@ func NewCKANProvider(httpClient *client.Client, portals []CKANPortal, opts CKANO
 		logger = slog.New(slog.DiscardHandler)
 	}
 
-	return &DataMXProvider{
+	prov := &DataMXProvider{
 		httpClient:           httpClient,
 		portals:              normalized,
 		portalByID:           byID,
@@ -160,6 +184,10 @@ func NewCKANProvider(httpClient *client.Client, portals []CKANPortal, opts CKANO
 		federatedConcurrency: fedConcurrency,
 		logger:               logger,
 	}
+	prov.ckan = &ckanAdapter{p: prov}
+	prov.dkan2 = &dkan2Adapter{p: prov}
+	prov.dkan1 = newDKAN1Adapter(prov)
+	return prov
 }
 
 // NewDataMXProvider constructs a single-portal provider targeting baseURL.
@@ -184,26 +212,77 @@ func NewDataMXProvider(httpClient *client.Client, baseURL string, defaultFormat 
 	})
 }
 
-// CheckHealth verifies reachability of the primary CKAN portal without caching.
+// CheckHealth verifies reachability of the primary portal without caching, falling back
+// to up to 2 secondary enabled portals in multi-portal deployments so a single portal
+// outage does not pull healthy federated replicas out of rotation.
 func (p *DataMXProvider) CheckHealth(ctx context.Context) error {
-	return p.httpClient.CheckEndpoint(ctx, p.healthPortal.BaseURL+p.healthPortal.healthEndpoint())
+	primaryErr := p.httpClient.CheckEndpoint(ctx, p.healthPortal.BaseURL+p.healthPortal.healthEndpoint())
+	if primaryErr == nil || len(p.portals) <= 1 {
+		return primaryErr
+	}
+
+	var fallbacks []CKANPortal
+	for _, pt := range p.portals {
+		if pt.ID == p.healthPortal.ID {
+			continue
+		}
+		fallbacks = append(fallbacks, pt)
+		if len(fallbacks) == 2 {
+			break
+		}
+	}
+
+	probeCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	type res struct {
+		id  string
+		err error
+	}
+	ch := make(chan res, len(fallbacks))
+	for _, pt := range fallbacks {
+		go func(portal CKANPortal) {
+			err := p.httpClient.CheckEndpoint(probeCtx, portal.BaseURL+portal.healthEndpoint())
+			ch <- res{id: portal.ID, err: err}
+		}(pt)
+	}
+
+	for range fallbacks {
+		r := <-ch
+		if r.err == nil {
+			cancel()
+			p.logger.Warn("primary health portal unreachable; fallback portal healthy",
+				"primary", p.healthPortal.ID,
+				"fallback", r.id,
+				"error", primaryErr,
+			)
+			return nil
+		}
+	}
+	return primaryErr
 }
 
 // SearchDatasetsInput defines parameters for buscar_conjuntos_datos.
 type SearchDatasetsInput struct {
-	Consulta     string `json:"consulta,omitempty" jsonschema:"Texto libre de búsqueda (máx. 500 caracteres; ej. transporte, salud, calidad del aire)."`
-	Portal       string `json:"portal,omitempty" jsonschema:"Identificador opcional del portal de datos abiertos (obtenido con listar_portales). Si se omite, busca en todos los portales activos (CKAN v3 y DKAN) en paralelo; úsalo para enfocar o paginar un portal específico."`
-	Organizacion string `json:"organizacion,omitempty" jsonschema:"Slug exacto de la organización en el portal (solo letras ASCII, números, '.', '_' o '-')."`
-	Etiqueta     string `json:"etiqueta,omitempty" jsonschema:"Etiqueta exacta para filtrar conjuntos de datos (sin espacios ni operadores Solr)."`
-	Limite       *int   `json:"limite,omitempty" jsonschema:"Número máximo de conjuntos a devolver por página (default 5, entre 1 y 50)."`
-	Inicio       *int   `json:"inicio,omitempty" jsonschema:"Desplazamiento inicial para paginación (default 0, mínimo 0)."`
-	Orden        string `json:"orden,omitempty" jsonschema:"Ordenamiento permitido: campos score, metadata_modified, metadata_created, name, title o views_recent con dirección asc o desc (ej. metadata_modified desc)."`
-	Formato      string `json:"formato,omitempty" jsonschema:"Formato de salida: toon (compacto, por defecto), json o markdown."`
+	Consulta        string `json:"consulta,omitempty" jsonschema:"Texto libre de búsqueda (máx. 500 caracteres; ej. transporte, salud, calidad del aire)."`
+	Portal          string `json:"portal,omitempty" jsonschema:"Identificador opcional del portal de datos abiertos (obtenido con listar_portales). Si se omite, busca en paralelo en los portales activos; pásalo para enfocar o paginar un portal específico."`
+	Ambito          string `json:"ambito,omitempty" jsonschema:"Filtra los portales consultados por ámbito institucional: nacional, federal, estatal, municipal o academico."`
+	Organizacion    string `json:"organizacion,omitempty" jsonschema:"Slug (organizacion_id, obtenido con listar_organizaciones o en resultados previos) o nombre de la institución publicadora."`
+	Etiqueta        string `json:"etiqueta,omitempty" jsonschema:"Etiqueta temática para filtrar conjuntos de datos (permite acentos y espacios, ej. salud pública)."`
+	FormatoRecurso  string `json:"formato_recurso,omitempty" jsonschema:"Filtra conjuntos que incluyan recursos en este formato (ej. CSV, JSON, GEOJSON, XLSX, PDF)."`
+	ModificadoDesde string `json:"modificado_desde,omitempty" jsonschema:"Fecha mínima de actualización en formato ISO YYYY-MM-DD (ej. 2025-01-01)."`
+	ModificadoHasta string `json:"modificado_hasta,omitempty" jsonschema:"Fecha máxima de actualización en formato ISO YYYY-MM-DD (ej. 2026-12-31)."`
+	IncluirFacetas  bool   `json:"incluir_facetas,omitempty" jsonschema:"Si es true, devuelve conteos agregados (facetas) por organización, formato de recurso y etiqueta."`
+	Limite          *int   `json:"limite,omitempty" jsonschema:"Número máximo de conjuntos a devolver por página (default 5, entre 1 y 50)."`
+	Inicio          *int   `json:"inicio,omitempty" jsonschema:"Desplazamiento inicial para paginación por portal (default 0, entre 0 y 10000)."`
+	Cursor          string `json:"cursor,omitempty" jsonschema:"Cursor opaco (siguiente_cursor) para avanzar de página exacta en búsquedas federadas multi-portal."`
+	Orden           string `json:"orden,omitempty" jsonschema:"Ordenamiento permitido: score, metadata_modified, metadata_created, name, title o views_recent con dirección asc o desc (ej. metadata_modified desc)."`
+	Formato         string `json:"formato,omitempty" jsonschema:"Formato de salida: toon (compacto, por defecto), json o markdown."`
 }
 
 // GetDatasetInput defines parameters for obtener_conjunto_datos.
 type GetDatasetInput struct {
-	ID          string `json:"id" jsonschema:"UUID o nombre corto (slug) del conjunto de datos."`
+	ID          string `json:"id" jsonschema:"UUID, nombre corto (slug) o identificador global 'portal:id' del conjunto de datos."`
 	Portal      string `json:"portal,omitempty" jsonschema:"Identificador opcional del portal de datos abiertos (obtenido con listar_portales). Si se omite, el servidor localiza automáticamente el conjunto en todos los portales activos."`
 	MaxRecursos *int   `json:"max_recursos,omitempty" jsonschema:"Número máximo de recursos a listar (default 25, entre 1 y 200)."`
 	Formato     string `json:"formato,omitempty" jsonschema:"Formato de salida: toon (compacto, por defecto), json o markdown."`
@@ -222,7 +301,7 @@ type PortalSearchError struct {
 	Error  string `json:"error"`
 }
 
-// SearchDatasetsOutput is the normalized representation of a single-portal or federated CKAN package_search response.
+// SearchDatasetsOutput is the normalized representation of a single-portal or federated search response.
 type SearchDatasetsOutput struct {
 	Portal              string              `json:"portal,omitempty"`
 	Fuente              string              `json:"fuente"`
@@ -235,7 +314,9 @@ type SearchDatasetsOutput struct {
 	Mostrados           int                 `json:"mostrados"`
 	HayMas              bool                `json:"hay_mas"`
 	SiguienteInicio     *int                `json:"siguiente_inicio,omitempty"`
+	SiguienteCursor     string              `json:"siguiente_cursor,omitempty"`
 	Conjuntos           []DatasetSummary    `json:"conjuntos"`
+	Facetas             *SearchFacets       `json:"facetas,omitempty"`
 	ConteoPorPortal     []PortalSearchCount `json:"conteo_por_portal,omitempty"`
 	ErroresPortales     []PortalSearchError `json:"errores_portales,omitempty"`
 	Aviso               string              `json:"aviso,omitempty"`
@@ -248,15 +329,19 @@ type DatasetSummary struct {
 	Nombre           string   `json:"nombre"`
 	Titulo           string   `json:"titulo"`
 	Descripcion      string   `json:"descripcion"`
+	OrganizacionID   string   `json:"organizacion_id,omitempty"`
 	Organizacion     string   `json:"organizacion"`
 	Etiquetas        []string `json:"etiquetas"`
 	NumRecursos      int      `json:"num_recursos"`
 	FormatosRecursos []string `json:"formatos_recursos"`
 	Actualizado      string   `json:"actualizado"`
 	URL              string   `json:"url"`
+
+	rawModified string
+	rawCreated  string
 }
 
-// DatasetDetailOutput is the normalized representation of a CKAN package_show response.
+// DatasetDetailOutput is the normalized representation of a dataset detail response.
 type DatasetDetailOutput struct {
 	Portal            string           `json:"portal"`
 	Fuente            string           `json:"fuente"`
@@ -264,31 +349,34 @@ type DatasetDetailOutput struct {
 	Nombre            string           `json:"nombre"`
 	Titulo            string           `json:"titulo"`
 	Descripcion       string           `json:"descripcion"`
+	OrganizacionID    string           `json:"organizacion_id,omitempty"`
 	Organizacion      string           `json:"organizacion"`
 	Licencia          string           `json:"licencia"`
 	Creado            string           `json:"creado"`
 	Actualizado       string           `json:"actualizado"`
 	Etiquetas         []string         `json:"etiquetas"`
 	URL               string           `json:"url"`
+	Aviso             string           `json:"aviso,omitempty"`
 	TotalRecursos     int              `json:"total_recursos"`
 	RecursosMostrados int              `json:"recursos_mostrados"`
 	RecursosTruncados bool             `json:"recursos_truncados"`
 	Recursos          []ResourceDetail `json:"recursos"`
 }
 
-// ResourceDetail holds normalized metadata for a downloadable CKAN resource.
+// ResourceDetail holds normalized metadata for a downloadable resource.
 type ResourceDetail struct {
-	ID            string `json:"id"`
-	Nombre        string `json:"nombre"`
-	Formato       string `json:"formato"`
-	Descripcion   string `json:"descripcion"`
-	URL           string `json:"url"`
-	Tamano        string `json:"tamano"`
-	TamanoLegible string `json:"tamano_legible,omitempty"`
-	Actualizado   string `json:"actualizado"`
+	ID              string `json:"id"`
+	Nombre          string `json:"nombre"`
+	Formato         string `json:"formato"`
+	DatastoreActivo bool   `json:"datastore_activo,omitempty"`
+	Descripcion     string `json:"descripcion"`
+	URL             string `json:"url"`
+	Tamano          string `json:"tamano"`
+	TamanoLegible   string `json:"tamano_legible,omitempty"`
+	Actualizado     string `json:"actualizado"`
 }
 
-// Register adds all CKAN multi-portal tools, resources, and prompts to the provided MCP server.
+// Register adds all multi-portal open-data tools, resources, and prompts to the provided MCP server.
 func (p *DataMXProvider) Register(s *mcp.Server) error {
 	listSchema, err := buildListPortalsSchema(p.defaultFormat)
 	if err != nil {
@@ -298,7 +386,7 @@ func (p *DataMXProvider) Register(s *mcp.Server) error {
 	if err := registerTool[ListPortalsInput, ListPortalsOutput](s, &mcp.Tool{
 		Name:        "listar_portales",
 		Title:       listTitle,
-		Description: "Lista el catálogo de portales de datos abiertos de México (CKAN v3 y DKAN) habilitados en el servidor (id, nombre, plataforma, ámbito, entidad, URL y descripción). Úsala para conocer los identificadores válidos del parámetro opcional portal.",
+		Description: "Lista el catálogo activo de portales de datos abiertos de México (CKAN v3 y DKAN) habilitados en el servidor (id, nombre, plataforma, ámbito, entidad, URL y descripción). Úsala primero si deseas conocer los identificadores válidos del parámetro portal.",
 		InputSchema: listSchema,
 		Annotations: readOnlyLocalAnnotations(listTitle),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, args ListPortalsInput) *mcp.CallToolResult {
@@ -315,7 +403,7 @@ func (p *DataMXProvider) Register(s *mcp.Server) error {
 	if err := registerTool[SearchDatasetsInput, SearchDatasetsOutput](s, &mcp.Tool{
 		Name:        "buscar_conjuntos_datos",
 		Title:       searchTitle,
-		Description: "Busca conjuntos de datos abiertos en todos los portales de México habilitados (CKAN v3 y DKAN en paralelo, best-effort). Devuelve resultados intercalados junto con el conteo por portal y errores parciales si algún portal no responde. Pasa el parámetro opcional portal para enfocar y paginar un portal específico (consulta listar_portales para ver los IDs).",
+		Description: "Busca conjuntos de datos abiertos en todos los portales de México habilitados (CKAN v3 y DKAN en paralelo, best-effort) o en un portal/ámbito específico. Soporta filtros por organizacion (usa organizacion_id), etiqueta, formato_recurso y fechas modificado_desde/modificado_hasta, conteos agregados opcionales (incluir_facetas) y paginación federada exacta mediante cursor (siguiente_cursor). Flujo recomendado: buscar_conjuntos_datos -> obtener_conjunto_datos (pasando portal e id) -> consultar_datos o resumir_recurso.",
 		InputSchema: searchSchema,
 		Annotations: readOnlyOpenWorldAnnotations(searchTitle),
 	}, p.handleSearchDatasetsWithReq); err != nil {
@@ -330,7 +418,7 @@ func (p *DataMXProvider) Register(s *mcp.Server) error {
 	if err := registerTool[GetDatasetInput, DatasetDetailOutput](s, &mcp.Tool{
 		Name:        "obtener_conjunto_datos",
 		Title:       getTitle,
-		Description: "Obtiene los metadatos completos y la lista acotada de recursos descargables (CSV, JSON, GeoJSON, PDF, etc.) de un conjunto de datos usando su UUID o nombre corto (slug). Si se omite el parámetro opcional portal, localiza automáticamente el conjunto en paralelo en todos los portales activos (CKAN v3 y DKAN).",
+		Description: "Obtiene los metadatos completos y la lista acotada de recursos descargables (CSV, JSON, GeoJSON, XLSX, ZIP, PDF, etc., indicando si tienen datastore_activo) de un conjunto de datos usando su UUID, slug o identificador global 'portal:id'. Pasa el portal devuelto por buscar_conjuntos_datos para evitar ambigüedad, o déjalo vacío para localizarlo en paralelo.",
 		InputSchema: getSchema,
 		Annotations: readOnlyOpenWorldAnnotations(getTitle),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, args GetDatasetInput) *mcp.CallToolResult {
@@ -347,12 +435,16 @@ func (p *DataMXProvider) Register(s *mcp.Server) error {
 	if err := registerTool[PreviewResourceInput, PreviewResourceOutput](s, &mcp.Tool{
 		Name:        "previsualizar_recurso",
 		Title:       previewTitle,
-		Description: "Muestra una vista previa acotada de filas y columnas de un recurso usando su recurso_id (DataStore CKAN/DKAN cuando está activo o lectura directa segura de los primeros 256 KiB para CSV, TSV, JSON y GeoJSON). Si se omite el parámetro opcional portal, localiza automáticamente el recurso en paralelo en todos los portales activos.",
+		Description: "Muestra una vista previa rápida y acotada de filas y columnas de un recurso usando su recurso_id (o 'portal:recurso_id'), soportando DataStore CKAN/DKAN y lectura directa segura de CSV, TSV, JSON, GeoJSON, XLSX y ZIP. Para filtrar por columnas, proyectar campos u ordenar filas usa consultar_datos; para estadísticas usa resumir_recurso.",
 		InputSchema: previewSchema,
 		Annotations: readOnlyOpenWorldAnnotations(previewTitle),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, args PreviewResourceInput) *mcp.CallToolResult {
 		return p.handlePreviewResource(ctx, args)
 	}); err != nil {
+		return err
+	}
+
+	if err := p.registerAnalyticalAndDiscoveryTools(s); err != nil {
 		return err
 	}
 
@@ -386,16 +478,36 @@ func buildSearchSchema(defaultFmt format.Format, portals []CKANPortal) (*jsonsch
 	}
 	setPortalEnum(schema, portals)
 	setIntConstraints(schema, "limite", floatPtr(1), floatPtr(maxSearchLimit), defaultSearchLimit)
-	setIntConstraints(schema, "inicio", floatPtr(0), nil, 0)
+	setIntConstraints(schema, "inicio", floatPtr(0), floatPtr(maxPaginationStart), 0)
+	if prop, ok := schema.Properties["ambito"]; ok {
+		enumVals := make([]any, len(validPortalScopes))
+		for i, sc := range validPortalScopes {
+			enumVals[i] = sc
+		}
+		prop.Enum = enumVals
+	}
 	if prop, ok := schema.Properties["consulta"]; ok {
 		prop.MaxLength = intPtr(maxQueryRunes)
 	}
 	if prop, ok := schema.Properties["organizacion"]; ok {
 		prop.MaxLength = intPtr(maxFilterRunes)
-		prop.Pattern = orgSlugRegex.String()
+		prop.Pattern = orgFilterRegex.String()
 	}
 	if prop, ok := schema.Properties["etiqueta"]; ok {
 		prop.MaxLength = intPtr(maxFilterRunes)
+		prop.Pattern = tagFilterRegex.String()
+	}
+	if prop, ok := schema.Properties["formato_recurso"]; ok {
+		prop.MaxLength = intPtr(maxFormatRunes)
+	}
+	for _, dateField := range []string{"modificado_desde", "modificado_hasta"} {
+		if prop, ok := schema.Properties[dateField]; ok {
+			prop.MaxLength = intPtr(10)
+			prop.Pattern = isoDateRx.String()
+		}
+	}
+	if prop, ok := schema.Properties["cursor"]; ok {
+		prop.MaxLength = intPtr(maxCursorRunes)
 	}
 	if prop, ok := schema.Properties["orden"]; ok {
 		prop.MaxLength = intPtr(maxSortRunes)
@@ -411,8 +523,8 @@ func buildGetSchema(defaultFmt format.Format, portals []CKANPortal) (*jsonschema
 	setPortalEnum(schema, portals)
 	setIntConstraints(schema, "max_recursos", floatPtr(1), floatPtr(maxResourcesLimit), defaultMaxResources)
 	if prop, ok := schema.Properties["id"]; ok {
-		prop.MaxLength = intPtr(maxDatasetIDRunes)
-		prop.Pattern = datasetIDRx.String()
+		prop.MaxLength = intPtr(maxScopedDatasetRunes)
+		prop.Pattern = scopedDatasetSchemaPattern
 	}
 	return schema, nil
 }
@@ -424,10 +536,10 @@ func buildPreviewSchema(defaultFmt format.Format, portals []CKANPortal) (*jsonsc
 	}
 	setPortalEnum(schema, portals)
 	setIntConstraints(schema, "limite", floatPtr(1), floatPtr(maxPreviewLimit), defaultPreviewLimit)
-	setIntConstraints(schema, "inicio", floatPtr(0), nil, 0)
+	setIntConstraints(schema, "inicio", floatPtr(0), floatPtr(maxPaginationStart), 0)
 	if prop, ok := schema.Properties["recurso_id"]; ok {
-		prop.MaxLength = intPtr(maxFilterRunes)
-		prop.Pattern = resourceIDRx.String()
+		prop.MaxLength = intPtr(maxScopedResourceRunes)
+		prop.Pattern = scopedResourceSchemaPattern
 	}
 	if prop, ok := schema.Properties["consulta"]; ok {
 		prop.MaxLength = intPtr(maxPreviewQueryRunes)
@@ -445,6 +557,43 @@ func (p *DataMXProvider) resolveRequestedPortal(raw string) (CKANPortal, bool, e
 		return CKANPortal{}, false, fmt.Errorf("portal desconocido %q; portales disponibles: %s", raw, strings.Join(ValidPortalIDs(p.portals), ", "))
 	}
 	return portal, true, nil
+}
+
+// resolveScopedIdentifier validates either a bare ID + optional portal parameter, or a
+// global "portal:id" identifier when portal is omitted (or matches the prefix).
+func (p *DataMXProvider) resolveScopedIdentifier(rawID, rawPortal string, rx *regexp.Regexp, paramName string) (string, CKANPortal, bool, error) {
+	targetPortal, hasPortal, err := p.resolveRequestedPortal(rawPortal)
+	if err != nil {
+		return "", CKANPortal{}, false, err
+	}
+
+	trimmed := strings.TrimSpace(rawID)
+	if trimmed == "" {
+		return "", CKANPortal{}, false, fmt.Errorf("el parámetro %s es obligatorio", paramName)
+	}
+
+	if idx := strings.IndexByte(trimmed, ':'); idx > 0 {
+		prefix := strings.ToLower(strings.TrimSpace(trimmed[:idx]))
+		rest := strings.TrimSpace(trimmed[idx+1:])
+		scopedPortal, ok := p.portalByID[prefix]
+		if !ok {
+			return "", CKANPortal{}, false, fmt.Errorf("portal desconocido %q en el identificador %q; portales disponibles: %s", prefix, trimmed, strings.Join(ValidPortalIDs(p.portals), ", "))
+		}
+		if hasPortal && targetPortal.ID != scopedPortal.ID {
+			return "", CKANPortal{}, false, fmt.Errorf("el prefijo de portal %q en %s no coincide con el parámetro portal %q", scopedPortal.ID, paramName, targetPortal.ID)
+		}
+		targetPortal = scopedPortal
+		hasPortal = true
+		trimmed = rest
+	}
+
+	if strings.Contains(trimmed, "..") || !rx.MatchString(trimmed) {
+		if paramName == "id" {
+			return "", CKANPortal{}, false, errors.New("el parámetro id no es válido; debe iniciar con letra, número o '_' y contener solo caracteres ASCII alfanuméricos, '.', '_' o '-'")
+		}
+		return "", CKANPortal{}, false, fmt.Errorf("el parámetro %s contiene caracteres no permitidos", paramName)
+	}
+	return trimmed, targetPortal, hasPortal, nil
 }
 
 func (p *DataMXProvider) handleListPortals(_ context.Context, args ListPortalsInput) *mcp.CallToolResult {
@@ -480,6 +629,11 @@ func (p *DataMXProvider) handleSearchDatasetsWithReq(ctx context.Context, req *m
 		return toolError(err.Error())
 	}
 
+	scope, err := validateScopeFilter(args.Ambito)
+	if err != nil {
+		return toolError(err.Error())
+	}
+
 	limit := defaultSearchLimit
 	if args.Limite != nil {
 		limit = *args.Limite
@@ -491,9 +645,21 @@ func (p *DataMXProvider) handleSearchDatasetsWithReq(ctx context.Context, req *m
 	start := 0
 	if args.Inicio != nil {
 		start = *args.Inicio
-		if start < 0 {
-			return toolError(fmt.Sprintf("el parámetro inicio debe ser mayor o igual a 0 (recibido: %d)", start))
+		if start < 0 || start > maxPaginationStart {
+			return toolError(fmt.Sprintf("el parámetro inicio debe estar entre 0 y %d (recibido: %d)", maxPaginationStart, start))
 		}
+	}
+
+	var cursor *federatedCursor
+	if strings.TrimSpace(args.Cursor) != "" {
+		if args.Inicio != nil && *args.Inicio != 0 {
+			return toolError("no combines 'cursor' e 'inicio' distinto de 0 en la misma búsqueda; usa solo 'cursor' para continuar la paginación federada")
+		}
+		decoded, decErr := decodeFederatedCursor(args.Cursor, p.portalByID)
+		if decErr != nil {
+			return toolError(decErr.Error())
+		}
+		cursor = &decoded
 	}
 
 	query, err := validateQuery(args.Consulta)
@@ -508,19 +674,64 @@ func (p *DataMXProvider) handleSearchDatasetsWithReq(ctx context.Context, req *m
 	if err != nil {
 		return toolError(err.Error())
 	}
+	resFmt, err := validateResourceFormatFilter(args.FormatoRecurso)
+	if err != nil {
+		return toolError(err.Error())
+	}
+	modFrom, modTo, err := validateDateRange(args.ModificadoDesde, args.ModificadoHasta)
+	if err != nil {
+		return toolError(err.Error())
+	}
 	sortExpr, err := validateSort(args.Orden)
 	if err != nil {
 		return toolError(err.Error())
 	}
 
-	if hasPortal || len(p.portals) == 1 {
-		if !hasPortal {
-			targetPortal = p.portals[0]
-		}
-		return p.searchSinglePortal(ctx, targetPortal, query, org, tag, limit, start, sortExpr, outFmt)
+	facetLimit := 0
+	if args.IncluirFacetas {
+		facetLimit = defaultFacetLimit
 	}
 
-	return p.searchFederated(ctx, req, query, org, tag, limit, start, sortExpr, outFmt)
+	params := searchParams{
+		Query:        query,
+		Org:          org,
+		Tag:          tag,
+		Format:       resFmt,
+		ModifiedFrom: modFrom,
+		ModifiedTo:   modTo,
+		Limit:        limit,
+		Start:        start,
+		SortExpr:     sortExpr,
+		FacetLimit:   facetLimit,
+	}
+
+	targetPortals := p.portals
+	if !hasPortal && scope != "" {
+		filtered := make([]CKANPortal, 0, len(p.portals))
+		for _, pt := range p.portals {
+			if normalizeScope(pt.Ambito) == scope {
+				filtered = append(filtered, pt)
+			}
+		}
+		if len(filtered) == 0 {
+			return toolError(fmt.Sprintf("no hay portales activos para el ámbito %q", scope))
+		}
+		targetPortals = filtered
+	}
+
+	if hasPortal || len(targetPortals) == 1 {
+		if !hasPortal {
+			targetPortal = targetPortals[0]
+		} else if scope != "" && normalizeScope(targetPortal.Ambito) != scope {
+			return toolError(fmt.Sprintf("el portal %q pertenece al ámbito %q, no a %q", targetPortal.ID, targetPortal.Ambito, scope))
+		}
+		if cursor != nil {
+			params.Start = cursor.Offsets[targetPortal.ID]
+		}
+		return p.searchSinglePortal(ctx, targetPortal, params, outFmt)
+	}
+
+	return p.searchFederated(ctx, req, targetPortals, params, cursor, outFmt)
 }
 
 type portalAPIError struct {
@@ -532,36 +743,66 @@ func (e *portalAPIError) Error() string {
 	return e.message
 }
 
-func (p *DataMXProvider) searchCKANPortal(ctx context.Context, portal CKANPortal, query, org, tag string, limit, start int, sortExpr string) (int, []DatasetSummary, error) {
-	endpoint := buildSearchURL(portal.BaseURL, query, org, tag, limit, start, sortExpr)
-
-	var resp ckanResponse[ckanSearchResult]
-	if _, err := p.httpClient.GetJSONConditional(ctx, endpoint, &resp, func() bool { return resp.Success }); err != nil {
-		return 0, nil, err
-	}
-	if !resp.Success {
-		return 0, nil, &portalAPIError{portal: portal.ID, message: extractCKANError(resp.Error)}
-	}
-	summaries := make([]DatasetSummary, 0, len(resp.Result.Results))
-	for _, pkg := range resp.Result.Results {
-		summaries = append(summaries, p.summarizePackage(portal, pkg))
-	}
-	return resp.Result.Count, summaries, nil
+type federatedCursor struct {
+	Offsets    map[string]int `json:"o,omitempty"`
+	NextPortal int            `json:"n,omitempty"`
 }
 
-func (p *DataMXProvider) searchPortal(ctx context.Context, portal CKANPortal, query, org, tag string, limit, start int, sortExpr string) (int, []DatasetSummary, error) {
-	switch portal.platform() {
-	case PlatformDKAN2:
-		return p.searchDKAN2Portal(ctx, portal, query, org, tag, limit, start, sortExpr)
-	case PlatformDKAN1:
-		return p.searchDKAN1Portal(ctx, portal, query, org, tag, limit, start, sortExpr)
-	default:
-		return p.searchCKANPortal(ctx, portal, query, org, tag, limit, start, sortExpr)
+func encodeFederatedCursor(c federatedCursor) string {
+	cleaned := federatedCursor{NextPortal: c.NextPortal}
+	if len(c.Offsets) > 0 {
+		cleaned.Offsets = make(map[string]int, len(c.Offsets))
+		for k, v := range c.Offsets {
+			if v > 0 {
+				cleaned.Offsets[k] = v
+			}
+		}
 	}
+	raw, err := json.Marshal(cleaned)
+	if err != nil {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
-func (p *DataMXProvider) searchSinglePortal(ctx context.Context, portal CKANPortal, query, org, tag string, limit, start int, sortExpr string, outFmt format.Format) *mcp.CallToolResult {
-	total, summaries, err := p.searchPortal(ctx, portal, query, org, tag, limit, start, sortExpr)
+func decodeFederatedCursor(raw string, validPortals map[string]CKANPortal) (federatedCursor, error) {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) > maxCursorRunes {
+		return federatedCursor{}, errors.New("el parámetro cursor excede la longitud máxima permitida")
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(trimmed)
+	if err != nil {
+		return federatedCursor{}, errors.New("el parámetro cursor no tiene un formato válido")
+	}
+	var c federatedCursor
+	dec := json.NewDecoder(bytes.NewReader(decoded))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
+		return federatedCursor{}, errors.New("el parámetro cursor no es válido")
+	}
+	if c.NextPortal < 0 {
+		return federatedCursor{}, errors.New("el parámetro cursor contiene un índice inválido")
+	}
+	for k, v := range c.Offsets {
+		if _, ok := validPortals[k]; !ok {
+			return federatedCursor{}, fmt.Errorf("el cursor hace referencia a un portal no habilitado (%q)", sanitizeUntrustedText(k, false))
+		}
+		if v < 0 || v > maxPaginationStart {
+			return federatedCursor{}, fmt.Errorf("el desplazamiento en el cursor supera el máximo permitido (%d)", maxPaginationStart)
+		}
+	}
+	if c.Offsets == nil {
+		c.Offsets = make(map[string]int)
+	}
+	return c, nil
+}
+
+func (p *DataMXProvider) searchPortal(ctx context.Context, portal CKANPortal, params searchParams) (int, []DatasetSummary, *SearchFacets, error) {
+	return p.adapterFor(portal).Search(ctx, portal, params)
+}
+
+func (p *DataMXProvider) searchSinglePortal(ctx context.Context, portal CKANPortal, params searchParams, outFmt format.Format) *mcp.CallToolResult {
+	total, summaries, facets, err := p.searchPortal(ctx, portal, params)
 	if err != nil {
 		var apiErr *portalAPIError
 		if errors.As(err, &apiErr) {
@@ -573,24 +814,25 @@ func (p *DataMXProvider) searchSinglePortal(ctx context.Context, portal CKANPort
 	}
 
 	shown := len(summaries)
-	hasMore := start+shown < total
+	hasMore := params.Start+shown < total
 	var nextStart *int
-	if hasMore {
-		n := start + shown
+	if hasMore && shown > 0 {
+		n := params.Start + shown
 		nextStart = &n
 	}
 
 	out := SearchDatasetsOutput{
 		Portal:          portal.ID,
 		Fuente:          portal.BaseURL,
-		Consulta:        query,
+		Consulta:        params.Query,
 		Total:           total,
-		Inicio:          start,
-		Limite:          limit,
+		Inicio:          params.Start,
+		Limite:          params.Limit,
 		Mostrados:       shown,
 		HayMas:          hasMore,
 		SiguienteInicio: nextStart,
 		Conjuntos:       summaries,
+		Facetas:         facets,
 	}
 
 	rendered, err := renderSearchOutput(out, outFmt)
@@ -601,81 +843,116 @@ func (p *DataMXProvider) searchSinglePortal(ctx context.Context, portal CKANPort
 }
 
 type portalSearchOutcome struct {
-	portal    CKANPortal
-	count     int
-	summaries []DatasetSummary
-	ok        bool
-	errMsg    string
-	rawErr    error
+	portal      CKANPortal
+	portalStart int
+	count       int
+	summaries   []DatasetSummary
+	facets      *SearchFacets
+	ok          bool
+	isAPIErr    bool
+	errMsg      string
+	rawErr      error
 }
 
-func (p *DataMXProvider) searchFederated(ctx context.Context, req *mcp.CallToolRequest, query, org, tag string, limit, start int, sortExpr string, outFmt format.Format) *mcp.CallToolResult {
+func (p *DataMXProvider) searchFederated(
+	ctx context.Context,
+	req *mcp.CallToolRequest,
+	portals []CKANPortal,
+	params searchParams,
+	cursor *federatedCursor,
+	outFmt format.Format,
+) *mcp.CallToolResult {
 	fedCtx, cancel := context.WithTimeout(ctx, p.federatedTimeout)
 	defer cancel()
 
-	outcomes := make([]portalSearchOutcome, len(p.portals))
+	outcomes := make([]portalSearchOutcome, len(portals))
 	sem := make(chan struct{}, p.federatedConcurrency)
 	var (
 		wg        sync.WaitGroup
 		completed atomic.Int32
 	)
-	totalPortals := float64(len(p.portals))
+	totalPortals := float64(len(portals))
 
-	for i, portal := range p.portals {
+	// When a caller specifies inicio > 0 without cursor, fetch enough rows from 0 per portal
+	// (capped at maxSearchLimit) so we can skip the first `inicio` merged items accurately
+	// without advancing every portal simultaneously by `inicio` (which previously skipped 17*inicio items).
+	skipMerged := 0
+	perPortalRows := params.Limit
+	if cursor == nil && params.Start > 0 {
+		skipMerged = params.Start
+		perPortalRows = min(maxSearchLimit, params.Start+params.Limit)
+	}
+
+	for i, portal := range portals {
+		portalOffset := 0
+		if cursor != nil {
+			portalOffset = cursor.Offsets[portal.ID]
+		}
 		wg.Add(1)
-		go func(idx int, pt CKANPortal) {
+		go func(idx int, pt CKANPortal, ptStart int) {
 			defer wg.Done()
 			defer func() {
 				done := completed.Add(1)
-				notifyToolProgress(fedCtx, req, float64(done), totalPortals, fmt.Sprintf("Consultado portal %s (%d/%d)", pt.ID, done, len(p.portals)))
+				notifyToolProgress(fedCtx, req, float64(done), totalPortals, fmt.Sprintf("Consultado portal %s (%d/%d)", pt.ID, done, len(portals)))
 			}()
 			select {
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
 			case <-fedCtx.Done():
 				outcomes[idx] = portalSearchOutcome{
-					portal: pt,
-					errMsg: formatHTTPError("buscar en "+pt.ID, fedCtx.Err()),
-					rawErr: fedCtx.Err(),
+					portal:      pt,
+					portalStart: ptStart,
+					errMsg:      formatHTTPError("buscar en "+pt.ID, fedCtx.Err()),
+					rawErr:      fedCtx.Err(),
 				}
 				return
 			}
 
-			total, summaries, err := p.searchPortal(fedCtx, pt, query, org, tag, limit, start, sortExpr)
+			ptParams := params
+			ptParams.Start = ptStart
+			ptParams.Limit = perPortalRows
+
+			total, summaries, facets, err := p.searchPortal(fedCtx, pt, ptParams)
 			if err != nil {
 				var apiErr *portalAPIError
 				if errors.As(err, &apiErr) {
 					outcomes[idx] = portalSearchOutcome{
-						portal: pt,
-						errMsg: fmt.Sprintf("error de la API en %s: %s", pt.ID, apiErr.message),
-						rawErr: fmt.Errorf("%s: api error: %s", pt.ID, apiErr.message),
+						portal:      pt,
+						portalStart: ptStart,
+						isAPIErr:    true,
+						errMsg:      fmt.Sprintf("error de la API en %s: %s", pt.ID, apiErr.message),
+						rawErr:      apiErr,
 					}
 					return
 				}
 				outcomes[idx] = portalSearchOutcome{
-					portal: pt,
-					errMsg: formatHTTPError("buscar en "+pt.ID, err),
-					rawErr: fmt.Errorf("%s: %w", pt.ID, err),
+					portal:      pt,
+					portalStart: ptStart,
+					errMsg:      formatHTTPError("buscar en "+pt.ID, err),
+					rawErr:      fmt.Errorf("%s: %w", pt.ID, err),
 				}
 				return
 			}
 			outcomes[idx] = portalSearchOutcome{
-				portal:    pt,
-				count:     total,
-				summaries: summaries,
-				ok:        true,
+				portal:      pt,
+				portalStart: ptStart,
+				count:       total,
+				summaries:   summaries,
+				facets:      facets,
+				ok:          true,
 			}
-		}(i, portal)
+		}(i, portal, portalOffset)
 	}
 	wg.Wait()
 
 	var (
 		totalCount   int
 		successCount int
+		apiErrCount  int
+		firstAPIErr  string
 		counts       []PortalSearchCount
 		portalErrors []PortalSearchError
 		rawErrs      []error
-		maxLen       int
 	)
 	for _, o := range outcomes {
 		if o.ok {
@@ -688,24 +965,29 @@ func (p *DataMXProvider) searchFederated(ctx context.Context, req *mcp.CallToolR
 					Total:  o.count,
 				})
 			}
-			if len(o.summaries) > maxLen {
-				maxLen = len(o.summaries)
-			}
 			continue
+		}
+		if o.isAPIErr {
+			apiErrCount++
+			if firstAPIErr == "" {
+				firstAPIErr = o.errMsg
+			}
+		} else if o.rawErr != nil {
+			rawErrs = append(rawErrs, o.rawErr)
 		}
 		portalErrors = append(portalErrors, PortalSearchError{
 			Portal: o.portal.ID,
 			Error:  o.errMsg,
 		})
-		if o.rawErr != nil {
-			rawErrs = append(rawErrs, o.rawErr)
-		}
 	}
 
 	if successCount == 0 {
+		if apiErrCount > 0 && len(rawErrs) == 0 {
+			return toolError(fmt.Sprintf("los portales rechazaron la consulta o criterio de ordenamiento (%s)", firstAPIErr))
+		}
 		joined := errors.Join(rawErrs...)
 		telemetry.CaptureUpstreamError(ctx, "ckan.federated_package_search", joined)
-		p.logger.Error("federated ckan package_search failed across all portals", "portals", len(p.portals), "error", joined)
+		p.logger.Error("federated package_search failed across all portals", "portals", len(portals), "error", joined)
 		return toolError("no fue posible consultar ninguno de los portales de datos abiertos en este momento")
 	}
 
@@ -715,37 +997,68 @@ func (p *DataMXProvider) searchFederated(ctx context.Context, req *mcp.CallToolR
 		}
 	}
 
-	// Interleave results round-robin across portals in deterministic catalog order.
-	merged := make([]DatasetSummary, 0, min(limit, totalCount))
-	for round := 0; round < maxLen && len(merged) < limit; round++ {
-		for _, o := range outcomes {
-			if !o.ok || round >= len(o.summaries) {
-				continue
-			}
-			merged = append(merged, o.summaries[round])
-			if len(merged) >= limit {
-				break
-			}
+	startPortalIdx := 0
+	if cursor != nil && len(outcomes) > 0 {
+		startPortalIdx = cursor.NextPortal % len(outcomes)
+	}
+
+	merged, consumed, nextPortalIdx := mergeFederatedOutcomes(outcomes, params.Limit+skipMerged, params.SortExpr, startPortalIdx)
+	if skipMerged > 0 {
+		if skipMerged >= len(merged) {
+			merged = []DatasetSummary{}
+		} else {
+			merged = merged[skipMerged:]
 		}
 	}
 
-	hasMore := start+len(merged) < totalCount
+	nextOffsets := make(map[string]int, len(outcomes))
+	alreadyConsumedTotal := 0
+	hasRemainingInAnyPortal := false
+	for i, o := range outcomes {
+		off := o.portalStart + consumed[i]
+		if off > 0 {
+			nextOffsets[o.portal.ID] = off
+		}
+		alreadyConsumedTotal += off
+		if o.ok && (off < o.count || consumed[i] < len(o.summaries)) {
+			hasRemainingInAnyPortal = true
+		}
+	}
+
+	effectiveStart := params.Start
+	if cursor != nil {
+		effectiveStart = alreadyConsumedTotal - len(merged)
+	}
+
+	hasMore := len(merged) > 0 && hasRemainingInAnyPortal && alreadyConsumedTotal < totalCount
+	var nextCursor string
 	var aviso string
 	if hasMore {
-		aviso = "Para paginar resultados completos de un portal específico, especifica el parámetro 'portal' junto con 'inicio'."
+		nextCursor = encodeFederatedCursor(federatedCursor{
+			Offsets:    nextOffsets,
+			NextPortal: nextPortalIdx,
+		})
+		aviso = "Usa 'cursor' con el valor de 'siguiente_cursor' para avanzar a la siguiente página federada, o especifica 'portal' para paginar un solo portal."
+	}
+
+	var mergedFacets *SearchFacets
+	if params.FacetLimit > 0 {
+		mergedFacets = mergeSearchFacets(outcomes, params.FacetLimit)
 	}
 
 	out := SearchDatasetsOutput{
-		Fuente:              fmt.Sprintf("federado (%d/%d portales)", successCount, len(p.portals)),
-		PortalesConsultados: len(p.portals),
+		Fuente:              fmt.Sprintf("federado (%d/%d portales)", successCount, len(portals)),
+		PortalesConsultados: len(portals),
 		PortalesExitosos:    successCount,
-		Consulta:            query,
+		Consulta:            params.Query,
 		Total:               totalCount,
-		Inicio:              start,
-		Limite:              limit,
+		Inicio:              effectiveStart,
+		Limite:              params.Limit,
 		Mostrados:           len(merged),
 		HayMas:              hasMore,
+		SiguienteCursor:     nextCursor,
 		Conjuntos:           merged,
+		Facetas:             mergedFacets,
 		ConteoPorPortal:     counts,
 		ErroresPortales:     portalErrors,
 		Aviso:               aviso,
@@ -756,6 +1069,178 @@ func (p *DataMXProvider) searchFederated(ctx context.Context, req *mcp.CallToolR
 		return toolError("error interno formateando la respuesta")
 	}
 	return structuredTextResult(rendered, out)
+}
+
+type parsedSortClause struct {
+	field string
+	desc  bool
+}
+
+func parseSortClauses(sortExpr string) []parsedSortClause {
+	trimmed := strings.TrimSpace(sortExpr)
+	if trimmed == "" {
+		return nil
+	}
+	var out []parsedSortClause
+	for _, part := range strings.Split(trimmed, ",") {
+		toks := strings.Fields(strings.TrimSpace(part))
+		if len(toks) == 0 {
+			continue
+		}
+		field := strings.ToLower(toks[0])
+		if field == "score" || field == "views_recent" {
+			continue
+		}
+		desc := true
+		if len(toks) >= 2 && strings.EqualFold(toks[1], "asc") {
+			desc = false
+		}
+		out = append(out, parsedSortClause{field: field, desc: desc})
+	}
+	return out
+}
+
+func compareDatasetSummaries(a, b DatasetSummary, clauses []parsedSortClause) int {
+	for _, cl := range clauses {
+		var c int
+		switch cl.field {
+		case "metadata_modified":
+			c = cmp.Compare(firstNonEmpty(a.rawModified, a.Actualizado), firstNonEmpty(b.rawModified, b.Actualizado))
+		case "metadata_created":
+			c = cmp.Compare(a.rawCreated, b.rawCreated)
+		case "name":
+			c = cmp.Compare(foldSearchText(a.Nombre), foldSearchText(b.Nombre))
+		case "title":
+			c = cmp.Compare(foldSearchText(a.Titulo), foldSearchText(b.Titulo))
+		}
+		if c != 0 {
+			if cl.desc {
+				return -c
+			}
+			return c
+		}
+	}
+	return 0
+}
+
+// mergeFederatedOutcomes performs a sort-aware k-way merge when an explicit field sort is set
+// (e.g. metadata_modified desc), or fair cursor-aware round-robin interleaving otherwise.
+func mergeFederatedOutcomes(outcomes []portalSearchOutcome, want int, sortExpr string, startPortalIdx int) ([]DatasetSummary, []int, int) {
+	n := len(outcomes)
+	consumed := make([]int, n)
+	if n == 0 || want <= 0 {
+		return []DatasetSummary{}, consumed, 0
+	}
+
+	clauses := parseSortClauses(sortExpr)
+	merged := make([]DatasetSummary, 0, want)
+
+	if len(clauses) > 0 {
+		for len(merged) < want {
+			bestIdx := -1
+			for i, o := range outcomes {
+				if !o.ok || consumed[i] >= len(o.summaries) {
+					continue
+				}
+				if bestIdx == -1 {
+					bestIdx = i
+					continue
+				}
+				cand := o.summaries[consumed[i]]
+				best := outcomes[bestIdx].summaries[consumed[bestIdx]]
+				if compareDatasetSummaries(cand, best, clauses) < 0 {
+					bestIdx = i
+				}
+			}
+			if bestIdx == -1 {
+				break
+			}
+			merged = append(merged, outcomes[bestIdx].summaries[consumed[bestIdx]])
+			consumed[bestIdx]++
+		}
+		return merged, consumed, 0
+	}
+
+	nextPortal := startPortalIdx % n
+	for len(merged) < want {
+		addedInPass := false
+		for step := range n {
+			idx := (nextPortal + step) % n
+			o := outcomes[idx]
+			if !o.ok || consumed[idx] >= len(o.summaries) {
+				continue
+			}
+			merged = append(merged, o.summaries[consumed[idx]])
+			consumed[idx]++
+			addedInPass = true
+			if len(merged) >= want {
+				nextPortal = (idx + 1) % n
+				return merged, consumed, nextPortal
+			}
+		}
+		if !addedInPass {
+			break
+		}
+	}
+	return merged, consumed, nextPortal
+}
+
+func mergeSearchFacets(outcomes []portalSearchOutcome, limit int) *SearchFacets {
+	type bucket struct {
+		id    string
+		label string
+		total int
+	}
+	mergeGroup := func(extract func(*SearchFacets) []FacetCount) []FacetCount {
+		m := make(map[string]*bucket)
+		for _, o := range outcomes {
+			if !o.ok || o.facets == nil {
+				continue
+			}
+			for _, it := range extract(o.facets) {
+				k := strings.ToLower(it.ID)
+				if b, ok := m[k]; ok {
+					b.total += it.Total
+				} else {
+					m[k] = &bucket{id: it.ID, label: firstNonEmpty(it.Nombre, it.ID), total: it.Total}
+				}
+			}
+		}
+		if len(m) == 0 {
+			return nil
+		}
+		out := make([]FacetCount, 0, len(m))
+		for _, b := range m {
+			out = append(out, FacetCount{ID: b.id, Nombre: b.label, Total: b.total})
+		}
+		sortFacetCounts(out)
+		if len(out) > limit {
+			out = out[:limit]
+		}
+		return out
+	}
+
+	sf := &SearchFacets{
+		Organizaciones: mergeGroup(func(f *SearchFacets) []FacetCount { return f.Organizaciones }),
+		Formatos:       mergeGroup(func(f *SearchFacets) []FacetCount { return f.Formatos }),
+		Etiquetas:      mergeGroup(func(f *SearchFacets) []FacetCount { return f.Etiquetas }),
+	}
+	if len(sf.Organizaciones) == 0 && len(sf.Formatos) == 0 && len(sf.Etiquetas) == 0 {
+		return nil
+	}
+	return sf
+}
+
+func sortFacetCounts(items []FacetCount) {
+	for i := 1; i < len(items); i++ {
+		for j := i; j > 0; j-- {
+			a, b := items[j-1], items[j]
+			if a.Total > b.Total || (a.Total == b.Total && a.ID <= b.ID) {
+				break
+			}
+			items[j-1], items[j] = items[j], items[j-1]
+		}
+	}
 }
 
 type portalResolveOutcome struct {
@@ -849,32 +1334,7 @@ func resolveAcrossPortals[T any](
 }
 
 func (p *DataMXProvider) fetchDatasetFromPortal(ctx context.Context, portal CKANPortal, id string) (ckanPackage, bool, error) {
-	switch portal.platform() {
-	case PlatformDKAN2:
-		return p.fetchDKAN2Dataset(ctx, portal, id)
-	case PlatformDKAN1:
-		return p.fetchDKAN1Dataset(ctx, portal, id)
-	}
-
-	params := url.Values{}
-	params.Set("id", id)
-	endpoint := portal.BaseURL + "/api/3/action/package_show?" + params.Encode()
-
-	var resp ckanResponse[ckanPackage]
-	if _, err := p.httpClient.GetJSONConditional(ctx, endpoint, &resp, func() bool { return resp.Success }); err != nil {
-		var httpErr *client.HTTPError
-		if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
-			return ckanPackage{}, true, nil
-		}
-		return ckanPackage{}, false, err
-	}
-	if !resp.Success {
-		if isCKANNotFoundError(resp.Error) {
-			return ckanPackage{}, true, nil
-		}
-		return ckanPackage{}, false, fmt.Errorf("ckan api error: %s", extractCKANError(resp.Error))
-	}
-	return resp.Result, false, nil
+	return p.adapterFor(portal).GetDataset(ctx, portal, id)
 }
 
 func (p *DataMXProvider) handleGetDataset(ctx context.Context, args GetDatasetInput) *mcp.CallToolResult {
@@ -883,17 +1343,9 @@ func (p *DataMXProvider) handleGetDataset(ctx context.Context, args GetDatasetIn
 		return toolError(err.Error())
 	}
 
-	targetPortal, hasPortal, err := p.resolveRequestedPortal(args.Portal)
+	id, targetPortal, hasPortal, err := p.resolveScopedIdentifier(args.ID, args.Portal, datasetIDRx, "id")
 	if err != nil {
 		return toolError(err.Error())
-	}
-
-	id := strings.TrimSpace(args.ID)
-	if id == "" {
-		return toolError("el parámetro id es obligatorio (UUID o slug del conjunto de datos)")
-	}
-	if !datasetIDRx.MatchString(id) {
-		return toolError("el parámetro id no es válido; usa solo letras ASCII, números, '.', '_' o '-' (máx. 200 caracteres)")
 	}
 
 	maxRes := defaultMaxResources
@@ -910,8 +1362,12 @@ func (p *DataMXProvider) handleGetDataset(ctx context.Context, args GetDatasetIn
 		}
 		pkg, notFound, fetchErr := p.fetchDatasetFromPortal(ctx, targetPortal, id)
 		if fetchErr != nil {
-			telemetry.CaptureUpstreamError(ctx, "ckan.package_show", fetchErr)
-			p.logger.Error("ckan package_show failed", "portal", targetPortal.ID, "url", client.RedactURL(targetPortal.BaseURL+"/api/3/action/package_show"), "error", fetchErr)
+			var apiErr *portalAPIError
+			if errors.As(fetchErr, &apiErr) {
+				return toolError(fmt.Sprintf("la API de %s respondió con error: %s", targetPortal.ID, apiErr.message))
+			}
+			telemetry.CaptureUpstreamError(ctx, targetPortal.platform()+".package_show", fetchErr)
+			p.logger.Error("package_show failed", "portal", targetPortal.ID, "platform", targetPortal.platform(), "url", client.RedactURL(datasetErrorEndpoint(targetPortal)), "error", fetchErr)
 			return toolError(formatHTTPError("obtener conjunto de datos en "+targetPortal.ID, fetchErr))
 		}
 		if notFound {
@@ -932,7 +1388,7 @@ func (p *DataMXProvider) handleGetDataset(ctx context.Context, args GetDatasetIn
 		if resolved.notFoundCount == 0 && len(resolved.upstreamErrs) > 0 {
 			joined := errors.Join(resolved.upstreamErrs...)
 			telemetry.CaptureUpstreamError(ctx, "ckan.federated_package_show", joined)
-			p.logger.Error("federated ckan package_show failed across all portals", "dataset_id", id, "error", joined)
+			p.logger.Error("federated package_show failed across all portals", "dataset_id", id, "error", joined)
 			return toolError("no fue posible consultar los portales de datos abiertos para obtener el conjunto de datos")
 		}
 		msg := fmt.Sprintf("no se encontró el conjunto de datos %q en ninguno de los %d portales consultados", id, len(p.portals))
@@ -950,28 +1406,58 @@ func (p *DataMXProvider) handleGetDataset(ctx context.Context, args GetDatasetIn
 	return structuredTextResult(rendered, out)
 }
 
-func buildSearchURL(baseURL, query, org, tag string, limit, start int, sortExpr string) string {
+func formatSolrFilterValue(v string) string {
+	if strings.ContainsRune(v, ' ') {
+		return `"` + v + `"`
+	}
+	return v
+}
+
+func buildCKANSearchURL(baseURL string, p searchParams) string {
 	params := url.Values{}
-	if query != "" {
-		params.Set("q", query)
+	if p.Query != "" {
+		params.Set("q", p.Query)
 	}
 
 	var filters []string
-	if org != "" {
-		filters = append(filters, "organization:"+org)
+	if p.Org != "" {
+		filters = append(filters, "organization:"+formatSolrFilterValue(p.Org))
 	}
-	if tag != "" {
-		filters = append(filters, "tags:"+tag)
+	if p.Tag != "" {
+		filters = append(filters, "tags:"+formatSolrFilterValue(p.Tag))
+	}
+	if p.Format != "" {
+		lowerFmt := strings.ToLower(p.Format)
+		if lowerFmt != p.Format {
+			filters = append(filters, fmt.Sprintf("res_format:(%s OR %s)", formatSolrFilterValue(p.Format), formatSolrFilterValue(lowerFmt)))
+		} else {
+			filters = append(filters, "res_format:"+formatSolrFilterValue(p.Format))
+		}
+	}
+	if p.ModifiedFrom != "" || p.ModifiedTo != "" {
+		fromBound := "*"
+		if p.ModifiedFrom != "" {
+			fromBound = p.ModifiedFrom + "T00:00:00Z"
+		}
+		toBound := "*"
+		if p.ModifiedTo != "" {
+			toBound = p.ModifiedTo + "T23:59:59Z"
+		}
+		filters = append(filters, fmt.Sprintf("metadata_modified:[%s TO %s]", fromBound, toBound))
 	}
 	if len(filters) > 0 {
 		params.Set("fq", strings.Join(filters, " "))
 	}
 
-	params.Set("rows", strconv.Itoa(limit))
-	params.Set("start", strconv.Itoa(start))
+	params.Set("rows", strconv.Itoa(p.Limit))
+	params.Set("start", strconv.Itoa(p.Start))
 
-	if sortExpr != "" {
-		params.Set("sort", sortExpr)
+	if p.SortExpr != "" {
+		params.Set("sort", p.SortExpr)
+	}
+	if p.FacetLimit > 0 {
+		params.Set("facet.field", `["organization","res_format","tags"]`)
+		params.Set("facet.limit", strconv.Itoa(p.FacetLimit))
 	}
 
 	return baseURL + "/api/3/action/package_search?" + params.Encode()
@@ -1011,32 +1497,97 @@ func validateQuery(raw string) (string, error) {
 	return q, nil
 }
 
+func containsReservedBooleanToken(v string) bool {
+	for _, tok := range strings.Fields(v) {
+		if _, reserved := reservedSolrKeywords[strings.ToUpper(tok)]; reserved {
+			return true
+		}
+	}
+	return false
+}
+
 func validateOrgFilter(raw string) (string, error) {
-	v := strings.TrimSpace(raw)
+	v := cleanWhitespace(raw)
 	if v == "" {
 		return "", nil
 	}
-	if !orgSlugRegex.MatchString(v) {
-		return "", fmt.Errorf("el parámetro organizacion %q no es válido; usa solo letras ASCII, números, '.', '_' o '-' (máx. 128, sin espacios ni operadores)", v)
+	if !orgFilterRegex.MatchString(v) {
+		return "", fmt.Errorf("el parámetro organizacion %q no es válido; usa letras, números, espacios, '.', '_' o '-' sin comillas ni operadores (máx. 128)", v)
 	}
-	if _, reserved := reservedSolrKeywords[strings.ToUpper(v)]; reserved {
-		return "", fmt.Errorf("el parámetro organizacion %q no puede ser un operador reservado", v)
+	if containsReservedBooleanToken(v) {
+		return "", fmt.Errorf("el parámetro organizacion %q no puede contener operadores booleanos reservados (AND, OR, NOT)", v)
 	}
 	return v, nil
 }
 
 func validateTagFilter(raw string) (string, error) {
-	v := strings.TrimSpace(raw)
+	v := cleanWhitespace(raw)
 	if v == "" {
 		return "", nil
 	}
 	if !tagFilterRegex.MatchString(v) {
-		return "", fmt.Errorf("el parámetro etiqueta %q no es válido; usa solo letras, números, '.', '_' o '-' (máx. 128, sin espacios ni operadores como '*' o ':')", v)
+		return "", fmt.Errorf("el parámetro etiqueta %q no es válido; usa letras, números, espacios, '.', '_' o '-' sin comillas ni operadores como '*' o ':' (máx. 128)", v)
 	}
-	if _, reserved := reservedSolrKeywords[strings.ToUpper(v)]; reserved {
-		return "", fmt.Errorf("el parámetro etiqueta %q no puede ser un operador reservado", v)
+	if containsReservedBooleanToken(v) {
+		return "", fmt.Errorf("el parámetro etiqueta %q no puede contener operadores booleanos reservados (AND, OR, NOT)", v)
 	}
 	return v, nil
+}
+
+func validateResourceFormatFilter(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	norm := normalizeResourceFormat(trimmed)
+	if norm == "" || !orgFilterRegex.MatchString(norm) || containsReservedBooleanToken(norm) {
+		return "", fmt.Errorf("el parámetro formato_recurso %q no es válido (ej. CSV, JSON, GEOJSON, XLSX, PDF)", raw)
+	}
+	return norm, nil
+}
+
+func validateScopeFilter(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	norm := normalizeScope(trimmed)
+	for _, allowed := range validPortalScopes {
+		if norm == allowed {
+			return norm, nil
+		}
+	}
+	return "", fmt.Errorf("el parámetro ambito %q no es válido; valores permitidos: %s", raw, strings.Join(validPortalScopes, ", "))
+}
+
+func normalizeScope(s string) string {
+	folded := foldSearchText(s)
+	return folded
+}
+
+func validateDateRange(rawFrom, rawTo string) (string, string, error) {
+	from := strings.TrimSpace(rawFrom)
+	to := strings.TrimSpace(rawTo)
+	if from != "" {
+		if !isoDateRx.MatchString(from) {
+			return "", "", fmt.Errorf("el parámetro modificado_desde %q debe tener formato ISO YYYY-MM-DD", rawFrom)
+		}
+		if _, err := time.Parse("2006-01-02", from); err != nil {
+			return "", "", fmt.Errorf("el parámetro modificado_desde %q no es una fecha válida", rawFrom)
+		}
+	}
+	if to != "" {
+		if !isoDateRx.MatchString(to) {
+			return "", "", fmt.Errorf("el parámetro modificado_hasta %q debe tener formato ISO YYYY-MM-DD", rawTo)
+		}
+		if _, err := time.Parse("2006-01-02", to); err != nil {
+			return "", "", fmt.Errorf("el parámetro modificado_hasta %q no es una fecha válida", rawTo)
+		}
+	}
+	if from != "" && to != "" && from > to {
+		return "", "", fmt.Errorf("modificado_desde (%s) no puede ser posterior a modificado_hasta (%s)", from, to)
+	}
+	return from, to, nil
 }
 
 func validateSort(raw string) (string, error) {
@@ -1075,9 +1626,10 @@ func validateSort(raw string) (string, error) {
 }
 
 func (p *DataMXProvider) summarizePackage(portal CKANPortal, pkg ckanPackage) DatasetSummary {
-	org := ""
+	var orgTitle, orgID string
 	if pkg.Organization != nil {
-		org = truncateText(sanitizeUntrustedText(firstNonEmpty(pkg.Organization.Title, pkg.Organization.Name), false), maxTitleRunes)
+		orgID = truncateText(cleanWhitespace(sanitizeUntrustedText(pkg.Organization.Name, false)), maxFilterRunes)
+		orgTitle = truncateText(cleanWhitespace(sanitizeUntrustedText(firstNonEmpty(pkg.Organization.Title, pkg.Organization.Name), false)), maxTitleRunes)
 	}
 
 	return DatasetSummary{
@@ -1086,19 +1638,23 @@ func (p *DataMXProvider) summarizePackage(portal CKANPortal, pkg ckanPackage) Da
 		Nombre:           truncateText(sanitizeUntrustedText(pkg.Name, false), maxTitleRunes),
 		Titulo:           truncateText(sanitizeUntrustedText(firstNonEmpty(pkg.Title, pkg.Name), false), maxTitleRunes),
 		Descripcion:      truncateText(cleanWhitespace(sanitizeUntrustedText(stripHTMLTags(pkg.Notes), false)), maxSummaryRunes),
-		Organizacion:     org,
-		Etiquetas:        extractTagNames(pkg.Tags),
+		OrganizacionID:   orgID,
+		Organizacion:     orgTitle,
+		Etiquetas:        extractTagNamesLimited(pkg.Tags, maxSummaryTags),
 		NumRecursos:      len(pkg.Resources),
 		FormatosRecursos: extractUniqueFormats(pkg.Resources),
 		Actualizado:      shortDate(pkg.MetadataModified),
 		URL:              datasetURL(portal.BaseURL, pkg.Name, pkg.ID),
+		rawModified:      strings.TrimSpace(pkg.MetadataModified),
+		rawCreated:       strings.TrimSpace(pkg.MetadataCreated),
 	}
 }
 
 func (p *DataMXProvider) detailPackage(portal CKANPortal, pkg ckanPackage, maxRes int) DatasetDetailOutput {
-	org := ""
+	var orgTitle, orgID string
 	if pkg.Organization != nil {
-		org = truncateText(sanitizeUntrustedText(firstNonEmpty(pkg.Organization.Title, pkg.Organization.Name), false), maxTitleRunes)
+		orgID = truncateText(cleanWhitespace(sanitizeUntrustedText(pkg.Organization.Name, false)), maxFilterRunes)
+		orgTitle = truncateText(cleanWhitespace(sanitizeUntrustedText(firstNonEmpty(pkg.Organization.Title, pkg.Organization.Name), false)), maxTitleRunes)
 	}
 
 	totalRes := len(pkg.Resources)
@@ -1114,15 +1670,21 @@ func (p *DataMXProvider) detailPackage(portal CKANPortal, pkg ckanPackage, maxRe
 		rawSize := string(r.Size)
 		normFmt := normalizeResourceFormat(r.Format)
 		resources = append(resources, ResourceDetail{
-			ID:            sanitizeUntrustedText(r.ID, false),
-			Nombre:        truncateText(sanitizeUntrustedText(firstNonEmpty(r.Name, normFmt, r.ID), false), maxTitleRunes),
-			Formato:       normFmt,
-			Descripcion:   truncateText(cleanWhitespace(sanitizeUntrustedText(stripHTMLTags(r.Description), false)), maxResourceDescRunes),
-			URL:           sanitizeExternalURL(r.URL),
-			Tamano:        rawSize,
-			TamanoLegible: formatHumanSize(rawSize),
-			Actualizado:   shortDate(firstNonEmpty(r.LastModified, r.MetadataModified)),
+			ID:              sanitizeUntrustedText(r.ID, false),
+			Nombre:          truncateText(sanitizeUntrustedText(firstNonEmpty(r.Name, normFmt, r.ID), false), maxTitleRunes),
+			Formato:         normFmt,
+			DatastoreActivo: r.DatastoreActive,
+			Descripcion:     truncateText(cleanWhitespace(sanitizeUntrustedText(stripHTMLTags(r.Description), false)), maxResourceDescRunes),
+			URL:             sanitizeExternalURL(r.URL),
+			Tamano:          sanitizeUntrustedText(rawSize, false),
+			TamanoLegible:   formatHumanSize(rawSize),
+			Actualizado:     shortDate(firstNonEmpty(r.LastModified, r.MetadataModified)),
 		})
+	}
+
+	var aviso string
+	if strings.HasPrefix(strings.ToLower(portal.BaseURL), "http://") && !isLocalMockURL(portal.BaseURL) {
+		aviso = "El portal de origen publica únicamente sobre HTTP sin cifrado TLS; verifica la integridad de los archivos descargados."
 	}
 
 	return DatasetDetailOutput{
@@ -1132,17 +1694,28 @@ func (p *DataMXProvider) detailPackage(portal CKANPortal, pkg ckanPackage, maxRe
 		Nombre:            truncateText(sanitizeUntrustedText(pkg.Name, false), maxTitleRunes),
 		Titulo:            truncateText(sanitizeUntrustedText(firstNonEmpty(pkg.Title, pkg.Name), false), maxTitleRunes),
 		Descripcion:       truncateText(strings.TrimSpace(sanitizeUntrustedText(stripHTMLTags(pkg.Notes), true)), maxDetailDescRunes),
-		Organizacion:      org,
+		OrganizacionID:    orgID,
+		Organizacion:      orgTitle,
 		Licencia:          truncateText(sanitizeUntrustedText(firstNonEmpty(pkg.LicenseTitle, pkg.LicenseID), false), maxTitleRunes),
 		Creado:            shortDate(pkg.MetadataCreated),
 		Actualizado:       shortDate(pkg.MetadataModified),
-		Etiquetas:         extractTagNames(pkg.Tags),
+		Etiquetas:         extractTagNamesLimited(pkg.Tags, maxDetailTags),
 		URL:               datasetURL(portal.BaseURL, pkg.Name, pkg.ID),
+		Aviso:             aviso,
 		TotalRecursos:     totalRes,
 		RecursosMostrados: len(resources),
 		RecursosTruncados: truncated,
 		Recursos:          resources,
 	}
+}
+
+func isLocalMockURL(baseURL string) bool {
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
 }
 
 func datasetURL(baseURL, name, id string) string {

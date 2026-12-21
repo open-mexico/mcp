@@ -2,9 +2,23 @@ package tools
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"regexp"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/open-mexico/mcp-mexico/internal/client"
 )
+
+const (
+	maxFormatRunes = 24
+	maxSummaryTags = 10
+	maxDetailTags  = 50
+)
+
+var ckanMessageSnippetRx = regexp.MustCompile(`"message"\s*:\s*"([^"]{1,240})"`)
 
 var formatAliases = map[string]string{
 	"VND.MS-EXCEL":             "XLS",
@@ -16,12 +30,14 @@ var formatAliases = map[string]string{
 	"APPLICATION/MSWORD":           "DOC",
 	"TEXT/CSV":                     "CSV",
 	"APPLICATION/CSV":              "CSV",
+	"TEXT/COMMA-SEPARATED-VALUES":  "CSV",
 	"TEXT/TAB-SEPARATED-VALUES":    "TSV",
 	"APPLICATION/JSON":             "JSON",
 	"APPLICATION/GEO+JSON":         "GEOJSON",
 	"APPLICATION/VND.GEO+JSON":     "GEOJSON",
 	"APPLICATION/PDF":              "PDF",
 	"APPLICATION/ZIP":              "ZIP",
+	"APPLICATION/X-ZIP":            "ZIP",
 	"APPLICATION/X-ZIP-COMPRESSED": "ZIP",
 	"APPLICATION/XML":              "XML",
 	"TEXT/XML":                     "XML",
@@ -38,8 +54,20 @@ type ckanResponse[T any] struct {
 }
 
 type ckanSearchResult struct {
-	Count   int           `json:"count"`
-	Results []ckanPackage `json:"results"`
+	Count        int                        `json:"count"`
+	Results      []ckanPackage              `json:"results"`
+	SearchFacets map[string]ckanSearchFacet `json:"search_facets,omitempty"`
+}
+
+type ckanSearchFacet struct {
+	Title string              `json:"title"`
+	Items []ckanFacetItemJSON `json:"items"`
+}
+
+type ckanFacetItemJSON struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"display_name"`
+	Count       int    `json:"count"`
 }
 
 type ckanPackage struct {
@@ -57,8 +85,11 @@ type ckanPackage struct {
 }
 
 type ckanOrganization struct {
-	Name  string `json:"name"`
-	Title string `json:"title"`
+	ID           string `json:"id,omitempty"`
+	Name         string `json:"name"`
+	Title        string `json:"title"`
+	Description  string `json:"description,omitempty"`
+	PackageCount int    `json:"package_count,omitempty"`
 }
 
 type ckanTag struct {
@@ -131,7 +162,30 @@ func extractCKANError(raw any) string {
 		if m, ok := v["message"].(string); ok && strings.TrimSpace(m) != "" {
 			msg = strings.TrimSpace(m)
 		} else if typ, ok := v["__type"].(string); ok && strings.TrimSpace(typ) != "" {
-			msg = strings.TrimSpace(typ)
+			typ = strings.TrimSpace(typ)
+			var details []string
+			for k, val := range v {
+				if k == "__type" || k == "help" {
+					continue
+				}
+				switch item := val.(type) {
+				case string:
+					if s := strings.TrimSpace(item); s != "" {
+						details = append(details, s)
+					}
+				case []any:
+					for _, elem := range item {
+						if s, ok := elem.(string); ok && strings.TrimSpace(s) != "" {
+							details = append(details, strings.TrimSpace(s))
+						}
+					}
+				}
+			}
+			if len(details) > 0 {
+				msg = typ + ": " + strings.Join(details, "; ")
+			} else {
+				msg = typ
+			}
 		} else if data, err := json.Marshal(v); err == nil {
 			msg = string(data)
 		} else {
@@ -143,8 +197,45 @@ func extractCKANError(raw any) string {
 	return truncateText(cleanWhitespace(sanitizeUntrustedText(msg, false)), maxCKANErrorRunes)
 }
 
+// extractCKANHTTPError parses CKAN 4xx JSON error envelopes (e.g. HTTP 400 / 409 Conflict
+// returned on Solr query syntax errors or unsupported sort fields) from HTTPError.BodySnippet
+// so agents receive actionable validation diagnostics instead of opaque outage errors.
+func extractCKANHTTPError(err error) (msg string, isNotFound bool, isAPIError bool) {
+	var httpErr *client.HTTPError
+	if !errors.As(err, &httpErr) || httpErr == nil {
+		return "", false, false
+	}
+	if httpErr.StatusCode == http.StatusNotFound {
+		return "", true, true
+	}
+	if httpErr.StatusCode < 400 || httpErr.StatusCode >= 500 || httpErr.StatusCode == http.StatusTooManyRequests {
+		return "", false, false
+	}
+	if httpErr.BodySnippet != "" {
+		var env struct {
+			Error any `json:"error"`
+		}
+		if json.Unmarshal([]byte(httpErr.BodySnippet), &env) == nil && env.Error != nil {
+			if isCKANNotFoundError(env.Error) {
+				return "", true, true
+			}
+			return extractCKANError(env.Error), false, true
+		}
+		if m := ckanMessageSnippetRx.FindStringSubmatch(httpErr.BodySnippet); len(m) == 2 {
+			if strings.Contains(strings.ToLower(m[1]), "not found") {
+				return "", true, true
+			}
+			return truncateText(cleanWhitespace(sanitizeUntrustedText(m[1], false)), maxCKANErrorRunes), false, true
+		}
+	}
+	if httpErr.StatusCode == http.StatusConflict {
+		return "consulta o criterio de ordenamiento no compatible con este portal (HTTP 409)", false, true
+	}
+	return "", false, false
+}
+
 func normalizeResourceFormat(raw string) string {
-	cleaned := strings.TrimSpace(raw)
+	cleaned := cleanWhitespace(sanitizeUntrustedText(raw, false))
 	cleaned = strings.Trim(cleaned, `"'`)
 	cleaned = strings.TrimLeft(cleaned, ".")
 	cleaned = strings.ToUpper(strings.TrimSpace(cleaned))
@@ -154,18 +245,49 @@ func normalizeResourceFormat(raw string) string {
 	if mapped, ok := formatAliases[cleaned]; ok {
 		return mapped
 	}
+	// Strip MIME parameters if present (e.g. "TEXT/CSV; CHARSET=UTF-8").
+	if idx := strings.IndexByte(cleaned, ';'); idx > 0 {
+		base := strings.TrimSpace(cleaned[:idx])
+		if mapped, ok := formatAliases[base]; ok {
+			return mapped
+		}
+		cleaned = base
+	}
+	if utf8.RuneCountInString(cleaned) > maxFormatRunes {
+		runes := []rune(cleaned)
+		cleaned = strings.TrimSpace(string(runes[:maxFormatRunes]))
+	}
 	return cleaned
 }
 
-func extractTagNames(tags []ckanTag) []string {
+func extractTagNamesLimited(tags []ckanTag, maxTags int) []string {
 	if len(tags) == 0 {
 		return []string{}
 	}
-	out := make([]string, 0, len(tags))
+	seen := make(map[string]struct{}, len(tags))
+	out := make([]string, 0, min(len(tags), max(1, maxTags)))
+	extra := 0
 	for _, t := range tags {
-		if name := truncateText(sanitizeUntrustedText(firstNonEmpty(t.DisplayName, t.Name), false), maxTitleRunes); name != "" {
-			out = append(out, name)
+		name := cleanWhitespace(sanitizeUntrustedText(firstNonEmpty(t.DisplayName, t.Name), false))
+		// Replace pipe separator used in TOON summary cells so tags never split ambiguously.
+		name = strings.ReplaceAll(name, "|", "/")
+		name = truncateText(name, maxTitleRunes)
+		if name == "" {
+			continue
 		}
+		fold := strings.ToLower(name)
+		if _, dup := seen[fold]; dup {
+			continue
+		}
+		seen[fold] = struct{}{}
+		if maxTags > 0 && len(out) >= maxTags {
+			extra++
+			continue
+		}
+		out = append(out, name)
+	}
+	if extra > 0 {
+		out = append(out, fmt.Sprintf("+%d", extra))
 	}
 	return out
 }

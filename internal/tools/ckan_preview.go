@@ -1,16 +1,9 @@
 package tools
 
 import (
-	"bytes"
 	"context"
-	"encoding/csv"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -29,21 +22,21 @@ const (
 	maxPreviewColumns    = 50
 	maxHeaderRunes       = 80
 	maxPreviewQueryRunes = 200
-	previewMaxBytes      = 256 << 10 // 256 KiB cap for direct file previews
+	previewMaxBytes      = 256 << 10 // 256 KiB cap for direct text file previews
 	maxCellRunes         = 200
 )
 
 // PreviewResourceInput defines parameters for previsualizar_recurso.
 type PreviewResourceInput struct {
-	RecursoID string `json:"recurso_id" jsonschema:"UUID del recurso obtenido mediante obtener_conjunto_datos."`
+	RecursoID string `json:"recurso_id" jsonschema:"UUID o identificador global 'portal:recurso_id' obtenido mediante obtener_conjunto_datos."`
 	Portal    string `json:"portal,omitempty" jsonschema:"Identificador opcional del portal de datos abiertos (obtenido con listar_portales). Si se omite, el servidor localiza automáticamente el recurso en todos los portales activos."`
 	Limite    *int   `json:"limite,omitempty" jsonschema:"Número máximo de filas a devolver (default 10, entre 1 y 50)."`
-	Inicio    *int   `json:"inicio,omitempty" jsonschema:"Fila inicial para paginación (default 0, mínimo 0)."`
-	Consulta  string `json:"consulta,omitempty" jsonschema:"Filtro de texto opcional (aplicado únicamente cuando el recurso tiene DataStore CKAN o DKAN 1 activo)."`
+	Inicio    *int   `json:"inicio,omitempty" jsonschema:"Fila inicial para paginación (default 0, entre 0 y 10000)."`
+	Consulta  string `json:"consulta,omitempty" jsonschema:"Filtro de texto opcional (aplicado cuando el recurso tiene DataStore CKAN o DKAN 1 activo)."`
 	Formato   string `json:"formato,omitempty" jsonschema:"Formato de salida: toon (compacto, por defecto), json o markdown."`
 }
 
-// PreviewResourceOutput holds a bounded tabular preview of a CKAN resource.
+// PreviewResourceOutput holds a bounded tabular preview of a CKAN or DKAN resource.
 type PreviewResourceOutput struct {
 	Portal          string     `json:"portal"`
 	Fuente          string     `json:"fuente"`
@@ -76,47 +69,68 @@ type ckanDatastoreField struct {
 }
 
 func (p *DataMXProvider) fetchResourceFromPortal(ctx context.Context, portal CKANPortal, resID string) (ckanResource, bool, error) {
-	if portal.platform() == PlatformDKAN2 {
-		return p.fetchDKAN2Resource(ctx, portal, resID)
-	}
-	params := url.Values{}
-	params.Set("id", resID)
-	showURL := portal.BaseURL + "/api/3/action/resource_show?" + params.Encode()
+	return p.adapterFor(portal).GetResource(ctx, portal, resID)
+}
 
-	var showResp ckanResponse[ckanResource]
-	if _, err := p.httpClient.GetJSONConditional(ctx, showURL, &showResp, func() bool { return showResp.Success }); err != nil {
-		var httpErr *client.HTTPError
-		if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
-			return ckanResource{}, true, nil
-		}
-		return ckanResource{}, false, err
+func (p *DataMXProvider) resolveResourceMetadata(ctx context.Context, rawResID, rawPortal string) (CKANPortal, ckanResource, string) {
+	resID, targetPortal, hasPortal, err := p.resolveScopedIdentifier(rawResID, rawPortal, resourceIDRx, "recurso_id")
+	if err != nil {
+		return CKANPortal{}, ckanResource{}, err.Error()
 	}
-	if !showResp.Success {
-		if isCKANNotFoundError(showResp.Error) {
-			return ckanResource{}, true, nil
+
+	if hasPortal || len(p.portals) == 1 {
+		if !hasPortal {
+			targetPortal = p.portals[0]
 		}
-		return ckanResource{}, false, fmt.Errorf("ckan api error: %s", extractCKANError(showResp.Error))
+		fetched, notFound, fetchErr := p.fetchResourceFromPortal(ctx, targetPortal, resID)
+		if fetchErr != nil {
+			var apiErr *portalAPIError
+			if errors.As(fetchErr, &apiErr) {
+				return CKANPortal{}, ckanResource{}, fmt.Sprintf("la API de %s respondió con error: %s", targetPortal.ID, apiErr.message)
+			}
+			telemetry.CaptureUpstreamError(ctx, targetPortal.platform()+".resource_show", fetchErr)
+			p.logger.Error("resource_show failed", "portal", targetPortal.ID, "platform", targetPortal.platform(), "url", client.RedactURL(resourceErrorEndpoint(targetPortal)), "error", fetchErr)
+			return CKANPortal{}, ckanResource{}, formatHTTPError("consultar metadatos del recurso en "+targetPortal.ID, fetchErr)
+		}
+		if notFound {
+			return CKANPortal{}, ckanResource{}, fmt.Sprintf("no se encontró el recurso %q en %s", resID, targetPortal.ID)
+		}
+		fetched.URL = sanitizeExternalURL(fetched.URL)
+		return targetPortal, fetched, ""
 	}
-	return showResp.Result, false, nil
+
+	resolved := resolveAcrossPortals(ctx, p.portals, p.federatedTimeout, p.federatedConcurrency, func(rCtx context.Context, pt CKANPortal) (ckanResource, bool, error) {
+		return p.fetchResourceFromPortal(rCtx, pt, resID)
+	})
+	if !resolved.found {
+		if resolved.notFoundCount == 0 && len(resolved.upstreamErrs) > 0 {
+			joined := errors.Join(resolved.upstreamErrs...)
+			telemetry.CaptureUpstreamError(ctx, "ckan.federated_resource_show", joined)
+			p.logger.Error("federated resource_show failed across all portals", "resource_id", resID, "error", joined)
+			return CKANPortal{}, ckanResource{}, "no fue posible consultar los portales de datos abiertos para localizar el recurso"
+		}
+		msg := fmt.Sprintf("no se encontró el recurso %q en ninguno de los %d portales consultados", resID, len(p.portals))
+		if len(resolved.upstreamErrs) > 0 {
+			msg += fmt.Sprintf(" (%d portales no estuvieron disponibles)", len(resolved.upstreamErrs))
+		}
+		return CKANPortal{}, ckanResource{}, msg
+	}
+	res := resolved.value
+	res.URL = sanitizeExternalURL(res.URL)
+	return resolved.portal, res, ""
+}
+
+func resourceErrorEndpoint(portal CKANPortal) string {
+	if portal.platform() == PlatformDKAN2 {
+		return portal.BaseURL + "/api/1/metastore/schemas/distribution/items"
+	}
+	return portal.BaseURL + "/api/3/action/resource_show"
 }
 
 func (p *DataMXProvider) handlePreviewResource(ctx context.Context, args PreviewResourceInput) *mcp.CallToolResult {
 	outFmt, err := format.Parse(args.Formato, p.defaultFormat)
 	if err != nil {
 		return toolError(err.Error())
-	}
-
-	targetPortal, hasPortal, err := p.resolveRequestedPortal(args.Portal)
-	if err != nil {
-		return toolError(err.Error())
-	}
-
-	resID := strings.TrimSpace(args.RecursoID)
-	if resID == "" {
-		return toolError("el parámetro recurso_id es obligatorio")
-	}
-	if !resourceIDRx.MatchString(resID) {
-		return toolError("el parámetro recurso_id contiene caracteres no permitidos")
 	}
 
 	limit := defaultPreviewLimit
@@ -130,8 +144,8 @@ func (p *DataMXProvider) handlePreviewResource(ctx context.Context, args Preview
 	start := 0
 	if args.Inicio != nil {
 		start = *args.Inicio
-		if start < 0 {
-			return toolError(fmt.Sprintf("el parámetro inicio debe ser mayor o igual a 0 (recibido: %d)", start))
+		if start < 0 || start > maxPaginationStart {
+			return toolError(fmt.Sprintf("el parámetro inicio debe estar entre 0 y %d (recibido: %d)", maxPaginationStart, start))
 		}
 	}
 
@@ -145,120 +159,61 @@ func (p *DataMXProvider) handlePreviewResource(ctx context.Context, args Preview
 		}
 	}
 
-	// Step 1: Resolve resource metadata from CKAN (never accept arbitrary user URLs).
-	var (
-		resolvedPortal CKANPortal
-		res            ckanResource
-	)
-	if hasPortal || len(p.portals) == 1 {
-		if !hasPortal {
-			targetPortal = p.portals[0]
-		}
-		fetched, notFound, fetchErr := p.fetchResourceFromPortal(ctx, targetPortal, resID)
-		if fetchErr != nil {
-			telemetry.CaptureUpstreamError(ctx, "ckan.resource_show", fetchErr)
-			p.logger.Error("ckan resource_show failed", "portal", targetPortal.ID, "url", client.RedactURL(targetPortal.BaseURL+"/api/3/action/resource_show"), "error", fetchErr)
-			return toolError(formatHTTPError("consultar metadatos del recurso en "+targetPortal.ID, fetchErr))
-		}
-		if notFound {
-			return toolError(fmt.Sprintf("no se encontró el recurso %q en %s", resID, targetPortal.ID))
-		}
-		resolvedPortal = targetPortal
-		res = fetched
-	} else {
-		resolved := resolveAcrossPortals(ctx, p.portals, p.federatedTimeout, p.federatedConcurrency, func(rCtx context.Context, pt CKANPortal) (ckanResource, bool, error) {
-			return p.fetchResourceFromPortal(rCtx, pt, resID)
-		})
-		if !resolved.found {
-			if resolved.notFoundCount == 0 && len(resolved.upstreamErrs) > 0 {
-				joined := errors.Join(resolved.upstreamErrs...)
-				telemetry.CaptureUpstreamError(ctx, "ckan.federated_resource_show", joined)
-				p.logger.Error("federated ckan resource_show failed across all portals", "resource_id", resID, "error", joined)
-				return toolError("no fue posible consultar los portales de datos abiertos para localizar el recurso")
-			}
-			msg := fmt.Sprintf("no se encontró el recurso %q en ninguno de los %d portales consultados", resID, len(p.portals))
-			if len(resolved.upstreamErrs) > 0 {
-				msg += fmt.Sprintf(" (%d portales no estuvieron disponibles)", len(resolved.upstreamErrs))
-			}
-			return toolError(msg)
-		}
-		resolvedPortal = resolved.portal
-		res = resolved.value
+	// Step 1: Resolve resource metadata from the portal (never accept arbitrary user URLs).
+	resolvedPortal, res, errMsg := p.resolveResourceMetadata(ctx, args.RecursoID, args.Portal)
+	if errMsg != "" {
+		return toolError(errMsg)
 	}
 
-	res.URL = sanitizeExternalURL(res.URL)
 	normFmt := normalizeResourceFormat(res.Format)
 	name := truncateText(sanitizeUntrustedText(firstNonEmpty(res.Name, normFmt, res.ID), false), maxTitleRunes)
 
-	// Step 2: Prefer portal DataStore when active/available.
-	switch resolvedPortal.platform() {
-	case PlatformDKAN2:
-		if out, used, errMsg := p.previewFromDKAN2Datastore(ctx, resolvedPortal, res, normFmt, name, limit, start, q); used {
-			if errMsg != "" {
-				return toolError(errMsg)
-			}
+	// Step 2: Prefer portal DataStore when active/available, falling back cleanly to direct
+	// file preview when DataStore fails and a valid download URL is available.
+	adapter := p.adapterFor(resolvedPortal)
+	page, usedDS, dsErr := adapter.QueryDatastore(ctx, resolvedPortal, res, datastoreQuery{
+		Query:  q,
+		Limit:  limit,
+		Offset: start,
+	})
+	if usedDS {
+		if dsErr == nil {
+			out := buildDatastorePreviewOutput(resolvedPortal, res, normFmt, name, limit, start, page)
 			rendered, err := renderPreviewOutput(out, outFmt)
 			if err != nil {
 				return toolError("error interno formateando la vista previa")
 			}
 			return structuredTextResult(rendered, out)
 		}
-	case PlatformDKAN1:
-		if out, used, errMsg := p.previewFromDKAN1Datastore(ctx, resolvedPortal, res, normFmt, name, limit, start, q); used {
-			if errMsg != "" {
-				return toolError(errMsg)
+		if res.URL == "" || !isDirectTabularFormat(normFmt) {
+			var apiErr *portalAPIError
+			if errors.As(dsErr, &apiErr) {
+				return toolError(fmt.Sprintf("el DataStore de %s respondió con error: %s", resolvedPortal.ID, apiErr.message))
 			}
-			rendered, err := renderPreviewOutput(out, outFmt)
-			if err != nil {
-				return toolError("error interno formateando la vista previa")
-			}
-			return structuredTextResult(rendered, out)
+			telemetry.CaptureUpstreamError(ctx, resolvedPortal.platform()+".datastore_preview", dsErr)
+			p.logger.Error("datastore preview failed", "portal", resolvedPortal.ID, "platform", resolvedPortal.platform(), "resource_id", res.ID, "error", dsErr)
+			return toolError(formatHTTPError("consultar el DataStore de "+resolvedPortal.ID, dsErr))
 		}
-	default:
-		if res.DatastoreActive {
-			out, errMsg := p.previewFromDatastore(ctx, resolvedPortal, res, normFmt, name, limit, start, q)
-			if errMsg != "" {
-				return toolError(errMsg)
-			}
-			rendered, err := renderPreviewOutput(out, outFmt)
-			if err != nil {
-				return toolError("error interno formateando la vista previa")
-			}
-			return structuredTextResult(rendered, out)
-		}
+		p.logger.Warn("datastore unavailable; falling back to direct preview", "portal", resolvedPortal.ID, "platform", resolvedPortal.platform(), "resource_id", res.ID, "error", dsErr)
 	}
 
-	// Step 3: Direct SSRF-safe bounded prefix preview for supported text/tabular formats.
+	// Step 3: Direct SSRF-safe bounded preview for supported text/tabular/archive formats.
 	if res.URL == "" {
-		return toolError(fmt.Sprintf("el recurso %q no tiene DataStore activo ni URL HTTP/HTTPS válida de descarga", resID))
+		return toolError(fmt.Sprintf("el recurso %q no tiene DataStore activo ni URL HTTP/HTTPS válida de descarga", res.ID))
 	}
-
-	var out PreviewResourceOutput
-	var errMsg string
-	switch normFmt {
-	case "CSV", "TSV":
-		out, errMsg = p.previewFromCSV(ctx, resolvedPortal, res, normFmt, name, limit, start)
-	case "JSON", "GEOJSON":
-		out, errMsg = p.previewFromJSON(ctx, resolvedPortal, res, normFmt, name, limit, start)
-	default:
+	if !isDirectTabularFormat(normFmt) {
 		if normFmt == "" {
 			normFmt = "desconocido"
 		}
 		return toolError(fmt.Sprintf("el recurso %q (formato %s) no tiene DataStore activo ni soporta vista previa directa; descárgalo en: %s", name, normFmt, res.URL))
 	}
-	if errMsg != "" {
-		return toolError(errMsg)
+
+	parsed, parseErrMsg := p.fetchAndParseTabularFile(ctx, resolvedPortal, res, normFmt, start+limit)
+	if parseErrMsg != "" {
+		return toolError(parseErrMsg)
 	}
 
-	if q != "" {
-		notice := "El filtro 'consulta' se omitió porque este recurso no tiene DataStore activo."
-		if out.Aviso != "" {
-			out.Aviso = out.Aviso + " " + notice
-		} else {
-			out.Aviso = notice
-		}
-	}
-
+	out := buildDirectPreviewOutput(resolvedPortal, res, normFmt, name, limit, start, q, parsed)
 	rendered, err := renderPreviewOutput(out, outFmt)
 	if err != nil {
 		return toolError("error interno formateando la vista previa")
@@ -266,58 +221,31 @@ func (p *DataMXProvider) handlePreviewResource(ctx context.Context, args Preview
 	return structuredTextResult(rendered, out)
 }
 
-func (p *DataMXProvider) previewFromDatastore(ctx context.Context, portal CKANPortal, res ckanResource, normFmt, name string, limit, start int, q string) (PreviewResourceOutput, string) {
-	params := url.Values{}
-	params.Set("resource_id", res.ID)
-	params.Set("limit", strconv.Itoa(limit))
-	params.Set("offset", strconv.Itoa(start))
-	if q != "" {
-		params.Set("q", q)
-	}
-	endpoint := portal.BaseURL + "/api/3/action/datastore_search?" + params.Encode()
-
-	var resp ckanResponse[ckanDatastoreResult]
-	if _, err := p.httpClient.GetJSONConditional(ctx, endpoint, &resp, func() bool { return resp.Success }); err != nil {
-		telemetry.CaptureUpstreamError(ctx, "ckan.datastore_search", err)
-		p.logger.Error("ckan datastore_search failed", "portal", portal.ID, "url", client.RedactURL(endpoint), "error", err)
-		return PreviewResourceOutput{}, formatHTTPError("consultar el DataStore del recurso", err)
-	}
-	if !resp.Success {
-		return PreviewResourceOutput{}, fmt.Sprintf("el DataStore de %s respondió con error: %s", portal.ID, extractCKANError(resp.Error))
-	}
-
-	cols := make([]string, 0, len(resp.Result.Fields))
-	for _, f := range resp.Result.Fields {
-		if f.ID != "" {
-			cols = append(cols, f.ID)
-		}
-	}
-	if len(cols) == 0 && len(resp.Result.Records) > 0 {
-		for k := range resp.Result.Records[0] {
-			cols = append(cols, k)
-		}
-		slices.Sort(cols)
-	}
-	rawColCount := len(cols)
-	cols, colNotice := capAndSanitizeColumns(cols, rawColCount)
-
-	rows := make([][]string, 0, len(resp.Result.Records))
-	for _, rec := range resp.Result.Records {
-		row := make([]string, len(cols))
-		for i, col := range cols {
-			row[i] = sanitizeCell(stringifyValue(rec[col]))
+func buildDatastorePreviewOutput(portal CKANPortal, res ckanResource, normFmt, name string, limit, start int, page datastorePage) PreviewResourceOutput {
+	rawKeys, displayCols, colNotice := capAndSanitizeColumnPairs(page.RawColumns, len(page.RawColumns))
+	rows := make([][]string, 0, len(page.Records))
+	for _, rec := range page.Records {
+		row := make([]string, len(rawKeys))
+		for i, rawKey := range rawKeys {
+			row[i] = sanitizeCell(stringifyValue(rec[rawKey]))
 		}
 		rows = append(rows, row)
 	}
 
-	total := resp.Result.Total
+	total := page.Total
 	shown := len(rows)
 	hasMore := start+shown < total
 	var nextStart *int
-	if hasMore {
+	if hasMore && shown > 0 {
 		n := start + shown
 		nextStart = &n
 	}
+
+	notices := make([]string, 0, len(page.Notices)+1)
+	if colNotice != "" {
+		notices = append(notices, colNotice)
+	}
+	notices = append(notices, page.Notices...)
 
 	return PreviewResourceOutput{
 		Portal:          portal.ID,
@@ -327,7 +255,7 @@ func (p *DataMXProvider) previewFromDatastore(ctx context.Context, portal CKANPo
 		Formato:         normFmt,
 		Origen:          "datastore",
 		URL:             res.URL,
-		Columnas:        cols,
+		Columnas:        displayCols,
 		Filas:           rows,
 		Total:           &total,
 		Inicio:          start,
@@ -335,108 +263,80 @@ func (p *DataMXProvider) previewFromDatastore(ctx context.Context, portal CKANPo
 		Mostradas:       shown,
 		HayMas:          hasMore,
 		SiguienteInicio: nextStart,
-		Aviso:           colNotice,
-	}, ""
+		Aviso:           strings.Join(notices, " "),
+	}
 }
 
-func (p *DataMXProvider) previewFromCSV(ctx context.Context, portal CKANPortal, res ckanResource, normFmt, name string, limit, start int) (PreviewResourceOutput, string) {
-	data, truncated, contentType, err := p.httpClient.FetchPrefix(ctx, res.URL, previewMaxBytes)
-	if err != nil {
-		telemetry.CaptureUpstreamError(ctx, "preview.csv", err)
-		p.logger.Error("direct csv preview failed", "portal", portal.ID, "resource_id", res.ID, "url", client.RedactURL(res.URL), "error", err)
-		return PreviewResourceOutput{}, formatHTTPError("previsualizar el recurso CSV/TSV", err)
-	}
-	if isIncompatibleBinaryContentType(contentType) {
-		return PreviewResourceOutput{}, fmt.Sprintf("el servidor devolvió contenido binario no tabular (%s) para un recurso declarado como %s", cleanContentType(contentType), normFmt)
-	}
+func buildDirectPreviewOutput(portal CKANPortal, res ckanResource, normFmt, name string, limit, start int, ignoredQuery string, parsed tabularFileData) PreviewResourceOutput {
+	notices := make([]string, 0, len(parsed.Notices)+3)
+	notices = append(notices, parsed.Notices...)
 
-	// Strip UTF-8 BOM if present.
-	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
-	// If truncated mid-stream, drop the incomplete trailing line so CSV parsing stays clean.
-	if truncated {
-		if idx := bytes.LastIndexByte(data, '\n'); idx >= 0 {
-			data = data[:idx+1]
+	if len(parsed.RawColumns) == 0 {
+		if ignoredQuery != "" {
+			notices = append(notices, "El filtro 'consulta' se omitió en vista previa directa; usa consultar_datos para filtrar filas.")
 		}
-	}
-
-	delim := detectDelimiter(data, normFmt)
-	reader := csv.NewReader(bytes.NewReader(data))
-	reader.Comma = delim
-	reader.LazyQuotes = true
-	reader.FieldsPerRecord = -1
-
-	header, err := reader.Read()
-	if err != nil {
-		if errors.Is(err, io.EOF) {
-			return PreviewResourceOutput{
-				Portal:        portal.ID,
-				Fuente:        portal.BaseURL,
-				RecursoID:     res.ID,
-				Nombre:        name,
-				Formato:       normFmt,
-				Origen:        "descarga_acotada",
-				URL:           strings.TrimSpace(res.URL),
-				Columnas:      []string{},
-				Filas:         [][]string{},
-				Inicio:        start,
-				Limite:        limit,
-				TruncadoBytes: truncated,
-				Aviso:         "El archivo está vacío.",
-			}, ""
+		return PreviewResourceOutput{
+			Portal:        portal.ID,
+			Fuente:        portal.BaseURL,
+			RecursoID:     res.ID,
+			Nombre:        name,
+			Formato:       normFmt,
+			Origen:        "descarga_acotada",
+			URL:           res.URL,
+			Columnas:      []string{},
+			Filas:         [][]string{},
+			Total:         parsed.TotalKnown,
+			Inicio:        start,
+			Limite:        limit,
+			Mostradas:     0,
+			HayMas:        false,
+			TruncadoBytes: parsed.TruncatedFile,
+			Aviso:         strings.Join(notices, " "),
 		}
-		return PreviewResourceOutput{}, "no fue posible interpretar el contenido CSV/TSV del recurso"
 	}
 
-	rawCols := len(header)
-	cols, colNotice := capAndSanitizeColumns(header, rawCols)
+	_, displayCols, colNotice := capAndSanitizeColumnPairs(parsed.RawColumns, len(parsed.RawColumns))
+	if colNotice != "" {
+		notices = append(notices, colNotice)
+	}
 
-	rows := make([][]string, 0, limit)
-	rowIdx := 0
-	hasMore := false
-	for {
-		rec, err := reader.Read()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			break
-		}
-		if rowIdx < start {
-			rowIdx++
-			continue
-		}
-		if len(rows) >= limit {
-			hasMore = true
-			break
-		}
-		row := make([]string, len(cols))
-		for i := range cols {
-			if i < len(rec) {
-				row[i] = sanitizeCell(rec[i])
+	var slice [][]string
+	if start < len(parsed.Rows) {
+		end := min(start+limit, len(parsed.Rows))
+		slice = parsed.Rows[start:end]
+	} else if parsed.TruncatedFile {
+		notices = append(notices, "El desplazamiento 'inicio' supera las filas contenidas en la ventana de 256 KiB; descarga el archivo completo para filas posteriores.")
+	}
+
+	rows := make([][]string, 0, len(slice))
+	for _, rawRow := range slice {
+		row := make([]string, len(displayCols))
+		for i := range displayCols {
+			if i < len(rawRow) {
+				row[i] = sanitizeCell(rawRow[i])
 			}
 		}
 		rows = append(rows, row)
-		rowIdx++
-	}
-	if truncated {
-		hasMore = true
 	}
 
+	// Only advertise HayMas / SiguienteInicio when more rows can actually be served
+	// (preventing infinite pagination loops when a 256 KiB prefix window reaches EOF).
+	hasMore := false
+	if len(rows) > 0 {
+		if parsed.TotalKnown != nil && start+len(rows) < *parsed.TotalKnown {
+			hasMore = true
+		} else if start+len(rows) < len(parsed.Rows) || parsed.HasMoreInScan {
+			hasMore = true
+		}
+	}
 	var nextStart *int
-	var aviso string
 	if hasMore {
 		n := start + len(rows)
 		nextStart = &n
 	}
-	if truncated {
-		aviso = "Vista previa generada a partir de los primeros 256 KiB del archivo."
-	}
-	if colNotice != "" {
-		if aviso != "" {
-			aviso = aviso + " " + colNotice
-		} else {
-			aviso = colNotice
-		}
+
+	if ignoredQuery != "" {
+		notices = append(notices, "El filtro 'consulta' se omitió porque este recurso no tiene DataStore activo (usa consultar_datos para filtrar archivos directos).")
 	}
 
 	return PreviewResourceOutput{
@@ -447,144 +347,44 @@ func (p *DataMXProvider) previewFromCSV(ctx context.Context, portal CKANPortal, 
 		Formato:         normFmt,
 		Origen:          "descarga_acotada",
 		URL:             res.URL,
-		Columnas:        cols,
+		Columnas:        displayCols,
 		Filas:           rows,
+		Total:           parsed.TotalKnown,
 		Inicio:          start,
 		Limite:          limit,
 		Mostradas:       len(rows),
 		HayMas:          hasMore,
 		SiguienteInicio: nextStart,
-		TruncadoBytes:   truncated,
-		Aviso:           aviso,
-	}, ""
+		TruncadoBytes:   parsed.TruncatedFile,
+		Aviso:           strings.Join(notices, " "),
+	}
 }
 
-func (p *DataMXProvider) previewFromJSON(ctx context.Context, portal CKANPortal, res ckanResource, normFmt, name string, limit, start int) (PreviewResourceOutput, string) {
-	data, truncated, contentType, err := p.httpClient.FetchPrefix(ctx, res.URL, previewMaxBytes)
-	if err != nil {
-		telemetry.CaptureUpstreamError(ctx, "preview.json", err)
-		p.logger.Error("direct json preview failed", "portal", portal.ID, "resource_id", res.ID, "url", client.RedactURL(res.URL), "error", err)
-		return PreviewResourceOutput{}, formatHTTPError("previsualizar el recurso JSON/GeoJSON", err)
-	}
-	if isIncompatibleBinaryContentType(contentType) {
-		return PreviewResourceOutput{}, fmt.Sprintf("el servidor devolvió contenido binario no tabular (%s) para un recurso declarado como %s", cleanContentType(contentType), normFmt)
-	}
-
-	var parsed any
-	if err := json.Unmarshal(data, &parsed); err != nil {
-		if truncated {
-			return PreviewResourceOutput{}, fmt.Sprintf("el archivo %s supera el límite de vista previa directa (256 KiB) y no pudo parsearse parcialmente; descárgalo en: %s", normFmt, res.URL)
-		}
-		return PreviewResourceOutput{}, "la respuesta del recurso no contiene JSON válido"
-	}
-
-	var records []map[string]any
-	switch v := parsed.(type) {
-	case []any:
-		records = extractObjectSlice(v)
-	case map[string]any:
-		if features, ok := v["features"].([]any); ok {
-			// GeoJSON FeatureCollection: flatten feature properties.
-			records = make([]map[string]any, 0, len(features))
-			for _, f := range features {
-				fm, ok := f.(map[string]any)
-				if !ok {
-					continue
-				}
-				if props, ok := fm["properties"].(map[string]any); ok {
-					records = append(records, props)
-				}
-			}
-		} else {
-			records = []map[string]any{v}
-		}
-	default:
-		return PreviewResourceOutput{}, "el JSON del recurso no contiene un arreglo de objetos ni una colección GeoJSON previsualizable"
-	}
-
-	total := len(records)
-	if start >= total {
-		return PreviewResourceOutput{
-			Portal:    portal.ID,
-			Fuente:    portal.BaseURL,
-			RecursoID: res.ID,
-			Nombre:    name,
-			Formato:   normFmt,
-			Origen:    "descarga_acotada",
-			URL:       strings.TrimSpace(res.URL),
-			Columnas:  []string{},
-			Filas:     [][]string{},
-			Total:     &total,
-			Inicio:    start,
-			Limite:    limit,
-			Mostradas: 0,
-			HayMas:    false,
-		}, ""
-	}
-
-	end := min(start+limit, total)
-	slice := records[start:end]
-
-	colSet := make(map[string]struct{})
-	for _, rec := range slice {
-		for k := range rec {
-			colSet[k] = struct{}{}
-		}
-	}
-	cols := make([]string, 0, len(colSet))
-	for k := range colSet {
-		cols = append(cols, k)
-	}
-	slices.Sort(cols)
-	rawColCount := len(cols)
-	cols, colNotice := capAndSanitizeColumns(cols, rawColCount)
-
-	rows := make([][]string, 0, len(slice))
-	for _, rec := range slice {
-		row := make([]string, len(cols))
-		for i, col := range cols {
-			row[i] = sanitizeCell(stringifyValue(rec[col]))
-		}
-		rows = append(rows, row)
-	}
-
-	hasMore := end < total
-	var nextStart *int
-	if hasMore {
-		nextStart = &end
-	}
-
-	return PreviewResourceOutput{
-		Portal:          portal.ID,
-		Fuente:          portal.BaseURL,
-		RecursoID:       res.ID,
-		Nombre:          name,
-		Formato:         normFmt,
-		Origen:          "descarga_acotada",
-		URL:             res.URL,
-		Columnas:        cols,
-		Filas:           rows,
-		Total:           &total,
-		Inicio:          start,
-		Limite:          limit,
-		Mostradas:       len(rows),
-		HayMas:          hasMore,
-		SiguienteInicio: nextStart,
-		Aviso:           colNotice,
-	}, ""
-}
-
-func capAndSanitizeColumns(raw []string, total int) ([]string, string) {
+// capAndSanitizeColumnPairs preserves the exact raw column keys for map lookups while
+// producing sanitized, length-capped, deduplicated display column names so long or
+// whitespace-heavy Spanish headers never result in silent empty cells.
+func capAndSanitizeColumnPairs(raw []string, total int) (rawKeys []string, displayCols []string, notice string) {
 	limit := min(len(raw), maxPreviewColumns)
-	cols := make([]string, limit)
+	rawKeys = make([]string, limit)
+	displayCols = make([]string, limit)
+	seen := make(map[string]int, limit)
+
 	for i := range limit {
-		cols[i] = truncateText(cleanWhitespace(sanitizeUntrustedText(raw[i], false)), maxHeaderRunes)
+		rawKeys[i] = raw[i]
+		name := truncateText(cleanWhitespace(sanitizeUntrustedText(raw[i], false)), maxHeaderRunes)
+		if name == "" {
+			name = fmt.Sprintf("col_%d", i+1)
+		}
+		seen[name]++
+		if count := seen[name]; count > 1 {
+			name = fmt.Sprintf("%s (%d)", name, count)
+		}
+		displayCols[i] = name
 	}
-	var notice string
 	if total > maxPreviewColumns {
 		notice = fmt.Sprintf("Se mostraron %d de %d columnas.", maxPreviewColumns, total)
 	}
-	return cols, notice
+	return rawKeys, displayCols, notice
 }
 
 func sanitizeCell(s string) string {
@@ -637,11 +437,14 @@ func detectDelimiter(data []byte, normFmt string) rune {
 	commas := strings.Count(firstLine, ",")
 	semis := strings.Count(firstLine, ";")
 	tabs := strings.Count(firstLine, "\t")
+	pipes := strings.Count(firstLine, "|")
 	switch {
-	case tabs > commas && tabs > semis:
+	case tabs > commas && tabs > semis && tabs >= pipes:
 		return '\t'
-	case semis > commas:
+	case semis > commas && semis >= pipes:
 		return ';'
+	case pipes > commas && pipes > semis && commas == 0:
+		return '|'
 	default:
 		return ','
 	}
@@ -659,12 +462,20 @@ func stringifyValue(v any) string {
 	case bool:
 		return strconv.FormatBool(x)
 	default:
-		b, err := json.Marshal(x)
+		b, err := summarizeJSONScalar(x)
 		if err != nil {
 			return fmt.Sprintf("%v", x)
 		}
-		return string(b)
+		return b
 	}
+}
+
+func summarizeJSONScalar(x any) (string, error) {
+	b, err := format.MarshalJSONCompact(x)
+	if err != nil {
+		return "", err
+	}
+	return b, nil
 }
 
 func renderPreviewOutput(out PreviewResourceOutput, outFmt format.Format) (string, error) {
@@ -673,13 +484,13 @@ func renderPreviewOutput(out PreviewResourceOutput, outFmt format.Format) (strin
 		return format.MarshalJSON(out)
 	case format.FormatMarkdown:
 		var b strings.Builder
-		fmt.Fprintf(&b, "## Vista previa: %s\n\n", out.Nombre)
+		fmt.Fprintf(&b, "## Vista previa: %s\n\n", format.EscapeMarkdownText(out.Nombre, false))
 		if out.Portal != "" {
 			fmt.Fprintf(&b, "- **Portal:** `%s` (%s)\n", out.Portal, out.Fuente)
 		}
 		fmt.Fprintf(&b, "- **Recurso ID:** `%s`\n", out.RecursoID)
 		if out.Formato != "" {
-			fmt.Fprintf(&b, "- **Formato:** %s\n", out.Formato)
+			fmt.Fprintf(&b, "- **Formato:** %s\n", format.EscapeMarkdownText(out.Formato, false))
 		}
 		fmt.Fprintf(&b, "- **Origen:** %s\n", out.Origen)
 		if out.Total != nil {
@@ -690,7 +501,7 @@ func renderPreviewOutput(out PreviewResourceOutput, outFmt format.Format) (strin
 			fmt.Fprintf(&b, "- **Siguiente página:** `inicio=%d`\n", *out.SiguienteInicio)
 		}
 		if out.Aviso != "" {
-			fmt.Fprintf(&b, "- **Aviso:** %s\n", out.Aviso)
+			fmt.Fprintf(&b, "- **Aviso:** %s\n", format.EscapeMarkdownText(out.Aviso, false))
 		}
 		b.WriteByte('\n')
 

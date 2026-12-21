@@ -93,6 +93,10 @@ func translateDecodeError(err error) string {
 
 func spanishGoType(t string) string {
 	switch {
+	case strings.HasPrefix(t, "map["):
+		return "objeto JSON"
+	case strings.HasPrefix(t, "[]"):
+		return "arreglo"
 	case strings.Contains(t, "int"):
 		return "entero"
 	case strings.Contains(t, "string"):

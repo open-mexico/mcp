@@ -76,8 +76,8 @@ func TestRegisterAndSchemas(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools failed: %v", err)
 	}
-	if len(toolsRes.Tools) != 4 {
-		t.Fatalf("expected 4 tools, got %d", len(toolsRes.Tools))
+	if len(toolsRes.Tools) != 7 {
+		t.Fatalf("expected 7 tools, got %d", len(toolsRes.Tools))
 	}
 	byName := make(map[string]*mcp.Tool, len(toolsRes.Tools))
 	for _, tl := range toolsRes.Tools {
@@ -184,8 +184,8 @@ func TestSearchDatasetsQueryParamsPaginationAndParity(t *testing.T) {
 		"mostrados: 2",
 		"hay_mas: true",
 		"siguiente_inicio: 7",
-		"conjuntos[2]{portal,id,nombre,titulo,organizacion,etiquetas,num_recursos,formatos,actualizado,url,descripcion}:",
-		`datamx,uuid-1,rutas-transporte,Rutas de transporte público,SEMOVI,Movilidad|Educación,"3",CSV|XLS,2026-03-10`,
+		"conjuntos[2]{portal,id,nombre,titulo,organizacion_id,organizacion,etiquetas,num_recursos,formatos,actualizado,url,descripcion}:",
+		`datamx,uuid-1,rutas-transporte,Rutas de transporte público,semovi,SEMOVI,Movilidad|Educación,"3",CSV|XLS,2026-03-10`,
 		"datamx,uuid-2,sin-organizacion,Dataset sin org",
 	} {
 		if !strings.Contains(toonOut, needle) {
@@ -810,8 +810,8 @@ func TestDatasetIDNotesCapAndPreviewColumnAndContentTypeLimits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildPreviewSchema failed: %v", err)
 	}
-	if prop := previewSchema.Properties["recurso_id"]; prop == nil || prop.MaxLength == nil || *prop.MaxLength != maxFilterRunes {
-		t.Fatalf("expected recurso_id maxLength=%d, got %+v", maxFilterRunes, prop)
+	if prop := previewSchema.Properties["recurso_id"]; prop == nil || prop.MaxLength == nil || *prop.MaxLength != maxScopedResourceRunes {
+		t.Fatalf("expected recurso_id maxLength=%d, got %+v", maxScopedResourceRunes, prop)
 	}
 
 	// 6. Verify Title and ToolAnnotations for read-only open-world tools.
@@ -1504,7 +1504,7 @@ func TestFederatedSearchProgressNotificationsAndNativePrimitives(t *testing.T) {
 
 	// 3. Prompts & Completions.
 	promptsList, err := sess.ListPrompts(ctx, nil)
-	if err != nil || len(promptsList.Prompts) != 2 {
+	if err != nil || len(promptsList.Prompts) != 3 {
 		t.Fatalf("unexpected ListPrompts: err=%v list=%+v", err, promptsList)
 	}
 	promptRes, err := sess.GetPrompt(ctx, &mcp.GetPromptParams{
