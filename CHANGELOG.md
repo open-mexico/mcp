@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Public root landing page (`GET /`) with embedded assets (`/app.js`, `/favicon.svg`, `/logo.png`, `/og-image.jpeg`), Open Graph / Twitter `summary_large_image` social metadata, Open México brand palette, AEO/SEO discovery files (`/llms.txt`, `/robots.txt`, `/sitemap.xml`), strict SHA-256 CSP (no `'unsafe-inline'`), gzip compression, LLM installation tabs first (Claude, Cursor, VS Code, Claude Code, Gemini CLI, ChatGPT/HTTP & stdio), Open México overview, dynamic active portals table, `FAQPage`/`HowTo`/`SoftwareApplication`/`Person`/`Organization` JSON-LD with author attribution (`Arturo Ortega`, `@macarthuror`), WCAG-compliant light/dark styling, and progressive WebMCP support (declarative `buscar_conjuntos_datos` form + imperative `document.modelContext` / `navigator.modelContext` tools).
+- Optional `--public-url` CLI flag (`MCP_PUBLIC_URL` env var) with fail-fast URL validation for canonical URLs, sitemap, `llms.txt`, and installation snippets (safe Host/trusted-proxy fallback when unset).
 - Native MCP enhancements (zero new dependencies):
   - `OutputSchema` and typed `StructuredContent` (SEP-2106) across all 4 tools while preserving compact `toon`/`json`/`markdown` `TextContent` (and omitting `StructuredContent` on `IsError: true`).
   - Portable JSON Schema `pattern` constraints on `organizacion`, `id`, and `recurso_id`.

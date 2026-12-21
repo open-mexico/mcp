@@ -70,9 +70,11 @@ A través de una arquitectura modular, el servidor va incorporando progresivamen
 │   │   ├── markdown.go         # Utilidades de renderizado Markdown
 │   │   └── toon.go             # Codificador TOON sin dependencias externas
 │   ├── server/
+│   │   ├── landing.go          # Página raíz (/), /app.js, /favicon.svg, /logo.png, /og-image.jpeg, /llms.txt, /robots.txt, /sitemap.xml
 │   │   ├── middleware.go       # Rate limiter LRU+IPv6/64, TrustedProxies, CORS, concurrencia, headers
 │   │   ├── server.go           # Servidor MCP, Sentry tracing/recovery, hooks multi-proveedor, /healthz, /readyz
-│   │   └── stdio.go            # Transporte stdio con drenado EOF y MaxLineLength acotado
+│   │   ├── stdio.go            # Transporte stdio con drenado EOF y MaxLineLength acotado
+│   │   └── web/                # Assets embebidos: landing.html, landing.css, landing.js, favicon.svg, open-mexico-logo.png, open-mexico-og.jpeg
 │   ├── telemetry/
 │   │   ├── devlog.go           # Escritor JSONL concurrente-seguro para trazas locales de desarrollo
 │   │   └── sentry.go           # Inicialización Sentry, scrubbing de PII y filtrado de errores
@@ -284,8 +286,11 @@ Reemplaza `/ruta/absoluta/a/bin/mcp-mexico` por la ruta real de tu binario compi
 
 ### Despliegue remoto (`http`) y Docker
 
-En modo `http`, el servidor expone únicamente:
+En modo `http`, el servidor expone:
 
+- `GET /`: **página principal pública** (guía de instalación para LLMs, explorador en vivo compatible con **WebMCP**, información de **Open México**, catálogo activo de portales, FAQ y JSON-LD).
+- `GET /app.js`, `GET /favicon.svg`, `GET /logo.png` y `GET /og-image.jpeg`: script diferido, favicon, logo oficial de Open México e imagen social Open Graph embebidos con caché inmutable.
+- `GET /llms.txt`, `GET /robots.txt` y `GET /sitemap.xml`: archivos de descubrimiento para SEO y AEO (*Agentic Browsing*).
 - `POST /mcp` (y `OPTIONS /mcp` si CORS está configurado): **Streamable HTTP stateless**.
 - `GET /healthz`: **liveness** ligero sin dependencias externas.
 - `GET /readyz`: **readiness** verificando el portal principal (`datamx`, o el primero habilitado; cacheado y deduplicado durante `5 s`).
@@ -377,6 +382,7 @@ Consulta `GET /api/3/action/resource_show?id=<recurso_id>` (con auto-resolución
 | `--transport` | `stdio` | Env: `MCP_TRANSPORT`. Transporte MCP: `stdio` o `http`. |
 | `--host` | `""` | Env: `MCP_HOST`. Host/interfaz de escucha en modo `http` (vacío = todas). |
 | `--port` | `8080` | Env: `PORT`. Puerto de escucha en modo `http`. |
+| `--public-url` | `""` | Env: `MCP_PUBLIC_URL`. URL pública base para canonical, sitemap, `llms.txt` y snippets de instalación (vacío = autodetectar de forma segura). |
 | `--format` | `toon` | Env: `MCP_FORMAT`. Formato de salida por defecto: `toon`, `json` o `markdown`. |
 | `--datamx-url` | `https://datamx.io` | Env: `DATAMX_BASE_URL`. Sobrescribe la URL base del portal `datamx` (validada fail-fast). |
 | `--portals` | `""` | Env: `MCP_PORTALS`. IDs de portales de datos abiertos (CKAN/DKAN) a habilitar separados por coma (vacío = los 18 portales). |

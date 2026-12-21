@@ -11,7 +11,7 @@ Open-source instructions for AI coding agents working on **`mcp-mexico`**. Keep 
   - `github.com/modelcontextprotocol/go-sdk v1.9.1`
   - `github.com/google/jsonschema-go v0.4.3`
   - `github.com/getsentry/sentry-go v0.50.1` (opt-in via `SENTRY_DSN` / `--sentry-dsn`)
-- **Transports:** Dual mode — `stdio` (default, local clients, with EOF in-flight response draining and bounded `MaxLineLength`) and stateless Streamable HTTP (`POST /mcp`, `GET /healthz`, `GET /readyz`). `/metrics` and `/debug/pprof/` are intentionally **not** exposed.
+- **Transports:** Dual mode — `stdio` (default, local clients, with EOF in-flight response draining and bounded `MaxLineLength`) and stateless Streamable HTTP (`GET /`, `/app.js`, `/favicon.svg`, `/logo.png`, `/og-image.jpeg`, `/llms.txt`, `/robots.txt`, `/sitemap.xml`, `POST /mcp`, `GET /healthz`, `GET /readyz`). `/metrics` and `/debug/pprof/` are intentionally **not** exposed.
 
 ## Key Commands
 
@@ -64,7 +64,7 @@ make docker-build
 
 ```text
 cmd/mcp-mexico/          CLI flags & fail-fast URL/CIDR validation (config.go), Sentry init, slog->stderr, ReadinessChecks wiring (main.go), tests
-internal/server/         MCP server setup, Sentry HTTP/tool tracing & panic recovery, ResourceCachePolicyProvider/CompletionProvider hooks (server.go), draining stdio (stdio.go), LRU rate limit/CORS/concurrency/headers (middleware.go)
+internal/server/         MCP server setup, embedded landing page & WebMCP/SEO/AEO routes (landing.go, web/), Sentry HTTP/tool tracing & panic recovery, ResourceCachePolicyProvider/CompletionProvider hooks (server.go), draining stdio (stdio.go), LRU rate limit/CORS/concurrency/headers (middleware.go)
 internal/telemetry/      Optional Sentry SDK init, PII/header/query scrubbing, quota-safe upstream error classifier (sentry.go), concurrency-safe JSONL writer for local dev trace logs (devlog.go)
 internal/client/         Reusable HTTP GET client (TLS 1.2+, retries, singleflight coalescing, timeouts, redirect limits, SSRF-safe FetchPrefix, Sentry spans), entry+byte-bounded LRU+TTL cache (cache.go), cache telemetry (telemetry.go)
 internal/format/         Zero-dependency output formatters: toon (default), json, markdown
@@ -101,7 +101,7 @@ Package DAG: `internal/format` → none; `internal/client` → `sentry-go`; `int
   - `/healthz`: `handleHealthz`
 - Keeping `rateLimit` and `originAndCORS` before `sentryHTTP` protects Performance Tracing quota from `429`/`403` floods.
 - `http.Server` sets `ReadHeaderTimeout: 10s`, `ReadTimeout: 15s`, `WriteTimeout`, `IdleTimeout: 60s`, `MaxHeaderBytes: 64 KiB`, `MaxRequestBodyBytes: 1 MiB` (mirrored into `stdio` `MaxLineLength`, clamped against `math.MaxInt`), and `BaseContext` tied to the server lifecycle context.
-- CLI supports `--healthcheck` (exits `0`/`1` against local `/healthz` with zero `stdout` output, used by Docker `HEALTHCHECK`) and 12-Factor env defaults: `PORT`, `MCP_TRANSPORT`, `MCP_HOST`, `MCP_FORMAT`, `MCP_PORTALS`, `MCP_LOG_LEVEL`, `MCP_LOG_FORMAT`, `MCP_QUERY_LOG_FILE`, `MCP_UPSTREAM_LOG_FILE`, `DATAMX_BASE_URL`, `SENTRY_DSN`, `SENTRY_ENVIRONMENT`, `SENTRY_TRACES_SAMPLE_RATE`.
+- CLI supports `--healthcheck` (exits `0`/`1` against local `/healthz` with zero `stdout` output, used by Docker `HEALTHCHECK`) and 12-Factor env defaults: `PORT`, `MCP_TRANSPORT`, `MCP_HOST`, `MCP_PUBLIC_URL`, `MCP_FORMAT`, `MCP_PORTALS`, `MCP_LOG_LEVEL`, `MCP_LOG_FORMAT`, `MCP_QUERY_LOG_FILE`, `MCP_UPSTREAM_LOG_FILE`, `DATAMX_BASE_URL`, `SENTRY_DSN`, `SENTRY_ENVIRONMENT`, `SENTRY_TRACES_SAMPLE_RATE`.
 - `ipRateLimiter` uses IPv6 `/64` bucketing and O(1) LRU eviction (never global fail-closed lockout). Only trust `X-Forwarded-For` when the immediate TCP peer matches `--trusted-proxies`.
 - `GET /readyz` caches and coalesces upstream probes (`ReadinessCheck` and/or `ReadinessChecks`) for `5s` (`ReadinessCacheTTL`) to prevent DDoS amplification.
 - Any `http.ResponseWriter` wrapper around `/mcp` must implement `http.Flusher`, `Unwrap() http.ResponseWriter`, intercept `Write([]byte)` to track `wroteHeader`, and guard `WriteHeader` against duplicate calls.
