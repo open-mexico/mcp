@@ -47,6 +47,7 @@ build:
 dev:
 	@echo "Starting $(APP_NAME) in local dev mode (race detector, transport=$(DEV_TRANSPORT), log=$(DEV_LOG_LEVEL))..."
 	@if [ "$(DEV_TRANSPORT)" = "http" ]; then \
+		echo "  Landing page : http://$(DEV_HOST):$(PORT)/"; \
 		echo "  MCP endpoint : http://$(DEV_HOST):$(PORT)/mcp"; \
 		echo "  Liveness     : http://$(DEV_HOST):$(PORT)/healthz"; \
 		echo "  Readiness    : http://$(DEV_HOST):$(PORT)/readyz"; \

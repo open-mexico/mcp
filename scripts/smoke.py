@@ -161,19 +161,29 @@ def check_stdio(binary: str, mock_url: str) -> None:
     print(f"stdio smoke OK: 5 JSON-RPC frames, {len(EXPECTED_TOOLS)} tools (outputSchema + structuredContent), resources, prompts verified; stderr bytes={len(err)}")
 
 
+def http_request_raw(
+    url: str,
+    method: str = "GET",
+    data: dict[str, object] | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    body = json.dumps(data).encode("utf-8") if data is not None else None
+    req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, {k.lower(): v for k, v in exc.headers.items()}, exc.read()
+
+
 def http_request(
     url: str,
     method: str = "GET",
     data: dict[str, object] | None = None,
     headers: dict[str, str] | None = None,
 ) -> tuple[int, dict[str, str], str]:
-    body = json.dumps(data).encode("utf-8") if data is not None else None
-    req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
-    try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read().decode("utf-8")
-    except urllib.error.HTTPError as exc:
-        return exc.code, {k.lower(): v for k, v in exc.headers.items()}, exc.read().decode("utf-8")
+    status, resp_headers, raw = http_request_raw(url, method=method, data=data, headers=headers)
+    return status, resp_headers, raw.decode("utf-8")
 
 
 def check_http(binary: str, mock_url: str) -> None:
@@ -204,6 +214,30 @@ def check_http(binary: str, mock_url: str) -> None:
 
         status, _, body = http_request(f"{base}/readyz")
         assert status == 200 and '"ready"' in body, f"/readyz failed: {status} {body}"
+
+        # Verify root landing page (SEO/AEO/WebMCP/author) and companion discovery assets.
+        status, headers, body = http_request(f"{base}/")
+        assert status == 200, f"GET / failed: {status}"
+        assert "text/html" in headers.get("content-type", ""), f"GET / bad content-type: {headers}"
+        assert "unsafe-inline" not in headers.get("content-security-policy", ""), f"GET / CSP allows unsafe-inline: {headers}"
+        for needle in ("Arturo Ortega", "@macarthuror", "Open México", 'toolname="buscar_conjuntos_datos"', "application/ld+json", 'property="og:image"', 'name="twitter:card" content="summary_large_image"'):
+            assert needle in body, f"GET / missing {needle!r}"
+
+        for asset_path, expected_ct in (
+            ("/llms.txt", "text/markdown"),
+            ("/robots.txt", "text/plain"),
+            ("/sitemap.xml", "application/xml"),
+            ("/app.js", "text/javascript"),
+            ("/favicon.svg", "image/svg+xml"),
+            ("/logo.png", "image/png"),
+            ("/og-image.jpeg", "image/jpeg"),
+        ):
+            a_status, a_headers, a_body = http_request_raw(f"{base}{asset_path}")
+            assert a_status == 200 and len(a_body) > 0, f"GET {asset_path} failed: {a_status}"
+            assert expected_ct in a_headers.get("content-type", ""), f"GET {asset_path} unexpected ct: {a_headers}"
+
+        m_status, _, _ = http_request(f"{base}/metrics")
+        assert m_status == 404, f"GET /metrics expected 404, got {m_status}"
 
         hc_proc = subprocess.run(
             [binary, "--healthcheck", "--host=127.0.0.1", f"--port={port}"],
