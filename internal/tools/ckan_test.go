@@ -803,8 +803,8 @@ func TestDatasetIDNotesCapAndPreviewColumnAndContentTypeLimits(t *testing.T) {
 	if prop := searchSchema.Properties["orden"]; prop == nil || prop.MaxLength == nil || *prop.MaxLength != maxSortRunes {
 		t.Fatalf("expected orden maxLength=%d, got %+v", maxSortRunes, prop)
 	}
-	if prop := searchSchema.Properties["portal"]; prop == nil || len(prop.Enum) != 18 {
-		t.Fatalf("expected portal enum with 18 portals, got %+v", prop)
+	if prop := searchSchema.Properties["portal"]; prop == nil || len(prop.Enum) != 20 {
+		t.Fatalf("expected portal enum with 20 portals, got %+v", prop)
 	}
 	previewSchema, err := buildPreviewSchema(format.FormatTOON, DefaultPortals())
 	if err != nil {
@@ -864,12 +864,12 @@ func initTestSentry(t *testing.T) *mockSentryTransport {
 
 func TestDefaultPortalsCatalog(t *testing.T) {
 	portals := DefaultPortals()
-	if len(portals) != 18 {
-		t.Fatalf("expected 18 default portals, got %d", len(portals))
+	if len(portals) != 20 {
+		t.Fatalf("expected 20 default portals, got %d", len(portals))
 	}
 
 	seen := make(map[string]struct{}, len(portals))
-	var foundJalisco, foundSonora, foundNL, foundPuebla, foundPueblaCap, foundZapopan bool
+	var foundJalisco, foundSonora, foundNL, foundPuebla, foundPueblaCap, foundZapopan, foundSedatu, foundSiegCDMX bool
 	for _, p := range portals {
 		if _, dup := seen[p.ID]; dup {
 			t.Fatalf("duplicate portal id %q", p.ID)
@@ -916,9 +916,19 @@ func TestDefaultPortalsCatalog(t *testing.T) {
 			if p.platform() != PlatformDKAN1 || p.healthEndpoint() != defaultDKAN1HealthPath {
 				t.Fatalf("unexpected zapopan portal: %+v", p)
 			}
+		case "sedatu":
+			foundSedatu = true
+			if p.BaseURL != "https://ide.sedatu.gob.mx" || p.platform() != PlatformGeoNode2 || p.healthEndpoint() != defaultGeoNode2HealthPath {
+				t.Fatalf("unexpected sedatu portal: %+v", p)
+			}
+		case "sieg_cdmx":
+			foundSiegCDMX = true
+			if p.BaseURL != "https://sieg.cdmx.gob.mx" || p.platform() != PlatformGeoNode1 || p.healthEndpoint() != defaultGeoNode1HealthPath {
+				t.Fatalf("unexpected sieg_cdmx portal: %+v", p)
+			}
 		}
 	}
-	if !foundJalisco || !foundSonora || !foundNL || !foundPuebla || !foundPueblaCap || !foundZapopan {
+	if !foundJalisco || !foundSonora || !foundNL || !foundPuebla || !foundPueblaCap || !foundZapopan || !foundSedatu || !foundSiegCDMX {
 		t.Fatalf("missing expected portals in default catalog")
 	}
 
@@ -953,7 +963,7 @@ func TestListPortalsFormats(t *testing.T) {
 		t.Fatalf("TOON list failed: %s", firstText(t, resTOON))
 	}
 	toonText := firstText(t, resTOON)
-	for _, needle := range []string{"total: 18", "portales[18]{id,nombre,plataforma,ambito,entidad,url,descripcion}:", "datamx,", "imss,", "jalisco,", "sonora,", "puebla,", "puebla_capital,", "zapopan,"} {
+	for _, needle := range []string{"total: 20", "portales[20]{id,nombre,plataforma,ambito,entidad,url,descripcion}:", "datamx,", "imss,", "jalisco,", "sonora,", "puebla,", "puebla_capital,", "zapopan,", "sedatu,", "sieg_cdmx,"} {
 		if !strings.Contains(toonText, needle) {
 			t.Errorf("TOON list missing %q:\n%s", needle, toonText)
 		}
@@ -967,8 +977,8 @@ func TestListPortalsFormats(t *testing.T) {
 	if err := json.Unmarshal([]byte(firstText(t, resJSON)), &out); err != nil {
 		t.Fatalf("invalid JSON list output: %v", err)
 	}
-	if out.Total != 18 || len(out.Portales) != 18 {
-		t.Fatalf("expected 18 portals in JSON, got total=%d len=%d", out.Total, len(out.Portales))
+	if out.Total != 20 || len(out.Portales) != 20 {
+		t.Fatalf("expected 20 portals in JSON, got total=%d len=%d", out.Total, len(out.Portales))
 	}
 
 	resMD := provider.handleListPortals(context.Background(), ListPortalsInput{Formato: "markdown"})
@@ -976,7 +986,7 @@ func TestListPortalsFormats(t *testing.T) {
 		t.Fatalf("Markdown list failed: %s", firstText(t, resMD))
 	}
 	mdText := firstText(t, resMD)
-	if !strings.Contains(mdText, "## Portales de datos abiertos disponibles (18)") || !strings.Contains(mdText, "| datamx |") || !strings.Contains(mdText, "| zapopan |") {
+	if !strings.Contains(mdText, "## Portales de datos abiertos disponibles (20)") || !strings.Contains(mdText, "| datamx |") || !strings.Contains(mdText, "| zapopan |") || !strings.Contains(mdText, "| sedatu |") || !strings.Contains(mdText, "| sieg_cdmx |") {
 		t.Fatalf("unexpected Markdown list output:\n%s", mdText)
 	}
 }

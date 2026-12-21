@@ -73,7 +73,7 @@ type OrganizationSummary struct {
 }
 
 // catalogAdapter abstracts platform-specific open-data portal APIs (CKAN v3, DKAN 2, DKAN 1,
-// and future platforms such as Socrata or ArcGIS Hub) behind one uniform contract.
+// GeoNode v2, GeoNode v1, and future platforms such as Socrata or ArcGIS Hub) behind one uniform contract.
 type catalogAdapter interface {
 	Platform() string
 	Search(ctx context.Context, portal CKANPortal, params searchParams) (int, []DatasetSummary, *SearchFacets, error)
@@ -89,6 +89,10 @@ func (p *DataMXProvider) adapterFor(portal CKANPortal) catalogAdapter {
 		return p.dkan2
 	case PlatformDKAN1:
 		return p.dkan1
+	case PlatformGeoNode2:
+		return p.geonode2
+	case PlatformGeoNode1:
+		return p.geonode1
 	default:
 		return p.ckan
 	}

@@ -107,9 +107,11 @@ type DataMXProvider struct {
 	federatedConcurrency int
 	logger               *slog.Logger
 
-	ckan  *ckanAdapter
-	dkan2 *dkan2Adapter
-	dkan1 *dkan1Adapter
+	ckan     *ckanAdapter
+	dkan2    *dkan2Adapter
+	dkan1    *dkan1Adapter
+	geonode2 *geonode2Adapter
+	geonode1 *geonode1Adapter
 }
 
 // CKANProvider aliases DataMXProvider to reflect its federated multi-portal scope.
@@ -187,6 +189,8 @@ func NewCKANProvider(httpClient *client.Client, portals []CKANPortal, opts CKANO
 	prov.ckan = &ckanAdapter{p: prov}
 	prov.dkan2 = &dkan2Adapter{p: prov}
 	prov.dkan1 = newDKAN1Adapter(prov)
+	prov.geonode2 = &geonode2Adapter{p: prov}
+	prov.geonode1 = &geonode1Adapter{p: prov}
 	return prov
 }
 

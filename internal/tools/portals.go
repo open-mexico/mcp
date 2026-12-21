@@ -15,6 +15,8 @@ const (
 	defaultHealthPath           = "/api/3/action/status_show"
 	defaultDKAN2HealthPath      = "/api/1/search?page=1&page-size=1"
 	defaultDKAN1HealthPath      = "/api/3/action/package_list"
+	defaultGeoNode2HealthPath   = "/api/v2/datasets/?page=1&page_size=1"
+	defaultGeoNode1HealthPath   = "/api/layers/?limit=1"
 	maxPortalIDRunes            = 64
 
 	// PlatformCKAN identifies a standard CKAN v3 open-data portal.
@@ -23,9 +25,13 @@ const (
 	PlatformDKAN2 = "dkan2"
 	// PlatformDKAN1 identifies a legacy DKAN 1.x (Drupal 7) open-data portal.
 	PlatformDKAN1 = "dkan1"
+	// PlatformGeoNode2 identifies a GeoNode 4.x (REST API v2) geospatial open-data portal.
+	PlatformGeoNode2 = "geonode2"
+	// PlatformGeoNode1 identifies a GeoNode 2.x/3.x (Tastypie API v1) geospatial open-data portal.
+	PlatformGeoNode1 = "geonode1"
 )
 
-// CKANPortal describes a verified Mexican open-data portal (CKAN v3 or DKAN).
+// CKANPortal describes a verified Mexican open-data portal (CKAN v3, DKAN, or GeoNode).
 type CKANPortal struct {
 	ID          string `json:"id"`
 	Nombre      string `json:"nombre"`
@@ -43,6 +49,10 @@ func (p CKANPortal) platform() string {
 		return PlatformDKAN2
 	case PlatformDKAN1:
 		return PlatformDKAN1
+	case PlatformGeoNode2:
+		return PlatformGeoNode2
+	case PlatformGeoNode1:
+		return PlatformGeoNode1
 	default:
 		return PlatformCKAN
 	}
@@ -57,6 +67,10 @@ func (p CKANPortal) healthEndpoint() string {
 		return defaultDKAN2HealthPath
 	case PlatformDKAN1:
 		return defaultDKAN1HealthPath
+	case PlatformGeoNode2:
+		return defaultGeoNode2HealthPath
+	case PlatformGeoNode1:
+		return defaultGeoNode1HealthPath
 	default:
 		return defaultHealthPath
 	}
@@ -226,9 +240,27 @@ var defaultPortalsCatalog = []CKANPortal{
 		BaseURL:     "https://datos.zapopan.gob.mx",
 		Descripcion: "Portal oficial de datos abiertos del Municipio de Zapopan, Jalisco (DKAN 1).",
 	},
+	{
+		ID:          "sedatu",
+		Nombre:      "IDE SEDATU — Infraestructura de Datos Espaciales",
+		Plataforma:  PlatformGeoNode2,
+		Ambito:      "federal",
+		Entidad:     "Nacional",
+		BaseURL:     "https://ide.sedatu.gob.mx",
+		Descripcion: "Infraestructura de Datos Espaciales de la Secretaría de Desarrollo Agrario, Territorial y Urbano (GeoNode v2).",
+	},
+	{
+		ID:          "sieg_cdmx",
+		Nombre:      "SIEG CDMX — Sistema de Información Estadística y Geográfica",
+		Plataforma:  PlatformGeoNode1,
+		Ambito:      "estatal",
+		Entidad:     "Ciudad de México",
+		BaseURL:     "https://sieg.cdmx.gob.mx",
+		Descripcion: "Sistema de Información Estadística y Geográfica de la Ciudad de México (GeoNode v1).",
+	},
 }
 
-// DefaultPortals returns a defensive copy of the 18 verified Mexican open-data portals (15 CKAN v3 + 3 DKAN).
+// DefaultPortals returns a defensive copy of the 20 verified Mexican open-data portals (15 CKAN v3 + 3 DKAN + 2 GeoNode).
 func DefaultPortals() []CKANPortal {
 	out := make([]CKANPortal, len(defaultPortalsCatalog))
 	copy(out, defaultPortalsCatalog)

@@ -1153,6 +1153,10 @@ func datasetErrorEndpoint(portal CKANPortal) string {
 	switch portal.platform() {
 	case PlatformDKAN2:
 		return portal.BaseURL + "/api/1/metastore/schemas/dataset/items"
+	case PlatformGeoNode2:
+		return portal.BaseURL + "/api/v2/datasets"
+	case PlatformGeoNode1:
+		return portal.BaseURL + "/api/layers"
 	default:
 		return portal.BaseURL + "/api/3/action/package_show"
 	}

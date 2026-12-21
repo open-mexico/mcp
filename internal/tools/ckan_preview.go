@@ -121,10 +121,16 @@ func (p *DataMXProvider) resolveResourceMetadata(ctx context.Context, rawResID, 
 }
 
 func resourceErrorEndpoint(portal CKANPortal) string {
-	if portal.platform() == PlatformDKAN2 {
+	switch portal.platform() {
+	case PlatformDKAN2:
 		return portal.BaseURL + "/api/1/metastore/schemas/distribution/items"
+	case PlatformGeoNode2:
+		return portal.BaseURL + "/api/v2/datasets"
+	case PlatformGeoNode1:
+		return portal.BaseURL + "/api/layers"
+	default:
+		return portal.BaseURL + "/api/3/action/resource_show"
 	}
-	return portal.BaseURL + "/api/3/action/resource_show"
 }
 
 func (p *DataMXProvider) handlePreviewResource(ctx context.Context, args PreviewResourceInput) *mcp.CallToolResult {
