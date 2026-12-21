@@ -518,3 +518,41 @@ func TestLandingTemplateValidatorRejectsFormatterCorruption(t *testing.T) {
 		})
 	}
 }
+
+func TestLandingPlatformCountsDistinguishSpecializedAPIs(t *testing.T) {
+	portals := append(samplePortals(),
+		PortalSummary{ID: "ciga_unam", Name: "CIGA UNAM", Platform: "arcgishub", Scope: "academico", Entity: "UNAM", BaseURL: "https://ciga-coronavirus-mexico-ciga-unam.hub.arcgis.com"},
+		PortalSummary{ID: "gema", Name: "GEMA", Platform: "wfs", Scope: "federal", Entity: "Nacional", BaseURL: "https://gema.conahcyt.mx"},
+		PortalSummary{ID: "datamexico", Name: "Data México", Platform: "tesseract", Scope: "federal", Entity: "Nacional", BaseURL: "https://www.economia.gob.mx/apidatamexico/tesseract"},
+	)
+	srv, err := New(Config{
+		Name:      "mcp-mexico",
+		Version:   "v1.3.0",
+		PublicURL: "https://mcp.openmexico.example",
+		Portals:   portals,
+	})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	h := srv.HTTPHandler()
+
+	recHTML := httptest.NewRecorder()
+	h.ServeHTTP(recHTML, httptest.NewRequest(http.MethodGet, "/", nil))
+	if recHTML.Code != http.StatusOK {
+		t.Fatalf("GET / status=%d", recHTML.Code)
+	}
+	htmlBody := recHTML.Body.String()
+	if !strings.Contains(htmlBody, "1 portales CKAN v3, 1 DKAN, 1 GeoNode y 3 APIs abiertas especializadas") {
+		t.Fatalf("expected specialized API count separated from CKAN in HTML, got snippet: %s", htmlBody)
+	}
+
+	recLLMs := httptest.NewRecorder()
+	h.ServeHTTP(recLLMs, httptest.NewRequest(http.MethodGet, "/llms.txt", nil))
+	if recLLMs.Code != http.StatusOK {
+		t.Fatalf("GET /llms.txt status=%d", recLLMs.Code)
+	}
+	llmsBody := recLLMs.Body.String()
+	if !strings.Contains(llmsBody, "6 portales verificados (1 CKAN v3 + 1 DKAN + 1 GeoNode + 3 APIs especializadas)") {
+		t.Fatalf("expected specialized API breakdown in /llms.txt, got:\n%s", llmsBody)
+	}
+}

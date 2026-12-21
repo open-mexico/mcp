@@ -41,24 +41,25 @@ type portalGroup struct {
 }
 
 type landingViewData struct {
-	BaseURL      string
-	IsHTTPS      bool
-	MCPEndpoint  string
-	Version      string
-	PortalCount  int
-	CKANCount    int
-	DKANCount    int
-	GeoNodeCount int
-	Portals      []PortalSummary
-	PortalGroups []portalGroup
-	FAQs         []landingFAQ
-	JSONLD       template.JS
-	CSSHash      string
-	ThemeHash    string
-	AssetHash    string
-	FaviconHash  string
-	LogoHash     string
-	OGImageHash  string
+	BaseURL       string
+	IsHTTPS       bool
+	MCPEndpoint   string
+	Version       string
+	PortalCount   int
+	CKANCount     int
+	DKANCount     int
+	GeoNodeCount  int
+	OtherAPICount int
+	Portals       []PortalSummary
+	PortalGroups  []portalGroup
+	FAQs          []landingFAQ
+	JSONLD        template.JS
+	CSSHash       string
+	ThemeHash     string
+	AssetHash     string
+	FaviconHash   string
+	LogoHash      string
+	OGImageHash   string
 }
 
 type sitemapURLSet struct {
@@ -298,19 +299,21 @@ func (s *Server) groupedPortals() []portalGroup {
 	return out
 }
 
-func (s *Server) portalPlatformCounts() (total, ckan, dkan, geonode int) {
+func (s *Server) portalPlatformCounts() (total, ckan, dkan, geonode, otherAPI int) {
 	total = len(s.portals)
 	for _, p := range s.portals {
 		switch strings.ToLower(strings.TrimSpace(p.Platform)) {
+		case "", "ckan":
+			ckan++
 		case "dkan1", "dkan2":
 			dkan++
 		case "geonode1", "geonode2":
 			geonode++
 		default:
-			ckan++
+			otherAPI++
 		}
 	}
-	return total, ckan, dkan, geonode
+	return total, ckan, dkan, geonode, otherAPI
 }
 
 func (s *Server) resolvePublicBaseURL(r *http.Request) string {
@@ -582,28 +585,29 @@ func (s *Server) getOrBuildLandingAssets(baseURL string) (cachedLandingAssets, e
 
 func (s *Server) renderLandingAssets(baseURL string) (cachedLandingAssets, error) {
 	mcpEndpoint := baseURL + "/mcp"
-	total, ckanCount, dkanCount, geonodeCount := s.portalPlatformCounts()
+	total, ckanCount, dkanCount, geonodeCount, otherAPICount := s.portalPlatformCounts()
 	faqs := s.landingFAQs(mcpEndpoint)
 
 	data := landingViewData{
-		BaseURL:      baseURL,
-		IsHTTPS:      strings.HasPrefix(baseURL, "https://"),
-		MCPEndpoint:  mcpEndpoint,
-		Version:      s.version,
-		PortalCount:  total,
-		CKANCount:    ckanCount,
-		DKANCount:    dkanCount,
-		GeoNodeCount: geonodeCount,
-		Portals:      s.portals,
-		PortalGroups: s.groupedPortals(),
-		FAQs:         faqs,
-		JSONLD:       buildLandingJSONLD(baseURL, mcpEndpoint, s.version, total, faqs),
-		CSSHash:      landingCSSHash,
-		ThemeHash:    themeJSHash,
-		AssetHash:    landingJSHash,
-		FaviconHash:  faviconHash,
-		LogoHash:     logoHash,
-		OGImageHash:  ogImageHash,
+		BaseURL:       baseURL,
+		IsHTTPS:       strings.HasPrefix(baseURL, "https://"),
+		MCPEndpoint:   mcpEndpoint,
+		Version:       s.version,
+		PortalCount:   total,
+		CKANCount:     ckanCount,
+		DKANCount:     dkanCount,
+		GeoNodeCount:  geonodeCount,
+		OtherAPICount: otherAPICount,
+		Portals:       s.portals,
+		PortalGroups:  s.groupedPortals(),
+		FAQs:          faqs,
+		JSONLD:        buildLandingJSONLD(baseURL, mcpEndpoint, s.version, total, faqs),
+		CSSHash:       landingCSSHash,
+		ThemeHash:     themeJSHash,
+		AssetHash:     landingJSHash,
+		FaviconHash:   faviconHash,
+		LogoHash:      logoHash,
+		OGImageHash:   ogImageHash,
 	}
 
 	var htmlBuf bytes.Buffer
@@ -611,7 +615,7 @@ func (s *Server) renderLandingAssets(baseURL string) (cachedLandingAssets, error
 		return cachedLandingAssets{}, fmt.Errorf("render landing html: %w", err)
 	}
 
-	llmsRaw := s.buildLLMsTxtBytes(baseURL, mcpEndpoint, total, ckanCount, dkanCount, geonodeCount)
+	llmsRaw := s.buildLLMsTxtBytes(baseURL, mcpEndpoint, total, ckanCount, dkanCount, geonodeCount, otherAPICount)
 	robotsRaw := []byte(fmt.Sprintf("User-agent: *\nAllow: /\nDisallow: /mcp\nDisallow: /healthz\nDisallow: /readyz\n\nSitemap: %s/sitemap.xml\n", baseURL))
 
 	doc := sitemapURLSet{
@@ -638,14 +642,18 @@ func (s *Server) renderLandingAssets(baseURL string) (cachedLandingAssets, error
 	}, nil
 }
 
-func (s *Server) buildLLMsTxtBytes(baseURL, mcpEndpoint string, total, ckanCount, dkanCount, geonodeCount int) []byte {
+func (s *Server) buildLLMsTxtBytes(baseURL, mcpEndpoint string, total, ckanCount, dkanCount, geonodeCount, otherAPICount int) []byte {
 	var b strings.Builder
 	b.WriteString("# mcp-mexico — Servidor MCP de Datos Abiertos de México\n\n")
 	fmt.Fprintf(&b, "> Servidor Model Context Protocol (MCP) unificado y de código abierto (MIT) hecho por **Open México** (autor: %s %s, %s) para consultar todos los datos abiertos publicados en México desde un solo punto.\n\n", authorName, authorHandle, authorGitHubURL)
 	fmt.Fprintf(&b, "- **Endpoint MCP (Streamable HTTP stateless):** %s\n", mcpEndpoint)
 	b.WriteString("- **Protocolos soportados:** MCP `2025-03-26`, `2025-11-25` y `2026-07-28` (`server/discover` sessionless)\n")
 	fmt.Fprintf(&b, "- **Versión:** %s\n", s.version)
-	fmt.Fprintf(&b, "- **Catálogo activo:** %d portales verificados (%d CKAN v3 + %d DKAN + %d GeoNode), en expansión continua\n", total, ckanCount, dkanCount, geonodeCount)
+	if otherAPICount > 0 {
+		fmt.Fprintf(&b, "- **Catálogo activo:** %d portales verificados (%d CKAN v3 + %d DKAN + %d GeoNode + %d APIs especializadas), en expansión continua\n", total, ckanCount, dkanCount, geonodeCount, otherAPICount)
+	} else {
+		fmt.Fprintf(&b, "- **Catálogo activo:** %d portales verificados (%d CKAN v3 + %d DKAN + %d GeoNode), en expansión continua\n", total, ckanCount, dkanCount, geonodeCount)
+	}
 	fmt.Fprintf(&b, "- **Repositorio:** %s\n\n", repoGitHubURL)
 
 	b.WriteString("## Instalación rápida en LLMs\n\n")

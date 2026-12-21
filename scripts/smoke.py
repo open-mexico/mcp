@@ -154,10 +154,11 @@ def check_stdio(binary: str, mock_url: str) -> None:
 
     assert_tools_payload(by_id[2]["result"]["tools"], "stdio")
     list_text = by_id[3]["result"]["content"][0]["text"]
-    assert "total: 20" in list_text, f"stdio listar_portales expected 20 portals, got: {list_text!r}"
-    assert "sedatu," in list_text and "sieg_cdmx," in list_text, f"stdio listar_portales missing GeoNode portals: {list_text!r}"
+    assert "total: 27" in list_text, f"stdio listar_portales expected 27 portals, got: {list_text!r}"
+    for expected_portal in ("datos_gob_mx,", "sedatu,", "sieg_cdmx,", "monterrey_ide,", "ciga_unam,", "gema,", "datamexico,", "sei_puebla,", "sped_puebla,"):
+        assert expected_portal in list_text, f"stdio listar_portales missing {expected_portal}: {list_text!r}"
     list_sc = by_id[3]["result"].get("structuredContent") or {}
-    assert list_sc.get("total") == 20, f"stdio listar_portales missing structuredContent.total=20: {list_sc!r}"
+    assert list_sc.get("total") == 27, f"stdio listar_portales missing structuredContent.total=27: {list_sc!r}"
     resources = by_id[4]["result"].get("resources") or []
     assert any(r.get("uri") == "mexico://portales" for r in resources), f"stdio missing mexico://portales: {resources}"
     prompts = by_id[5]["result"].get("prompts") or []
