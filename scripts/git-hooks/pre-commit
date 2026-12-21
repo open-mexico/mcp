@@ -1,0 +1,41 @@
+#!/usr/bin/env sh
+# Lightweight automatic Git pre-commit guard for mcp-mexico.
+# Enable once per clone via: make install-hooks
+set -eu
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+# 1. Block accidental .env or local trace log commits.
+forbidden="$(git diff --cached --name-only | grep -E '(^|/)\.env(\..+)?$|^logs/' || true)"
+if [ -n "$forbidden" ]; then
+	echo "pre-commit: refusing commit containing sensitive or local log files:" >&2
+	echo "$forbidden" >&2
+	exit 1
+fi
+
+# 2. Reject formatter-corrupted Go templates or accidental .html re-introduction in web/.
+if ls internal/server/web/*.html >/dev/null 2>&1; then
+	echo "pre-commit: rename Go templates under internal/server/web/ to .gohtml so HTML formatters do not corrupt them." >&2
+	exit 1
+fi
+if grep -En '\{ \{|\} \}| style="|<style' internal/server/web/*.gohtml >&2; then
+	echo "pre-commit: broken Go template delimiters or inline style detected in internal/server/web/*.gohtml" >&2
+	exit 1
+fi
+
+# 3. Verify staged Go files are formatted with gofmt.
+staged_go="$(git diff --cached --name-only --diff-filter=ACMR | grep '\.go$' || true)"
+if [ -n "$staged_go" ]; then
+	unformatted="$(echo "$staged_go" | xargs gofmt -l)"
+	if [ -n "$unformatted" ]; then
+		echo "pre-commit: unformatted Go files (run 'gofmt -w'):" >&2
+		echo "$unformatted" >&2
+		exit 1
+	fi
+fi
+
+# 4. When landing or server assets are touched, run the fast landing unit tests (<1s).
+if git diff --cached --name-only | grep -Eq '^internal/server/'; then
+	go test ./internal/server -run 'TestLanding(PageSEOAEOWebMCPAndStrictCSP|CompanionEndpointsAndGzipAnd404Preservation|TemplateValidator)'
+fi

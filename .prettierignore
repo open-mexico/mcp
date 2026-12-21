@@ -1,0 +1,4 @@
+# Go HTML templates contain {{...}} actions that HTML/JS/CSS formatters corrupt
+*.gohtml
+*.tmpl
+internal/server/web/*.html

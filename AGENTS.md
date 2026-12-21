@@ -11,7 +11,7 @@ Open-source instructions for AI coding agents working on **`mcp-mexico`**. Keep 
   - `github.com/modelcontextprotocol/go-sdk v1.9.1`
   - `github.com/google/jsonschema-go v0.4.3`
   - `github.com/getsentry/sentry-go v0.50.1` (opt-in via `SENTRY_DSN` / `--sentry-dsn`)
-- **Transports:** Dual mode — `stdio` (default, local clients, with EOF in-flight response draining and bounded `MaxLineLength`) and stateless Streamable HTTP (`GET /`, `/app.js`, `/favicon.svg`, `/logo.png`, `/og-image.jpeg`, `/llms.txt` (`/llm.txt` → `301`), `/robots.txt`, `/sitemap.xml`, `POST /mcp`, `GET /healthz`, `GET /readyz`). `/metrics` and `/debug/pprof/` are intentionally **not** exposed.
+- **Transports:** Dual mode — `stdio` (default, local clients, with EOF in-flight response draining and bounded `MaxLineLength`) and stateless Streamable HTTP (`GET /`, `/styles.css`, `/theme.js`, `/app.js`, `/favicon.svg`, `/logo.png`, `/og-image.jpeg`, `/llms.txt` (`/llm.txt` → `301`), `/robots.txt`, `/sitemap.xml`, `POST /mcp`, `GET /healthz`, `GET /readyz`). `/metrics` and `/debug/pprof/` are intentionally **not** exposed.
 
 ## Key Commands
 

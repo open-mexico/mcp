@@ -9,6 +9,9 @@ coverage.out
 .env
 .env.*
 .DS_Store
+.idea/
+.vscode/
+.prettierignore
 scripts/
 AGENTS.md
 README.md

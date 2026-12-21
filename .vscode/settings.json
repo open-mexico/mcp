@@ -1,0 +1,13 @@
+{
+  "files.associations": {
+    "*.gohtml": "gotmpl"
+  },
+  "[gotmpl]": {
+    "editor.formatOnSave": false,
+    "editor.defaultFormatter": null
+  },
+  "[gohtml]": {
+    "editor.formatOnSave": false,
+    "editor.defaultFormatter": null
+  }
+}

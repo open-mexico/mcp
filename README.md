@@ -156,13 +156,13 @@ El objetivo central de **`mcp-mexico`** es permitir **consultar todos los datos 
 │   │   └── toon.go             # Codificador TOON sin dependencias externas
 │   ├── server/
 │   │   ├── http.go             # Router Streamable HTTP, deadline de lectura del body, protección Host/rebinding y apagado con drenado
-│   │   ├── landing.go          # Página raíz (/) memoizada + gzip, /app.js, /favicon.svg, /logo.png, /og-image.jpeg, /llms.txt, /robots.txt, /sitemap.xml
+│   │   ├── landing.go          # Página raíz (/) memoizada + gzip, /styles.css, /theme.js, /app.js, /favicon.svg, /logo.png, /og-image.jpeg, /llms.txt, /robots.txt, /sitemap.xml
 │   │   ├── middleware.go       # Rate limiter LRU+IPv6/64, TrustedProxies multi-XFF, CORS/Origin, concurrencia, headers
 │   │   ├── observability.go    # Spans Sentry de baja cardinalidad, recuperación de panics y trazas JSONL por método MCP
 │   │   ├── readiness.go        # Endpoints /healthz y /readyz con caché/coalescing de 5s y contexto desacoplado
 │   │   ├── server.go           # Configuración del servidor MCP, capabilities explícitas y hooks multi-proveedor
 │   │   ├── stdio.go            # Transporte stdio con drenado EOF y MaxLineLength acotado
-│   │   └── web/                # Assets embebidos: landing.html, landing.css, landing.js, favicon.svg, open-mexico-logo.png, open-mexico-og.jpeg
+│   │   └── web/                # Assets embebidos: landing.gohtml, landing.css, theme.js, landing.js, favicon.svg, open-mexico-logo.png, open-mexico-og.jpeg
 │   ├── telemetry/
 │   │   ├── devlog.go           # Escritor JSONL concurrente-seguro (0600 + rotación de 64 MiB) para trazas locales
 │   │   └── sentry.go           # Inicialización Sentry, scrubbing recursivo de PII y clasificador multi-error
@@ -278,7 +278,7 @@ curl http://localhost:8080/readyz    # {"name":"mcp-mexico","status":"ready","ve
 ```
 
 > [!NOTE]
-> **Rutas HTTP expuestas:** `GET /` (landing + explorador WebMCP + JSON-LD), `GET /app.js`, `/favicon.svg`, `/logo.png`, `/og-image.jpeg`, `GET /llms.txt` (`/llm.txt` → `301`), `/robots.txt`, `/sitemap.xml`, `POST /mcp` (Streamable HTTP stateless), `GET /healthz` y `GET /readyz`.
+> **Rutas HTTP expuestas:** `GET /` (landing + explorador WebMCP + JSON-LD), `GET /styles.css`, `GET /theme.js`, `GET /app.js`, `/favicon.svg`, `/logo.png`, `/og-image.jpeg`, `GET /llms.txt` (`/llm.txt` → `301`), `/robots.txt`, `/sitemap.xml`, `POST /mcp` (Streamable HTTP stateless), `GET /healthz` y `GET /readyz`.
 >
 > **Seguridad:** No se incluye autenticación HTTP integrada; en despliegues públicos coloca el servidor detrás de un reverse proxy (Caddy, Nginx, Traefik o Cloudflare) con TLS y control de acceso.
 

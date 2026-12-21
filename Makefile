@@ -19,7 +19,7 @@ GOPATH_BIN       := $(shell go env GOPATH)/bin
 STATICCHECK_VER  ?= v0.8.2
 GOVULNCHECK_VER  ?= v1.11.0
 
-.PHONY: help build dev dev-mock dev-inspect run-stdio run-http smoke check lint vuln precommit test vet tidy docker-build clean
+.PHONY: help build dev dev-mock dev-inspect run-stdio run-http smoke check lint vuln precommit install-hooks test vet tidy docker-build clean
 
 help:
 	@echo "mcp-mexico development & verification commands:"
@@ -33,6 +33,7 @@ help:
 	@echo "  make lint         Run go vet, gofmt, staticcheck, golangci-lint (if installed), and Python syntax check"
 	@echo "  make vuln         Run mandatory govulncheck vulnerability scan against dependencies & stdlib"
 	@echo "  make precommit    Run full pre-commit gate (staging hygiene, tidy -diff, lint, vuln, test -race, smoke)"
+	@echo "  make install-hooks Configure Git to run scripts/git-hooks/pre-commit automatically on commit"
 	@echo "  make build        Build stripped binary to ./$(BIN_PATH)"
 	@echo "  make run-stdio    Run server in stdio mode"
 	@echo "  make run-http     Run server in HTTP mode on PORT=$(PORT)"
@@ -151,6 +152,15 @@ lint: vet
 		echo "==> Running golangci-lint..."; \
 		"$(GOPATH_BIN)/golangci-lint" run ./...; \
 	fi
+	@echo "==> Checking Go HTML templates integrity..."
+	@if ls internal/server/web/*.html >/dev/null 2>&1; then \
+		echo "Found .html file in internal/server/web/; use .gohtml to protect Go templates from HTML formatters."; \
+		exit 1; \
+	fi
+	@if grep -En '\{ \{|\} \}| style="|<style' internal/server/web/*.gohtml; then \
+		echo "Broken Go template delimiters or inline style detected in internal/server/web/*.gohtml"; \
+		exit 1; \
+	fi
 	@echo "==> Checking Python scripts syntax..."
 	@python3 -B -m py_compile scripts/smoke.py
 
@@ -186,6 +196,11 @@ precommit:
 	@echo "==> [6/6] Running build & deterministic E2E smoke test (stdio + HTTP)..."
 	$(MAKE) smoke
 	@echo "✅ precommit passed: safe to commit."
+
+install-hooks:
+	chmod +x scripts/git-hooks/pre-commit
+	git config core.hooksPath scripts/git-hooks
+	@echo "✅ Git hooks installed (core.hooksPath = scripts/git-hooks)."
 
 test:
 	go test -race -v ./...

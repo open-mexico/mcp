@@ -17,4 +17,5 @@ logs/
 # Archivos de SO e IDEs
 .DS_Store
 .idea/
-.vscode/
+.vscode/*
+!.vscode/settings.json

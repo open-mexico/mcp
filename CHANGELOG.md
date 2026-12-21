@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Hardened root landing template and CSP against IDE HTML/JS/CSS formatters and reverse-proxy/CDN HTML minifiers: renamed `landing.html` to `landing.gohtml`, extracted styles and synchronous theme initialization into immutable precompressed `GET /styles.css` and `GET /theme.js` endpoints under `style-src 'self'; script-src 'self'` (eliminating inline `<style>`/`<script>` SHA-256 hashes), added fail-fast template validation at startup, workspace editor protections (`.vscode/settings.json`, `.prettierignore`), and an automatic Git pre-commit guard (`make install-hooks`).
+
 ### Added
 - GeoNode v2 (`geonode2`) and GeoNode v1 (`geonode1`) catalog adapters (`internal/tools/geonode.go`, `internal/tools/geonode_test.go`) expanding the active catalog from 18 to 20 verified Mexican open-data portals by adding `sedatu` (`https://ide.sedatu.gob.mx`, GeoNode API v2) and `sieg_cdmx` (`https://sieg.cdmx.gob.mx`, GeoNode API v1 / Tastypie), including synthesized WFS `CSV` and `GEOJSON` resources (`<pk>-csv`, `<pk>-geojson`) for direct tabular preview/query/profiling and dynamic GeoNode counts on the landing page and `/llms.txt`.
 - Three new read-only discovery and analytical MCP tools (`toon`, `json`, `markdown` + `OutputSchema` / `StructuredContent` SEP-2106, zero external dependencies):
