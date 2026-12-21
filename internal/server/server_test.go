@@ -1118,3 +1118,97 @@ func TestCapabilitiesAndSecondaryMethodPanicRecovery(t *testing.T) {
 		t.Fatalf("expected structured logs for secondary MCP methods, got:\n%s", logBuf.String())
 	}
 }
+
+type stubMultiProvider struct {
+	values      []string
+	cachePrefix string
+	cacheTTLMs  int
+}
+
+func (p stubMultiProvider) Register(*mcp.Server) error { return nil }
+
+func (p stubMultiProvider) Complete(_ context.Context, _ *mcp.CompleteRequest) (*mcp.CompleteResult, error) {
+	return &mcp.CompleteResult{
+		Completion: mcp.CompletionResultDetails{
+			Values: p.values,
+			Total:  len(p.values),
+		},
+	}, nil
+}
+
+func (p stubMultiProvider) ResourceCacheTTLMs(uri string) (int, bool) {
+	if p.cachePrefix != "" && strings.HasPrefix(uri, p.cachePrefix) {
+		return p.cacheTTLMs, true
+	}
+	return 0, false
+}
+
+func TestMultiProviderCachePolicyAndCompletionMerging(t *testing.T) {
+	p1 := stubMultiProvider{values: []string{"cdmx", "jalisco"}, cachePrefix: "mexico://conjunto/", cacheTTLMs: 60_000}
+	p2 := stubMultiProvider{values: []string{"jalisco", "inegi"}, cachePrefix: "mexico://inegi/", cacheTTLMs: 120_000}
+
+	srv, err := New(Config{
+		Name:      "mcp-mexico",
+		Version:   "test",
+		Providers: []ToolProvider{p1, p2},
+	})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+
+	// Verify ResourceCachePolicyProvider delegation.
+	if ttl, ok := srv.cachePolicyProviders[0].ResourceCacheTTLMs("mexico://conjunto/cdmx/1"); !ok || ttl != 60_000 {
+		t.Fatalf("expected p1 TTL 60000, got (%d, %v)", ttl, ok)
+	}
+	if ttl, ok := srv.cachePolicyProviders[1].ResourceCacheTTLMs("mexico://inegi/indicador"); !ok || ttl != 120_000 {
+		t.Fatalf("expected p2 TTL 120000, got (%d, %v)", ttl, ok)
+	}
+
+	// Verify handleCompletion merges and deduplicates across providers.
+	merged, err := srv.handleCompletion(context.Background(), &mcp.CompleteRequest{
+		Params: &mcp.CompleteParams{Argument: mcp.CompleteParamsArgument{Name: "portal", Value: ""}},
+	})
+	if err != nil {
+		t.Fatalf("handleCompletion failed: %v", err)
+	}
+	want := []string{"cdmx", "jalisco", "inegi"}
+	if len(merged.Completion.Values) != len(want) || merged.Completion.Total != len(want) || merged.Completion.HasMore {
+		t.Fatalf("unexpected merged completion: %+v", merged.Completion)
+	}
+	for i, w := range want {
+		if merged.Completion.Values[i] != w {
+			t.Fatalf("merged[%d] = %q, want %q", i, merged.Completion.Values[i], w)
+		}
+	}
+
+	// Verify SetCacheable applies custom policy TTL via HTTP 2026-07-28 resources/read.
+	srv.MCPServer().AddResourceTemplate(&mcp.ResourceTemplate{
+		URITemplate: "mexico://inegi/{id}",
+		Name:        "inegi_item",
+		MIMEType:    "application/json",
+	}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		return &mcp.ReadResourceResult{
+			Contents: []*mcp.ResourceContents{{URI: req.Params.URI, MIMEType: "application/json", Text: "{}"}},
+		}, nil
+	})
+	handler := srv.HTTPHandler()
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(
+		`{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"uri":"mexico://inegi/123"}}`,
+	))
+	req.Host = "127.0.0.1:8080"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("MCP-Protocol-Version", "2026-07-28")
+	req.Header.Set("Mcp-Method", "resources/read")
+	req.Header.Set("Mcp-Name", "mexico://inegi/123")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for resources/read, got %d: %s", rec.Code, rec.Body.String())
+	}
+	frame := parseMCPResponseBody(t, rec.Body.String(), rec.Header().Get("Content-Type"))
+	result, _ := frame["result"].(map[string]any)
+	if ttl, ok := result["ttlMs"].(float64); !ok || int(ttl) != 120_000 {
+		t.Fatalf("expected custom ttlMs=120000 from ResourceCachePolicyProvider, got %#v", result)
+	}
+}

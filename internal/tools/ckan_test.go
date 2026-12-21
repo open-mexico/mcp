@@ -1523,4 +1523,35 @@ func TestFederatedSearchProgressNotificationsAndNativePrimitives(t *testing.T) {
 	if err != nil || len(compUnknown.Completion.Values) != 0 {
 		t.Fatalf("expected empty completion for unknown arg, err=%v res=%+v", err, compUnknown)
 	}
+
+	// Foreign provider prompt/resource refs must return empty completions (multi-provider isolation).
+	compForeignPrompt, err := provider.Complete(ctx, &mcp.CompleteRequest{
+		Params: &mcp.CompleteParams{
+			Ref:      &mcp.CompleteReference{Type: "ref/prompt", Name: "otro_proveedor_prompt"},
+			Argument: mcp.CompleteParamsArgument{Name: "portal", Value: "cd"},
+		},
+	})
+	if err != nil || len(compForeignPrompt.Completion.Values) != 0 {
+		t.Fatalf("expected empty completion for foreign prompt ref, err=%v res=%+v", err, compForeignPrompt)
+	}
+	compForeignRes, err := provider.Complete(ctx, &mcp.CompleteRequest{
+		Params: &mcp.CompleteParams{
+			Ref:      &mcp.CompleteReference{Type: "ref/resource", URI: "mexico://inegi/{id}"},
+			Argument: mcp.CompleteParamsArgument{Name: "formato", Value: "to"},
+		},
+	})
+	if err != nil || len(compForeignRes.Completion.Values) != 0 {
+		t.Fatalf("expected empty completion for foreign resource ref, err=%v res=%+v", err, compForeignRes)
+	}
+
+	// Verify ResourceCacheTTLMs policy owned by CKAN provider.
+	if ttl, ok := provider.ResourceCacheTTLMs("mexico://conjunto/datamx/aire-p1"); !ok || ttl != ckanDatasetResourceCacheTTLMs {
+		t.Fatalf("expected dataset cache TTL %d, got (%d, %v)", ckanDatasetResourceCacheTTLMs, ttl, ok)
+	}
+	if ttl, ok := provider.ResourceCacheTTLMs(PortalsCatalogResourceURI); !ok || ttl != ckanStaticResourceCacheTTLMs {
+		t.Fatalf("expected static catalog cache TTL %d, got (%d, %v)", ckanStaticResourceCacheTTLMs, ttl, ok)
+	}
+	if ttl, ok := provider.ResourceCacheTTLMs("mexico://inegi/indicador"); ok || ttl != 0 {
+		t.Fatalf("expected unmatched foreign URI to return (0, false), got (%d, %v)", ttl, ok)
+	}
 }

@@ -24,7 +24,25 @@ const (
 
 	maxCompletionValues      = 100
 	maxCompletionPrefixRunes = 64
+
+	ckanStaticResourceCacheTTLMs  = 300_000 // 5 minutes for portal catalog/metadata
+	ckanDatasetResourceCacheTTLMs = 60_000  // 1 minute for dynamic dataset resources
+
+	promptExplorarTema   = "explorar_tema_datos_abiertos"
+	promptAuditarDataset = "auditar_conjunto_datos"
 )
+
+// ResourceCacheTTLMs reports custom MCP Cacheable TTLs (in milliseconds) for CKAN resource URIs.
+func (p *DataMXProvider) ResourceCacheTTLMs(uri string) (int, bool) {
+	lower := strings.ToLower(strings.TrimSpace(uri))
+	if strings.HasPrefix(lower, "mexico://conjunto/") {
+		return ckanDatasetResourceCacheTTLMs, true
+	}
+	if lower == PortalsCatalogResourceURI || strings.HasPrefix(lower, "mexico://portal/") {
+		return ckanStaticResourceCacheTTLMs, true
+	}
+	return 0, false
+}
 
 func (p *DataMXProvider) registerResourcesAndPrompts(s *mcp.Server) {
 	audience := []mcp.Role{"user", "assistant"}
@@ -282,6 +300,9 @@ func (p *DataMXProvider) Complete(_ context.Context, req *mcp.CompleteRequest) (
 	if req == nil || req.Params == nil {
 		return empty, nil
 	}
+	if !isCKANCompletionRef(req.Params.Ref) {
+		return empty, nil
+	}
 	prefix := strings.ToLower(strings.TrimSpace(truncateText(sanitizeUntrustedText(req.Params.Argument.Value, false), maxCompletionPrefixRunes)))
 	// Strip ellipsis added by truncateText if the raw value exceeded maxCompletionPrefixRunes.
 	prefix = strings.TrimSuffix(prefix, "...")
@@ -315,6 +336,28 @@ func (p *DataMXProvider) Complete(_ context.Context, req *mcp.CompleteRequest) (
 			HasMore: hasMore,
 		},
 	}, nil
+}
+
+func isCKANCompletionRef(ref *mcp.CompleteReference) bool {
+	if ref == nil {
+		return true
+	}
+	switch ref.Type {
+	case "":
+		return true
+	case "ref/prompt":
+		return ref.Name == "" || ref.Name == promptExplorarTema || ref.Name == promptAuditarDataset
+	case "ref/resource":
+		uri := strings.ToLower(strings.TrimSpace(ref.URI))
+		return uri == "" ||
+			uri == PortalsCatalogResourceURI ||
+			uri == strings.ToLower(PortalDetailURITemplate) ||
+			uri == strings.ToLower(DatasetDetailURITemplate) ||
+			strings.HasPrefix(uri, "mexico://portal/") ||
+			strings.HasPrefix(uri, "mexico://conjunto/")
+	default:
+		return false
+	}
 }
 
 func jsonResourceResult(uri, text string) *mcp.ReadResourceResult {
