@@ -51,35 +51,47 @@ A través de una arquitectura modular, el servidor va incorporando progresivamen
 
 ```text
 .
+├── .github/
+│   ├── dependabot.yml          # Actualizaciones semanales (gomod, github-actions, docker)
+│   └── workflows/
+│       └── ci.yml              # CI: formato, tidy -diff, lint, govulncheck, tests -race, smoke y Docker
 ├── cmd/
 │   └── mcp-mexico/
-│       ├── main.go             # Punto de entrada, flags CLI, validación fail-fast, Sentry, señales
-│       └── main_test.go        # Pruebas unitarias de configuración y flags
+│       ├── config.go           # Flags CLI, variables 12-Factor y validación fail-fast
+│       ├── main.go             # Punto de entrada, Sentry, JSONL dev logs, ReadinessChecks, señales
+│       └── main_test.go        # Pruebas unitarias de configuración, flags y --healthcheck
 ├── internal/
 │   ├── client/
 │   │   ├── cache.go            # Caché LRU + TTL acotada por entradas y presupuesto de bytes
-│   │   ├── http.go             # Cliente HTTP resiliente (TLS 1.2+, SSRF, reintentos, spans Sentry)
-│   │   └── telemetry.go        # Rastreador de cache hits/misses por contexto
+│   │   ├── http.go             # Cliente HTTP resiliente (TLS 1.2+, SSRF, singleflight, reintentos, Sentry)
+│   │   └── telemetry.go        # Rastreador de cache hits/misses y request_id por contexto
 │   ├── format/
 │   │   ├── format.go           # Selección y validación de toon | json | markdown
 │   │   ├── markdown.go         # Utilidades de renderizado Markdown
 │   │   └── toon.go             # Codificador TOON sin dependencias externas
 │   ├── server/
-│   │   ├── observability.go    # Rate limiter LRU+IPv6/64, TrustedProxies, CORS, concurrencia, headers
-│   │   ├── server.go           # Servidor MCP, Sentry tracing/recovery, cancelación HTTP, /healthz, /readyz
+│   │   ├── middleware.go       # Rate limiter LRU+IPv6/64, TrustedProxies, CORS, concurrencia, headers
+│   │   ├── server.go           # Servidor MCP, Sentry tracing/recovery, hooks multi-proveedor, /healthz, /readyz
 │   │   └── stdio.go            # Transporte stdio con drenado EOF y MaxLineLength acotado
 │   ├── telemetry/
-│   │   ├── sentry.go           # Inicialización Sentry, scrubbing de PII y filtrado de errores
-│   │   └── sentry_test.go      # Pruebas con transporte Sentry mock
+│   │   ├── devlog.go           # Escritor JSONL concurrente-seguro para trazas locales de desarrollo
+│   │   └── sentry.go           # Inicialización Sentry, scrubbing de PII y filtrado de errores
 │   └── tools/
+│       ├── mcp_helpers.go      # Registro genérico registerTool[In,Out], schemas, anotaciones, progreso y errores
+│       ├── sanitize.go         # Sanitización Unicode/URL anti-prompt-injection y utilidades de formato
 │       ├── portals.go          # Catálogo de los 15 portales CKAN v3 y renderizado de listar_portales
-│       ├── datamx.go           # Búsqueda/detalle CKAN federado y single-portal, validación, progreso y StructuredContent
-│       ├── datamx_preview.go   # Vista previa acotada con auto-resolución multi-portal (DataStore/CSV/TSV/JSON/GeoJSON)
-│       └── mcp_features.go     # Recursos (mexico://...), plantillas URI, prompts guiados y autocompletado (Complete)
+│       ├── ckan_models.go      # Estructuras JSON CKAN, flexSize, aliases de formato y errores CKAN
+│       ├── ckan_render.go      # Renderizado TOON / JSON / Markdown para búsqueda y detalle
+│       ├── ckan_provider.go    # Proveedor federado CKAN, validación Solr y resolución multi-portal
+│       ├── ckan_preview.go     # Vista previa acotada (DataStore/CSV/TSV/JSON/GeoJSON)
+│       └── ckan_resources.go   # Recursos (mexico://...), prompts, Complete por Ref y política de caché
+├── scripts/
+│   └── smoke.py                # Smoke test offline (stdio + HTTP 2025-11-25/2026-07-28 + --serve mock)
 ├── .dockerignore
+├── .golangci.yml               # Configuración de linters estáticos
 ├── Dockerfile                  # Build multi-stage (distroless non-root + go mod verify)
 ├── LICENSE                     # Licencia MIT
-├── Makefile                    # Targets de build, dev, smoke, check y Docker
+├── Makefile                    # Targets de build, dev, smoke, check, lint, vuln, precommit y Docker
 └── go.mod
 ```
 
@@ -200,8 +212,15 @@ make dev-mock
 # Smoke test determinista offline (stdio + http + 2025-11-25 + 2026-07-28 + --healthcheck + Origin 403)
 make smoke
 
-# Gate completo de calidad (gofmt, go vet, go mod verify, staticcheck/govulncheck, go test -race)
+# Gate completo de calidad (gofmt, go vet, go mod verify, staticcheck/golangci-lint/govulncheck si están instalados, go test -race)
 make check
+
+# Gate estricto previo a commit (higiene git, go mod tidy -diff, lint, govulncheck obligatorio, go test -race y smoke E2E)
+make precommit
+
+# Sub-gates individuales de lint y escaneo de vulnerabilidades en dependencias
+make lint
+make vuln
 
 # Abrir MCP Inspector interactivo (requiere Node.js / npx)
 make dev-inspect
@@ -395,7 +414,7 @@ Las contribuciones de la comunidad son bienvenidas. Para mantener el repositorio
 
 1. **Revisa las guías:** lee [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md) y el [Código de Conducta](CODE_OF_CONDUCT.md) antes de abrir un pull request.
 2. **Respeta las convenciones de idioma:** código Go, identificadores, comentarios, logs (`slog`) y commits en **inglés**; nombres/descripciones de herramientas MCP, salidas al LLM y `README.md` en **español**.
-3. **Ejecuta el gate de verificación:** asegúrate de que `make check` y `make smoke` pasen sin errores antes de enviar cambios.
+3. **Ejecuta el gate de verificación:** asegúrate de que `make precommit` (incluye `govulncheck`, linters, `go test -race` y `make smoke`) pase sin errores antes de hacer commit o abrir un pull request.
 4. **Registra cambios visibles:** actualiza [CHANGELOG.md](CHANGELOG.md) bajo `[Unreleased]`.
 
 ### Cómo agregar una nueva fuente de datos

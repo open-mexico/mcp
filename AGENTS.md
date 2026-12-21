@@ -6,7 +6,7 @@ Open-source instructions for AI coding agents working on **`mcp-mexico`**. Keep 
 
 - **Purpose:** Single, continuously expanding Go MCP (Model Context Protocol) server designed to let LLMs and AI agents discover and query **all public open data published in Mexico from one unified server**. New Mexican open-data portals and public APIs (federal, state, municipal, autonomous bodies, academic, and statistical sources beyond CKAN) are added incrementally via modular `ToolProvider`s; the current active catalog integrates 15 verified Mexican CKAN v3 portals (`datamx.io`, IMSS, CDMX, Nuevo León, Jalisco, SLP, Sonora, Veracruz, Xalapa, Coahuila, Quintana Roo, CentroGeo, UNISON, etc.) via federated search and automatic multi-portal resolution.
 - **Module:** `github.com/open-mexico/mcp-mexico`
-- **Language:** Go `1.27` (MIT license)
+- **Language:** Go `1.27.5+` (MIT license)
 - **Direct Dependencies (minimal, zero web frameworks):**
   - `github.com/modelcontextprotocol/go-sdk v1.9.1`
   - `github.com/google/jsonschema-go v0.4.3`
@@ -32,8 +32,15 @@ make dev-mock
 # Run deterministic offline smoke test (stdio + http + 2025-11-25 + 2026-07-28 + --healthcheck + Origin 403)
 make smoke
 
-# Full quality gate (gofmt, go vet, go mod verify, staticcheck/govulncheck if installed, go test -race -covermode=atomic)
+# Full quality gate (gofmt, go vet, go mod verify, staticcheck/golangci-lint/govulncheck if installed, go test -race -covermode=atomic)
 make check
+
+# Strict pre-commit gate (staging hygiene, go mod verify, go mod tidy -diff, lint, mandatory govulncheck, go test -race, smoke)
+make precommit
+
+# Individual lint and vulnerability scan targets
+make lint
+make vuln
 
 # Run locally (uses `go run ./cmd/mcp-mexico ...`)
 make run-stdio          # go run ./cmd/mcp-mexico --transport=stdio
@@ -56,12 +63,13 @@ make docker-build
 ## Architecture & Package Boundaries
 
 ```text
-cmd/mcp-mexico/          CLI flag parsing (main.go), fail-fast URL/CIDR validation, Sentry init, slog->stderr, wiring, tests
-internal/server/         MCP server setup, Sentry HTTP/tool tracing & panic recovery, draining stdio (stdio.go), LRU rate limit/CORS/concurrency/headers (observability.go)
+cmd/mcp-mexico/          CLI flags & fail-fast URL/CIDR validation (config.go), Sentry init, slog->stderr, ReadinessChecks wiring (main.go), tests
+internal/server/         MCP server setup, Sentry HTTP/tool tracing & panic recovery, ResourceCachePolicyProvider/CompletionProvider hooks (server.go), draining stdio (stdio.go), LRU rate limit/CORS/concurrency/headers (middleware.go)
 internal/telemetry/      Optional Sentry SDK init, PII/header/query scrubbing, quota-safe upstream error classifier (sentry.go), concurrency-safe JSONL writer for local dev trace logs (devlog.go)
-internal/client/         Reusable HTTP GET client (TLS 1.2+, retries, timeouts, redirect limits, SSRF-safe FetchPrefix, Sentry spans), entry+byte-bounded LRU+TTL cache (cache.go), cache telemetry (telemetry.go)
+internal/client/         Reusable HTTP GET client (TLS 1.2+, retries, singleflight coalescing, timeouts, redirect limits, SSRF-safe FetchPrefix, Sentry spans), entry+byte-bounded LRU+TTL cache (cache.go), cache telemetry (telemetry.go)
 internal/format/         Zero-dependency output formatters: toon (default), json, markdown
-internal/tools/          Open-data providers (portals.go catalog, datamx.go federated/single CKAN search & detail, datamx_preview.go multi-portal preview) with Unicode/URL sanitization and strict validation
+internal/tools/          Shared MCP helpers (mcp_helpers.go), Unicode/URL prompt-injection sanitization (sanitize.go), and CKAN v3 provider (portals.go, ckan_models.go, ckan_render.go, ckan_provider.go, ckan_preview.go, ckan_resources.go)
+scripts/smoke.py         Deterministic offline smoke test (stdio + HTTP 2025-11-25/2026-07-28 + --serve mock)
 ```
 
 Package DAG: `internal/format` → none; `internal/client` → `sentry-go`; `internal/telemetry` → `internal/client`, `sentry-go`; `internal/tools` → `internal/client`, `internal/format`, `internal/telemetry`, `go-sdk`, `jsonschema-go`; `internal/server` → `internal/client`, `internal/telemetry`, `go-sdk`, `sentry-go`; `cmd/mcp-mexico` → `internal/client`, `internal/format`, `internal/server`, `internal/telemetry`, `internal/tools`.
@@ -83,7 +91,7 @@ Package DAG: `internal/format` → none; `internal/client` → `sentry-go`; `int
 ### 3. Stateless Streamable HTTP, MCP `2026-07-28`, & Hardening
 - Mount `/mcp` with `Stateless: true` and `PropagateRequestCancellation: true`, and preserve `httpReqCtxKey{}` cancellation bridging in `AddReceivingMiddleware` for protocol versions `< 2026-07-28`.
 - Maintain compatibility with both legacy handshake clients (`2025-03-26`, `2025-11-25`) and sessionless `2026-07-28` clients (`server/discover` + direct `tools/call` without prior `initialize`, including `Mcp-Method` / `Mcp-Name` headers in CORS `Access-Control-Allow-Headers` and `_meta["io.modelcontextprotocol/protocolVersion"]` + `_meta["io.modelcontextprotocol/clientCapabilities"]`).
-- Configure explicit `ServerCapabilities` (`Tools: &mcp.ToolCapabilities{ListChanged: false}`, `Resources: &mcp.ResourceCapabilities{ListChanged: false, Subscribe: false}`, `Prompts: &mcp.PromptCapabilities{ListChanged: false}`, `Completions: &mcp.CompletionCapabilities{}`) so deprecated `logging` (SEP-2577) and inaccurate `listChanged: true` are never advertised. Keep `SetCacheable` configured for discovery/list/static-resource caching (`5m`, `public`) and dynamic dataset resources (`1m`, `public`).
+- Configure explicit `ServerCapabilities` (`Tools: &mcp.ToolCapabilities{ListChanged: false}`, `Resources: &mcp.ResourceCapabilities{ListChanged: false, Subscribe: false}`, `Prompts: &mcp.PromptCapabilities{ListChanged: false}`, `Completions: &mcp.CompletionCapabilities{}`) so deprecated `logging` (SEP-2577) and inaccurate `listChanged: true` are never advertised. Keep `SetCacheable` delegating dynamic resource TTLs through optional `ResourceCachePolicyProvider` (`1m` for CKAN dataset resources, `5m` default for discovery/lists/static resources, `public`).
 - Route `resources/read`, `prompts/get`, and `completion/complete` through panic recovery, low-cardinality Sentry spans (`mcp.resources_read`, `mcp.prompts_get`, `mcp.completion`), and structured `stderr` logs (never put raw resource URIs into span names).
 - **Never** reference SEP-2577 deprecated Go struct fields (e.g., `ServerCapabilities.Logging` or `RootsListChangedHandler`), not even inside `*_test.go`, so `staticcheck` (`SA1019`) stays completely clean; assert against marshaled JSON maps instead.
 - Middleware order:
@@ -111,7 +119,7 @@ Package DAG: `internal/format` → none; `internal/client` → `sentry-go`; `int
 ### 5. MCP Validation & Indirect Prompt-Injection Defense
 - Use `registerTool[In, Out]` (over `s.AddTool`) with `DisallowUnknownFields()` and explicit schemas (including inferred `OutputSchema` and typed `StructuredContent` per SEP-2106, omitted when `IsError: true`) so all validation errors return Spanish `IsError: true` without leaking internal URLs or Go error strings.
 - Emit incremental `notifications/progress` events during federated search when the client provides `_meta.progressToken`.
-- Keep native MCP Resources (`mexico://portales`, `mexico://portal/{portal}`, `mexico://conjunto/{portal}/{id}`), guided Spanish Prompts (`explorar_tema_datos_abiertos`, `auditar_conjunto_datos`), and `CompletionProvider` (`portal`, `formato`) reusing `*client.Client` and output sanitization.
+- Keep native MCP Resources (`mexico://portales`, `mexico://portal/{portal}`, `mexico://conjunto/{portal}/{id}`), guided Spanish Prompts (`explorar_tema_datos_abiertos`, `auditar_conjunto_datos`), and `CompletionProvider` (`portal`, `formato`, scoped by `req.Params.Ref` in `ckan_resources.go` and merged/deduplicated in `server.handleCompletion`) reusing `*client.Client` and output sanitization.
 - Every tool must declare a Spanish `Title` and accurate `*mcp.ToolAnnotations` (`ReadOnlyHint`, `IdempotentHint`, `DestructiveHint`, `OpenWorldHint`).
 - For optional `*int` fields inferred by `jsonschema-go`, normalize `prop.Type = "integer"; prop.Types = nil` when setting `Minimum`/`Maximum`/`Default` so the schema does not emit `["null", "integer"]`.
 - Validate `organizacion` (`orgSlugRegex`), `etiqueta` (`tagFilterRegex`), `id` (`datasetIDRx`), `recurso_id` (`resourceIDRx` + `MaxLength: 128`), `orden` (`allowedSortFields` + `MaxLength: 200`), and `consulta` (reject `{!` LocalParams, `*:*`, `/regex/`, >2 wildcards).
@@ -135,7 +143,7 @@ Package DAG: `internal/format` → none; `internal/client` → `sentry-go`; `int
 ## Behavioral Boundaries
 
 ### Always
-- Run `make check` (`gofmt`, `go vet ./...`, `go mod verify`, `staticcheck ./...` / `govulncheck ./...` from `PATH` or `$(go env GOPATH)/bin`, and `go test -race -covermode=atomic ./...`) and `make smoke` after code changes.
+- Run `make precommit` (or `make check` and `make smoke` when offline without `govulncheck` database access) after code changes.
 - Keep `go.mod` and `go.sum` tidy (`go mod tidy` produces no diff).
 - Route all application logs strictly to `os.Stderr`.
 - Support `toon`, `json`, and `markdown` outputs in every new tool.

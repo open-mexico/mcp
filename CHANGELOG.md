@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `OutputSchema` and typed `StructuredContent` (SEP-2106) across all 4 tools while preserving compact `toon`/`json`/`markdown` `TextContent` (and omitting `StructuredContent` on `IsError: true`).
   - Portable JSON Schema `pattern` constraints on `organizacion`, `id`, and `recurso_id`.
   - Incremental `notifications/progress` events during federated search when the client supplies `_meta.progressToken`.
-  - MCP Resources & RFC 6570 URI Templates (`mexico://portales`, `mexico://portal/{portal}`, `mexico://conjunto/{portal}/{id}`) reusing SSRF-safe caching and sanitization (`internal/tools/mcp_features.go`).
+  - MCP Resources & RFC 6570 URI Templates (`mexico://portales`, `mexico://portal/{portal}`, `mexico://conjunto/{portal}/{id}`) reusing SSRF-safe caching and sanitization (`internal/tools/ckan_resources.go`).
   - Guided Spanish MCP Prompts (`explorar_tema_datos_abiertos`, `auditar_conjunto_datos`) and `CompletionProvider` autocompletion for `portal` and `formato`.
   - Low-cardinality panic recovery, Sentry spans, and structured logs for `resources/read`, `prompts/get`, and `completion/complete`.
 - Stdlib ref-counted in-flight request coalescing (`fetchCoalesced` / singleflight) and tuned HTTP connection pools (`MaxIdleConnsPerHost: 16`, `MaxConnsPerHost: 32`) in `internal/client/http.go` to prevent cache stampedes on 1-vCPU deployments.
@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Explicit MCP `ServerCapabilities` (removing deprecated `logging` per SEP-2577 and misleading `tools.listChanged: true`), enriched `Implementation` metadata, and `SetCacheable` hints for discovery caching (`5m`).
 - `Title` and `ToolAnnotations` (`readOnlyHint`, `idempotentHint`, `destructiveHint: false`, `openWorldHint: true`) on all MCP tools.
 - Multi-source `ReadinessChecks` support in `internal/server.Config`.
+- Strict `make precommit` target (plus `make lint` and `make vuln`) enforcing git staging hygiene (`.env*`, `logs/`), `go mod verify`, `go mod tidy -diff`, `gofmt`, `go vet`, `staticcheck`, optional `golangci-lint`, `python3 -B -m py_compile scripts/smoke.py`, mandatory `govulncheck` vulnerability scanning, `go test -race -covermode=atomic ./...`, and `make smoke`.
+- Optional `ResourceCachePolicyProvider` interface in `internal/server/server.go` so each `ToolProvider` owns its own MCP resource cache TTL policy without hardcoded URI prefixes in the transport layer.
+- Multi-provider completion merging/deduplication in `server.handleCompletion` and `req.Params.Ref` scoping inside `DataMXProvider.Complete`.
 - 12-Factor CLI improvements: `--version`, `PORT` env fallback, and `--log-format=text|json`.
 - Developer experience targets: `make help`, configurable `make dev` (with copy-paste `curl` commands), `make dev-mock` (offline mock CKAN dev server), `make smoke` (`scripts/smoke.py`), `make check`, and `make dev-inspect`.
 - Native `--healthcheck` flag and `Dockerfile` `HEALTHCHECK` compatible with `distroless/static`.
@@ -36,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - International open-source governance and CI/CD: `.github/workflows/ci.yml`, `.github/dependabot.yml`, `.golangci.yml`, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, and `CHANGELOG.md`.
 
 ### Changed
+- Modularized `internal/tools/` (`mcp_helpers.go`, `sanitize.go`, `ckan_models.go`, `ckan_render.go`, `ckan_provider.go`, `ckan_preview.go`, `ckan_resources.go`, `ckan_test.go`), renamed `internal/server/observability.go` to `middleware.go`, extracted `cmd/mcp-mexico/config.go` from `main.go`, and wired `ReadinessChecks: {"ckan": ckanProvider.CheckHealth}`.
+- Updated `.dockerignore` (`logs/`, `*.out`, `*.test`, `.env*`), `Dockerfile` OCI description label, and CI (`go mod tidy -diff` + Python syntax check).
 - `buscar_conjuntos_datos` now searches all enabled CKAN portals in parallel by default (bounded best-effort fan-out, round-robin interleaving, `conteo_por_portal`, and sanitized `errores_portales`), keeping exact pagination when `portal` is specified.
 - `obtener_conjunto_datos` and `previsualizar_recurso` automatically resolve datasets/resources across all enabled portals in parallel (canceling remaining requests on first match) when `portal` is omitted.
 - Partial federated search failures log via `slog.Warn` instead of emitting Sentry events, preserving Sentry quota; single-portal and total-outage failures still capture upstream errors.
@@ -46,6 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clamped `stdio` `MaxLineLength` against `math.MaxInt` and guarded `statusRecorder.WriteHeader` against duplicate calls.
 
 ### Fixed
+- Bumped minimum Go patch directive in `go.mod` to `1.27.5` after `make precommit` / `govulncheck` flagged standard library CVEs `GO-2026-7052`, `GO-2026-7051`, `GO-2026-7049`, and `GO-2026-7038` in `go1.27.4`.
+- Fixed `client.FetchPrefix` returning `nil` error when the HTTP transport wrapped `context.Canceled` while the caller context was still active, and renamed `maxPreviewRedirects` to `maxRedirects`.
 - Unified SSRF `DialContext` IP validation across both the main CKAN JSON client and preview downloads (with scoped `AllowedLoopbackHosts` strictly for explicit loopback `--datamx-url` mocks).
 - Added `statusRecorder.Write` tracking and SSE-safe `panicRecoveryMiddleware` so panics after committed response headers do not emit duplicate `WriteHeader` calls or corrupt SSE streams.
 - Restricted `originAndCORSMiddleware` `OPTIONS` `204` short-circuiting to actual CORS preflight requests carrying an `Origin` header.

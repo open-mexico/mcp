@@ -23,8 +23,15 @@ make dev-mock
 # Run deterministic offline smoke test (stdio + http + 2025-11-25 + 2026-07-28 + --healthcheck + Origin 403)
 make smoke
 
-# Run full quality gate (gofmt, go vet, go mod verify, staticcheck/govulncheck if present, go test -race -covermode=atomic)
+# Run full quality gate (gofmt, go vet, go mod verify, staticcheck/golangci-lint/govulncheck if present, go test -race -covermode=atomic)
 make check
+
+# Run strict pre-commit gate (staging hygiene, go mod tidy -diff, lint, mandatory govulncheck, go test -race, smoke)
+make precommit
+
+# Individual lint and dependency vulnerability audit targets
+make lint
+make vuln
 
 # Build binary to ./bin/mcp-mexico
 make build
@@ -51,5 +58,5 @@ make dev-inspect
 ## Pull Requests
 
 1. Keep changes focused and atomic (conventional commits preferred: `feat:`, `fix:`, `security:`, `docs:`, `chore:`).
-2. Ensure `make check` and `make smoke` pass.
+2. Ensure `make precommit` passes (or `make check` and `make smoke` in offline environments).
 3. Update `CHANGELOG.md` under `[Unreleased]` for user-visible changes.
