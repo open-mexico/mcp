@@ -83,7 +83,7 @@ func (p *DataMXProvider) fetchAndParseTabularFile(
 				return parseCSVBytes(dumpData, "CSV", dumpTrunc, maxScanRows)
 			}
 		}
-		telemetry.CaptureUpstreamError(ctx, "preview."+strings.ToLower(normFmt), err)
+		telemetry.CapturePortalUpstreamError(ctx, "preview."+strings.ToLower(normFmt), portal.ID, err)
 		p.logger.Error("direct tabular fetch failed", "portal", portal.ID, "resource_id", res.ID, "format", normFmt, "url", client.RedactURL(res.URL), "error", err)
 		return tabularFileData{}, formatHTTPError("leer el recurso "+normFmt, err)
 	}

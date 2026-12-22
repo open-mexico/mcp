@@ -88,7 +88,7 @@ func (p *DataMXProvider) resolveResourceMetadata(ctx context.Context, rawResID, 
 			if errors.As(fetchErr, &apiErr) {
 				return CKANPortal{}, ckanResource{}, fmt.Sprintf("la API de %s respondió con error: %s", targetPortal.ID, apiErr.message)
 			}
-			telemetry.CaptureUpstreamError(ctx, targetPortal.platform()+".resource_show", fetchErr)
+			telemetry.CapturePortalUpstreamError(ctx, targetPortal.platform()+".resource_show", targetPortal.ID, fetchErr)
 			p.logger.Error("resource_show failed", "portal", targetPortal.ID, "platform", targetPortal.platform(), "url", client.RedactURL(resourceErrorEndpoint(targetPortal)), "error", fetchErr)
 			return CKANPortal{}, ckanResource{}, formatHTTPError("consultar metadatos del recurso en "+targetPortal.ID, fetchErr)
 		}
@@ -206,7 +206,7 @@ func (p *DataMXProvider) handlePreviewResource(ctx context.Context, args Preview
 			if errors.As(dsErr, &apiErr) {
 				return toolError(fmt.Sprintf("el DataStore de %s respondió con error: %s", resolvedPortal.ID, apiErr.message))
 			}
-			telemetry.CaptureUpstreamError(ctx, resolvedPortal.platform()+".datastore_preview", dsErr)
+			telemetry.CapturePortalUpstreamError(ctx, resolvedPortal.platform()+".datastore_preview", resolvedPortal.ID, dsErr)
 			p.logger.Error("datastore preview failed", "portal", resolvedPortal.ID, "platform", resolvedPortal.platform(), "resource_id", res.ID, "error", dsErr)
 			return toolError(formatHTTPError("consultar el DataStore de "+resolvedPortal.ID, dsErr))
 		}

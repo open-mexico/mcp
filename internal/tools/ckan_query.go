@@ -176,7 +176,7 @@ func (p *DataMXProvider) handleQueryResource(ctx context.Context, args QueryReso
 				return toolError(fmt.Sprintf("el DataStore de %s rechazó la consulta: %s", resolvedPortal.ID, apiErr.message))
 			}
 			if res.URL == "" || !isDirectTabularFormat(normFmt) {
-				telemetry.CaptureUpstreamError(ctx, resolvedPortal.platform()+".datastore_query", dsErr)
+				telemetry.CapturePortalUpstreamError(ctx, resolvedPortal.platform()+".datastore_query", resolvedPortal.ID, dsErr)
 				p.logger.Error("datastore query failed", "portal", resolvedPortal.ID, "resource_id", res.ID, "error", dsErr)
 				return toolError(formatHTTPError("consultar el DataStore de "+resolvedPortal.ID, dsErr))
 			}

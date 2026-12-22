@@ -153,6 +153,8 @@ func formatHTTPError(action string, err error) string {
 		return fmt.Sprintf("la respuesta del servidor no contiene JSON válido al %s", action)
 	case errors.Is(err, client.ErrUnsafeURL):
 		return fmt.Sprintf("la URL del recurso no está permitida por seguridad al %s", action)
+	case client.IsTLSCertError(err):
+		return fmt.Sprintf("el servidor presentó un certificado TLS inválido o incompleto al %s (no se omite la verificación TLS por seguridad)", action)
 	default:
 		return fmt.Sprintf("no fue posible conectar con el servicio al %s", action)
 	}

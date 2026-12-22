@@ -822,7 +822,7 @@ func (p *DataMXProvider) searchSinglePortal(ctx context.Context, portal CKANPort
 		if errors.As(err, &apiErr) {
 			return toolError(fmt.Sprintf("la API de %s respondió con error: %s", portal.ID, apiErr.message))
 		}
-		telemetry.CaptureUpstreamError(ctx, portal.platform()+".search", err)
+		telemetry.CapturePortalUpstreamError(ctx, portal.platform()+".search", portal.ID, err)
 		p.logger.Error("portal search failed", "portal", portal.ID, "platform", portal.platform(), "error", err)
 		return toolError(formatHTTPError("buscar conjuntos de datos en "+portal.ID, err))
 	}
@@ -1380,7 +1380,7 @@ func (p *DataMXProvider) handleGetDataset(ctx context.Context, args GetDatasetIn
 			if errors.As(fetchErr, &apiErr) {
 				return toolError(fmt.Sprintf("la API de %s respondió con error: %s", targetPortal.ID, apiErr.message))
 			}
-			telemetry.CaptureUpstreamError(ctx, targetPortal.platform()+".package_show", fetchErr)
+			telemetry.CapturePortalUpstreamError(ctx, targetPortal.platform()+".package_show", targetPortal.ID, fetchErr)
 			p.logger.Error("package_show failed", "portal", targetPortal.ID, "platform", targetPortal.platform(), "url", client.RedactURL(datasetErrorEndpoint(targetPortal)), "error", fetchErr)
 			return toolError(formatHTTPError("obtener conjunto de datos en "+targetPortal.ID, fetchErr))
 		}
@@ -1640,11 +1640,7 @@ func validateSort(raw string) (string, error) {
 }
 
 func (p *DataMXProvider) summarizePackage(portal CKANPortal, pkg ckanPackage) DatasetSummary {
-	var orgTitle, orgID string
-	if pkg.Organization != nil {
-		orgID = truncateText(cleanWhitespace(sanitizeUntrustedText(pkg.Organization.Name, false)), maxFilterRunes)
-		orgTitle = truncateText(cleanWhitespace(sanitizeUntrustedText(firstNonEmpty(pkg.Organization.Title, pkg.Organization.Name), false)), maxTitleRunes)
-	}
+	orgID, orgTitle := extractPackagePublisher(pkg)
 
 	return DatasetSummary{
 		Portal:           portal.ID,
@@ -1665,11 +1661,7 @@ func (p *DataMXProvider) summarizePackage(portal CKANPortal, pkg ckanPackage) Da
 }
 
 func (p *DataMXProvider) detailPackage(portal CKANPortal, pkg ckanPackage, maxRes int) DatasetDetailOutput {
-	var orgTitle, orgID string
-	if pkg.Organization != nil {
-		orgID = truncateText(cleanWhitespace(sanitizeUntrustedText(pkg.Organization.Name, false)), maxFilterRunes)
-		orgTitle = truncateText(cleanWhitespace(sanitizeUntrustedText(firstNonEmpty(pkg.Organization.Title, pkg.Organization.Name), false)), maxTitleRunes)
-	}
+	orgID, orgTitle := extractPackagePublisher(pkg)
 
 	totalRes := len(pkg.Resources)
 	limit := totalRes

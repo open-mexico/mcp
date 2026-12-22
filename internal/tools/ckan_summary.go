@@ -147,7 +147,7 @@ func (p *DataMXProvider) handleSummarizeResource(ctx context.Context, args Summa
 			if errors.As(dsErr, &apiErr) {
 				return toolError(fmt.Sprintf("el DataStore de %s respondió con error: %s", resolvedPortal.ID, apiErr.message))
 			}
-			telemetry.CaptureUpstreamError(ctx, resolvedPortal.platform()+".datastore_summary", dsErr)
+			telemetry.CapturePortalUpstreamError(ctx, resolvedPortal.platform()+".datastore_summary", resolvedPortal.ID, dsErr)
 			p.logger.Error("datastore summary failed", "portal", resolvedPortal.ID, "resource_id", res.ID, "error", dsErr)
 			return toolError(formatHTTPError("consultar el DataStore de "+resolvedPortal.ID, dsErr))
 		}

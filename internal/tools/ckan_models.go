@@ -75,13 +75,21 @@ type ckanPackage struct {
 	Name             string            `json:"name"`
 	Title            string            `json:"title"`
 	Notes            string            `json:"notes"`
+	Author           string            `json:"author,omitempty"`
+	Maintainer       string            `json:"maintainer,omitempty"`
 	LicenseID        string            `json:"license_id"`
 	LicenseTitle     string            `json:"license_title"`
 	MetadataCreated  string            `json:"metadata_created"`
 	MetadataModified string            `json:"metadata_modified"`
 	Organization     *ckanOrganization `json:"organization"`
+	Extras           []ckanExtra       `json:"extras,omitempty"`
 	Tags             []ckanTag         `json:"tags"`
 	Resources        []ckanResource    `json:"resources"`
+}
+
+type ckanExtra struct {
+	Key   string   `json:"key"`
+	Value flexSize `json:"value"`
 }
 
 type ckanOrganization struct {
@@ -290,6 +298,59 @@ func extractTagNamesLimited(tags []ckanTag, maxTags int) []string {
 		out = append(out, fmt.Sprintf("+%d", extra))
 	}
 	return out
+}
+
+var dcatPublisherExtraKeys = []string{
+	"dcat_publisher_name",
+	"publisher_name",
+	"publisher",
+	"organization",
+	"institucion",
+	"dependencia",
+}
+
+// extractPackagePublisher extracts the dataset publisher from CKAN organization metadata,
+// falling back to DCAT/CKAN extras (e.g. dcat_publisher_name on harvested datamx.io datasets)
+// and finally author/maintainer when organization is null or empty.
+func extractPackagePublisher(pkg ckanPackage) (orgID, orgTitle string) {
+	if pkg.Organization != nil {
+		orgID = truncateText(cleanWhitespace(sanitizeUntrustedText(pkg.Organization.Name, false)), maxFilterRunes)
+		orgTitle = truncateText(cleanWhitespace(sanitizeUntrustedText(firstNonEmpty(pkg.Organization.Title, pkg.Organization.Name), false)), maxTitleRunes)
+	}
+	if orgTitle != "" {
+		return orgID, orgTitle
+	}
+
+	if len(pkg.Extras) > 0 {
+		byKey := make(map[string]string, len(pkg.Extras))
+		for _, ex := range pkg.Extras {
+			k := strings.ToLower(strings.TrimSpace(ex.Key))
+			if k == "" {
+				continue
+			}
+			v := strings.TrimSpace(string(ex.Value))
+			if v == "" || strings.HasPrefix(v, "{") || strings.HasPrefix(v, "[") {
+				continue
+			}
+			if _, exists := byKey[k]; !exists {
+				byKey[k] = v
+			}
+		}
+		for _, key := range dcatPublisherExtraKeys {
+			if raw, ok := byKey[key]; ok {
+				if cleaned := truncateText(cleanWhitespace(sanitizeUntrustedText(raw, false)), maxTitleRunes); cleaned != "" {
+					return orgID, cleaned
+				}
+			}
+		}
+	}
+
+	for _, fallback := range []string{pkg.Author, pkg.Maintainer} {
+		if cleaned := truncateText(cleanWhitespace(sanitizeUntrustedText(fallback, false)), maxTitleRunes); cleaned != "" {
+			return orgID, cleaned
+		}
+	}
+	return orgID, ""
 }
 
 func extractUniqueFormats(resources []ckanResource) []string {

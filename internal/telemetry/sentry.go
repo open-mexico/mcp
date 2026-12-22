@@ -5,17 +5,25 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/getsentry/sentry-go"
 
 	"github.com/open-mexico/mcp-mexico/internal/client"
 )
 
-const flushTimeout = 2 * time.Second
+const (
+	flushTimeout    = 2 * time.Second
+	appModulePrefix = "github.com/open-mexico/mcp-mexico"
+	telemetryModule = "github.com/open-mexico/mcp-mexico/internal/telemetry"
+	maxTagRunes     = 64
+	maxHostRunes    = 128
+)
 
 var inlineURLRegex = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
 
@@ -139,6 +147,11 @@ func scrubEvent(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
 		if event.Exception[i].Value != "" {
 			event.Exception[i].Value = scrubInlineURLs(event.Exception[i].Value)
 		}
+		normalizeStacktrace(event.Exception[i].Stacktrace)
+	}
+
+	for i := range event.Threads {
+		normalizeStacktrace(event.Threads[i].Stacktrace)
 	}
 
 	for _, crumb := range event.Breadcrumbs {
@@ -286,9 +299,16 @@ func stripURLQuery(raw string) string {
 }
 
 // CaptureUpstreamError reports server-side and upstream faults (5xx, timeouts,
-// invalid JSON, oversized responses, and network failures) to Sentry while
-// ignoring client validation errors, 4xx responses, cancellations, and SSRF rejections.
+// invalid JSON, oversized responses, TLS verification failures, and network failures)
+// to Sentry while ignoring client validation errors, 4xx responses, cancellations, and SSRF rejections.
 func CaptureUpstreamError(ctx context.Context, op string, err error) {
+	CapturePortalUpstreamError(ctx, op, "", err)
+}
+
+// CapturePortalUpstreamError reports an upstream fault scoped to a specific open-data
+// portal or data source ID, attaching structured tags (portal, upstream_host) and a
+// deterministic fingerprint so faults on different portals never collide into one Sentry issue.
+func CapturePortalUpstreamError(ctx context.Context, op, portalID string, err error) {
 	if err == nil {
 		return
 	}
@@ -297,12 +317,117 @@ func CaptureUpstreamError(ctx context.Context, op string, err error) {
 		return
 	}
 
+	safeOp := sanitizeTagValue(op, maxTagRunes)
+	if safeOp == "" {
+		safeOp = "upstream"
+	}
+	safePortal := sanitizeTagValue(portalID, maxTagRunes)
+	upstreamHost := extractUpstreamHost(err)
+
+	fp := []string{"upstream", safeOp}
+	if safePortal != "" {
+		fp = append(fp, safePortal)
+	} else if upstreamHost != "" {
+		fp = append(fp, upstreamHost)
+	}
+	fp = append(fp, kind)
+
 	hub := hubFromContext(ctx)
 	hub.WithScope(func(scope *sentry.Scope) {
-		scope.SetTag("op", op)
+		scope.SetTag("op", safeOp)
 		scope.SetTag("error_kind", kind)
+		if safePortal != "" {
+			scope.SetTag("portal", safePortal)
+		}
+		if upstreamHost != "" {
+			scope.SetTag("upstream_host", upstreamHost)
+		}
+		scope.SetFingerprint(fp)
 		hub.CaptureException(err)
 	})
+}
+
+func normalizeStacktrace(st *sentry.Stacktrace) {
+	if st == nil || len(st.Frames) == 0 {
+		return
+	}
+	end := len(st.Frames)
+	for end > 1 && isTelemetryWrapperFrame(st.Frames[end-1]) {
+		end--
+	}
+	st.Frames = st.Frames[:end]
+	for i := range st.Frames {
+		st.Frames[i].InApp = isAppFrame(st.Frames[i])
+	}
+}
+
+func isTelemetryWrapperFrame(f sentry.Frame) bool {
+	return f.Module == telemetryModule || strings.HasPrefix(f.Module, telemetryModule+"/")
+}
+
+func isAppFrame(f sentry.Frame) bool {
+	if isTelemetryWrapperFrame(f) {
+		return false
+	}
+	return f.Module == appModulePrefix || strings.HasPrefix(f.Module, appModulePrefix+"/")
+}
+
+func sanitizeTagValue(raw string, maxRunes int) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	var b strings.Builder
+	count := 0
+	for _, r := range trimmed {
+		if unicode.IsControl(r) {
+			continue
+		}
+		b.WriteRune(r)
+		count++
+		if maxRunes > 0 && count >= maxRunes {
+			break
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func extractUpstreamHost(err error) string {
+	if err == nil {
+		return ""
+	}
+	if hasMultipleSubErrors(err) {
+		return ""
+	}
+	var httpErr *client.HTTPError
+	if errors.As(err, &httpErr) && httpErr.URL != "" {
+		if h := parseSafeHostname(httpErr.URL); h != "" {
+			return h
+		}
+	}
+	match := inlineURLRegex.FindString(err.Error())
+	if match == "" {
+		return ""
+	}
+	trimmed := strings.TrimRight(match, ":.,;)]}")
+	return parseSafeHostname(trimmed)
+}
+
+func hasMultipleSubErrors(err error) bool {
+	for cur := err; cur != nil; cur = errors.Unwrap(cur) {
+		if multi, ok := cur.(interface{ Unwrap() []error }); ok {
+			return len(multi.Unwrap()) > 1
+		}
+	}
+	return false
+}
+
+func parseSafeHostname(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	return sanitizeTagValue(strings.ToLower(u.Hostname()), maxHostRunes)
 }
 
 func classifyError(err error) (string, bool) {
@@ -360,6 +485,8 @@ func classifyError(err error) (string, bool) {
 		return "invalid_json", true
 	case errors.Is(err, client.ErrBodyTooLarge):
 		return "body_too_large", true
+	case client.IsTLSCertError(err):
+		return "tls_cert", true
 	default:
 		return "network", true
 	}
@@ -368,12 +495,14 @@ func classifyError(err error) (string, bool) {
 func errorKindPriority(kind string) int {
 	switch {
 	case strings.HasPrefix(kind, "http_5"):
-		return 5
+		return 6
 	case kind == "timeout":
-		return 4
+		return 5
 	case kind == "body_too_large":
-		return 3
+		return 4
 	case kind == "invalid_json":
+		return 3
+	case kind == "tls_cert":
 		return 2
 	default:
 		return 1

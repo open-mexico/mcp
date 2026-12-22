@@ -160,7 +160,7 @@ func (p *DataMXProvider) handleListOrganizations(ctx context.Context, args ListO
 		if errors.As(fetchErr, &apiErr) {
 			return toolError(fmt.Sprintf("la API de %s respondió con error: %s", targetPortal.ID, apiErr.message))
 		}
-		telemetry.CaptureUpstreamError(ctx, targetPortal.platform()+".organization_list", fetchErr)
+		telemetry.CapturePortalUpstreamError(ctx, targetPortal.platform()+".organization_list", targetPortal.ID, fetchErr)
 		p.logger.Error("organization_list failed", "portal", targetPortal.ID, "platform", targetPortal.platform(), "error", fetchErr)
 		return toolError(formatHTTPError("listar organizaciones en "+targetPortal.ID, fetchErr))
 	}

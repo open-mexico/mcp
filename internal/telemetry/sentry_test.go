@@ -2,8 +2,10 @@ package telemetry
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -44,6 +46,7 @@ func initMockSentry(t *testing.T) *mockTransport {
 	if err := sentry.Init(sentry.ClientOptions{
 		Dsn:                   "http://public@example.com/1",
 		Transport:             tr,
+		AttachStacktrace:      true,
 		BeforeSend:            scrubEvent,
 		BeforeSendTransaction: scrubTransaction,
 		EnableTracing:         true,
@@ -299,5 +302,119 @@ func TestCapturePanic(t *testing.T) {
 	}
 	if !strings.Contains(events[0].Message, "boom panic") && len(events[0].Exception) == 0 {
 		t.Fatalf("expected panic payload in event: %+v", events[0])
+	}
+}
+
+func TestScrubEventRedactsINEGIDENUEPathToken(t *testing.T) {
+	const token = "99999999-aaaa-bbbb-cccc-dddddddddddd"
+	rawURL := "https://www.inegi.org.mx/app/api/denue/v1/consulta/Buscar/cafe/19.43,-99.13/500/" + token
+
+	ev := &sentry.Event{
+		Message: "upstream failure calling " + rawURL,
+		Exception: []sentry.Exception{
+			{Value: "get " + rawURL + ": timeout"},
+		},
+		Tags: map[string]string{
+			"url": rawURL,
+		},
+		Breadcrumbs: []*sentry.Breadcrumb{
+			{
+				Message: "calling " + rawURL,
+				Data:    map[string]any{"url": rawURL},
+			},
+		},
+		Spans: []*sentry.Span{
+			{
+				Description: "GET " + rawURL,
+				Tags:        map[string]string{"url": rawURL},
+				Data:        map[string]any{"http.url": rawURL},
+			},
+		},
+	}
+
+	got := scrubEvent(ev, nil)
+	if strings.Contains(got.Message, token) || !strings.Contains(got.Message, "/<redacted>") {
+		t.Fatalf("message not scrubbed: %q", got.Message)
+	}
+	if strings.Contains(got.Exception[0].Value, token) || !strings.Contains(got.Exception[0].Value, "/<redacted>") {
+		t.Fatalf("exception not scrubbed: %q", got.Exception[0].Value)
+	}
+	if strings.Contains(got.Tags["url"], token) || !strings.HasSuffix(got.Tags["url"], "/<redacted>") {
+		t.Fatalf("tag url not scrubbed: %q", got.Tags["url"])
+	}
+	if strings.Contains(got.Breadcrumbs[0].Message, token) || strings.Contains(got.Breadcrumbs[0].Data["url"].(string), token) {
+		t.Fatalf("breadcrumb not scrubbed: %+v", got.Breadcrumbs[0])
+	}
+	if strings.Contains(got.Spans[0].Description, token) ||
+		strings.Contains(got.Spans[0].Tags["url"], token) ||
+		strings.Contains(got.Spans[0].Data["http.url"].(string), token) {
+		t.Fatalf("span not scrubbed: %+v", got.Spans[0])
+	}
+}
+
+func TestCapturePortalUpstreamError_FingerprintingTagsAndInAppFrames(t *testing.T) {
+	tr := initMockSentry(t)
+
+	timeoutErr := fmt.Errorf("%w: request https://datos.ciudadanos.cdmx.gob.mx/api/3/action/package_search: context deadline exceeded", client.ErrTimeout)
+	CapturePortalUpstreamError(context.Background(), "ckan.search", "ciudadanos_cdmx", timeoutErr)
+	CapturePortalUpstreamError(context.Background(), "ckan.search", "imss", &client.HTTPError{
+		StatusCode: 502,
+		URL:        "https://datos.imss.gob.mx/api/3/action/package_search",
+	})
+	CapturePortalUpstreamError(context.Background(), "preview.csv", "inecc", fmt.Errorf("tls: %w", x509.UnknownAuthorityError{}))
+
+	events := tr.Events()
+	if len(events) != 3 {
+		t.Fatalf("expected 3 events, got %d", len(events))
+	}
+
+	ev0 := events[0]
+	if ev0.Tags["portal"] != "ciudadanos_cdmx" || ev0.Tags["upstream_host"] != "datos.ciudadanos.cdmx.gob.mx" || ev0.Tags["error_kind"] != "timeout" {
+		t.Fatalf("unexpected tags on portal timeout event: %+v", ev0.Tags)
+	}
+	wantFP0 := []string{"upstream", "ckan.search", "ciudadanos_cdmx", "timeout"}
+	if !reflect.DeepEqual(ev0.Fingerprint, wantFP0) {
+		t.Fatalf("fingerprint[0] = %v, want %v", ev0.Fingerprint, wantFP0)
+	}
+
+	ev1 := events[1]
+	wantFP1 := []string{"upstream", "ckan.search", "imss", "http_502"}
+	if !reflect.DeepEqual(ev1.Fingerprint, wantFP1) || ev1.Tags["upstream_host"] != "datos.imss.gob.mx" {
+		t.Fatalf("unexpected fingerprint/tags on imss 502 event: fp=%v tags=%+v", ev1.Fingerprint, ev1.Tags)
+	}
+	if reflect.DeepEqual(ev0.Fingerprint, ev1.Fingerprint) {
+		t.Fatal("distinct portal failures must not share the same Sentry fingerprint")
+	}
+
+	ev2 := events[2]
+	if ev2.Tags["error_kind"] != "tls_cert" {
+		t.Fatalf("expected tls_cert error_kind, got %q", ev2.Tags["error_kind"])
+	}
+
+	// Verify synthetic stacktrace normalization marks app modules InApp=true and strips trailing telemetry wrapper frames.
+	synth := &sentry.Event{
+		Exception: []sentry.Exception{{
+			Type:  "*fmt.wrapError",
+			Value: "upstream request timed out",
+			Stacktrace: &sentry.Stacktrace{
+				Frames: []sentry.Frame{
+					{Module: "github.com/modelcontextprotocol/go-sdk/mcp", Function: "(*Server).callTool"},
+					{Module: "github.com/open-mexico/mcp-mexico/internal/tools", Function: "(*DataMXProvider).searchSinglePortal"},
+					{Module: "github.com/open-mexico/mcp-mexico/internal/telemetry", Function: "CapturePortalUpstreamError"},
+					{Module: "github.com/open-mexico/mcp-mexico/internal/telemetry", Function: "CapturePortalUpstreamError.func1"},
+				},
+			},
+		}},
+	}
+	scrubbed := scrubEvent(synth, nil)
+	frames := scrubbed.Exception[0].Stacktrace.Frames
+	if len(frames) != 2 {
+		t.Fatalf("expected 2 frames after stripping telemetry wrapper frames, got %d: %+v", len(frames), frames)
+	}
+	if frames[0].InApp {
+		t.Errorf("third-party SDK frame must have InApp=false: %+v", frames[0])
+	}
+	if !frames[1].InApp || frames[1].Function != "(*DataMXProvider).searchSinglePortal" {
+		t.Errorf("expected top frame to be InApp searchSinglePortal, got %+v", frames[1])
 	}
 }

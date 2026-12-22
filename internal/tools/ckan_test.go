@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1628,5 +1629,82 @@ func TestFederatedSearchProgressNotificationsAndNativePrimitives(t *testing.T) {
 	}
 	if ttl, ok := provider.ResourceCacheTTLMs("mexico://inegi/indicador"); ok || ttl != 0 {
 		t.Fatalf("expected unmatched foreign URI to return (0, false), got (%d, %v)", ttl, ok)
+	}
+}
+
+func TestExtractPackagePublisher_DCATFallback(t *testing.T) {
+	tests := []struct {
+		name      string
+		pkg       ckanPackage
+		wantOrgID string
+		wantOrg   string
+	}{
+		{
+			name: "organization takes precedence over extras and author",
+			pkg: ckanPackage{
+				Organization: &ckanOrganization{Name: "inecc", Title: "INECC Oficial"},
+				Author:       "Autor",
+				Extras:       []ckanExtra{{Key: "dcat_publisher_name", Value: "Otro"}},
+			},
+			wantOrgID: "inecc",
+			wantOrg:   "INECC Oficial",
+		},
+		{
+			name: "dcat_publisher_name fallback when organization is nil",
+			pkg: ckanPackage{
+				Extras: []ckanExtra{
+					{Key: "theme", Value: "Energía Y Medio Ambiente"},
+					{Key: "dcat_publisher_name", Value: "INECC"},
+				},
+			},
+			wantOrgID: "",
+			wantOrg:   "INECC",
+		},
+		{
+			name: "ignores JSON blob extra and falls back to author",
+			pkg: ckanPackage{
+				Author: "SEMARNAT",
+				Extras: []ckanExtra{
+					{Key: "dcat_publisher_name", Value: `{"nested":"json"}`},
+				},
+			},
+			wantOrgID: "",
+			wantOrg:   "SEMARNAT",
+		},
+		{
+			name: "falls back to maintainer when author empty",
+			pkg: ckanPackage{
+				Maintainer: "Dirección de Calidad del Aire",
+			},
+			wantOrgID: "",
+			wantOrg:   "Dirección de Calidad del Aire",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotID, gotOrg := extractPackagePublisher(tc.pkg)
+			if gotID != tc.wantOrgID || gotOrg != tc.wantOrg {
+				t.Fatalf("extractPackagePublisher() = (%q, %q), want (%q, %q)", gotID, gotOrg, tc.wantOrgID, tc.wantOrg)
+			}
+		})
+	}
+}
+
+func TestFormatHTTPError_TLSCertError(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+	}{
+		{name: "unknown authority", err: fmt.Errorf("wrap: %w", x509.UnknownAuthorityError{})},
+		{name: "expired cert", err: fmt.Errorf("wrap: %w", x509.CertificateInvalidError{Reason: x509.Expired})},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			msg := formatHTTPError("leer el recurso CSV", tc.err)
+			if !strings.Contains(msg, "certificado TLS") {
+				t.Fatalf("expected TLS diagnostic message, got %q", msg)
+			}
+		})
 	}
 }
