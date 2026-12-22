@@ -97,6 +97,10 @@ func TestLandingPageSEOAEOWebMCPAndStrictCSP(t *testing.T) {
 		`<meta name="apple-mobile-web-app-title" content="mcp-mexico">`,
 		`<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">`,
 		`<meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)">`,
+		`viewport-fit=cover`,
+		`id="nav-toggle"`,
+		`popovertarget="site-menu"`,
+		`id="site-menu"`,
 		`id="theme-toggle"`,
 		"Modo oscuro",
 		"Modo claro",
@@ -304,7 +308,7 @@ func TestLandingCompanionEndpointsAndGzipAnd404Preservation(t *testing.T) {
 		t.Fatalf("read gzipped /app.js: %v", err)
 	}
 	jsText := string(jsBytes)
-	for _, needle := range []string{"modelContext", "registerTool", "agentInvoked", "respondWith", "obtener_configuracion_instalacion", "sc.conjuntos", "item.actualizado", "theme-toggle", "color-scheme", "data-example-query", "data-copy-text"} {
+	for _, needle := range []string{"modelContext", "registerTool", "agentInvoked", "respondWith", "obtener_configuracion_instalacion", "sc.conjuntos", "item.actualizado", "theme-toggle", "nav-toggle", "site-menu", "color-scheme", "data-example-query", "data-copy-text"} {
 		if !strings.Contains(jsText, needle) {
 			t.Errorf("/app.js missing %q", needle)
 		}

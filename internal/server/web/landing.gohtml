@@ -2,7 +2,7 @@
 <html lang="es-MX">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <script src="/theme.js?v={{.ThemeHash}}"></script>
   <title>mcp-mexico — Datos Públicos de México en tu IA | Open México</title>
@@ -53,6 +53,8 @@
     <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14M5 12l7 7 7-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
   </svg>
 
   <a href="#contenido-principal" class="skip-link visually-hidden">Saltar al contenido principal</a>
@@ -68,7 +70,12 @@
         </div>
         <div class="header-controls">
           <nav class="site-nav" aria-label="Navegación principal">
-            <ul>
+            <button type="button" id="nav-toggle" class="btn btn-secondary menu-button" popovertarget="site-menu" popovertargetaction="toggle" aria-controls="site-menu">
+              <svg class="icon icon-menu" aria-hidden="true"><use href="#i-menu"/></svg>
+              <svg class="icon icon-close" aria-hidden="true"><use href="#i-close"/></svg>
+              <span>Menú</span>
+            </button>
+            <ul id="site-menu" class="site-menu" popover="auto">
               <li><a href="#instalar">Conectar</a></li>
               <li><a href="#probar">Probar</a></li>
               <li><a href="#proyecto">Proyecto</a></li>
