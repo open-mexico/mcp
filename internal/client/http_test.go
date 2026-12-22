@@ -1148,3 +1148,137 @@ func TestGetBytesConditionalCachingAndValidation(t *testing.T) {
 		t.Fatalf("expected corrupt cache eviction + refetch: hit=%v hits=%d err=%v", hit3, hits.Load(), err)
 	}
 }
+
+func TestHTTP2HealthCheckConfig(t *testing.T) {
+	c := New(Options{Timeout: 15 * time.Second})
+	for _, tc := range []struct {
+		name      string
+		transport *http.Transport
+	}{
+		{name: "main", transport: c.httpClient.Transport.(*http.Transport)},
+		{name: "preview", transport: c.previewClient.Transport.(*http.Transport)},
+	} {
+		if tc.transport.DialTLSContext == nil {
+			t.Fatalf("%s transport missing DialTLSContext", tc.name)
+		}
+		if tc.transport.TLSHandshakeTimeout != defaultTLSHandshakeTimeout {
+			t.Fatalf("%s TLSHandshakeTimeout = %v, want %v", tc.name, tc.transport.TLSHandshakeTimeout, defaultTLSHandshakeTimeout)
+		}
+		if tc.transport.ExpectContinueTimeout != defaultExpectContinueTimeout {
+			t.Fatalf("%s ExpectContinueTimeout = %v, want %v", tc.name, tc.transport.ExpectContinueTimeout, defaultExpectContinueTimeout)
+		}
+		if tc.transport.ResponseHeaderTimeout != 15*time.Second {
+			t.Fatalf("%s ResponseHeaderTimeout = %v, want 15s", tc.name, tc.transport.ResponseHeaderTimeout)
+		}
+		if tc.transport.HTTP2 == nil {
+			t.Fatalf("%s transport missing HTTP2 config", tc.name)
+		}
+		if tc.transport.HTTP2.SendPingTimeout != http2SendPingTimeout {
+			t.Fatalf("%s SendPingTimeout = %v, want %v", tc.name, tc.transport.HTTP2.SendPingTimeout, http2SendPingTimeout)
+		}
+		if tc.transport.HTTP2.PingTimeout != http2PingTimeout {
+			t.Fatalf("%s PingTimeout = %v, want %v", tc.name, tc.transport.HTTP2.PingTimeout, http2PingTimeout)
+		}
+		if tc.transport.HTTP2.WriteByteTimeout != http2WriteByteTimeout {
+			t.Fatalf("%s WriteByteTimeout = %v, want %v", tc.name, tc.transport.HTTP2.WriteByteTimeout, http2WriteByteTimeout)
+		}
+	}
+
+	short := New(Options{Timeout: 500 * time.Millisecond})
+	shortTr := short.httpClient.Transport.(*http.Transport)
+	if shortTr.TLSHandshakeTimeout != 500*time.Millisecond || shortTr.ExpectContinueTimeout != 500*time.Millisecond {
+		t.Fatalf("expected stage timeouts clamped to 500ms, got tls=%v expect=%v", shortTr.TLSHandshakeTimeout, shortTr.ExpectContinueTimeout)
+	}
+	if shortTr.HTTP2.PingTimeout != 500*time.Millisecond || shortTr.HTTP2.WriteByteTimeout != 500*time.Millisecond {
+		t.Fatalf("expected HTTP2 timeouts clamped to 500ms, got ping=%v write=%v", shortTr.HTTP2.PingTimeout, shortTr.HTTP2.WriteByteTimeout)
+	}
+}
+
+func TestRedactURLMasksINEGIDENUEToken(t *testing.T) {
+	const secretToken = "11111111-2222-3333-4444-555555555555"
+
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "Buscar endpoint",
+			in:   "https://www.inegi.org.mx/app/api/denue/v1/consulta/Buscar/farmacia/19.4326,-99.1332/500/" + secretToken,
+			want: "https://www.inegi.org.mx/app/api/denue/v1/consulta/Buscar/farmacia/19.4326,-99.1332/500/<redacted>",
+		},
+		{
+			name: "Ficha endpoint with trailing slash and query",
+			in:   "https://www.inegi.org.mx/app/api/denue/v1/consulta/Ficha/123456/" + secretToken + "/?extra=1",
+			want: "https://www.inegi.org.mx/app/api/denue/v1/consulta/Ficha/123456/<redacted>",
+		},
+		{
+			name: "Cuantificar endpoint",
+			in:   "https://www.inegi.org.mx/app/api/denue/v1/consulta/Cuantificar/722511/09/0/" + secretToken,
+			want: "https://www.inegi.org.mx/app/api/denue/v1/consulta/Cuantificar/722511/09/0/<redacted>",
+		},
+		{
+			name: "Non-DENUE path untouched",
+			in:   "https://datamx.io/api/3/action/package_search?q=salud",
+			want: "https://datamx.io/api/3/action/package_search",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := RedactURL(tc.in)
+			if got != tc.want {
+				t.Fatalf("RedactURL(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+			if strings.Contains(got, secretToken) {
+				t.Fatalf("RedactURL leaked token: %q", got)
+			}
+			stripped := stripURLUserInfo(tc.in)
+			if strings.Contains(stripped, secretToken) {
+				t.Fatalf("stripURLUserInfo leaked token: %q", stripped)
+			}
+		})
+	}
+}
+
+func TestUpstreamLogAndHTTPErrorRedactDENUEToken(t *testing.T) {
+	const secretToken = "deadbeef-cafe-4000-8000-123456789abc"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte("invalid token"))
+	}))
+	defer srv.Close()
+
+	var logged []UpstreamLogEvent
+	c := New(Options{
+		MaxAttempts:              1,
+		AllowPrivatePreviewHosts: true,
+		UpstreamLogHook: func(ev UpstreamLogEvent) {
+			logged = append(logged, ev)
+		},
+	})
+
+	var dst any
+	err := c.GetJSON(context.Background(), srv.URL+"/app/api/denue/v1/consulta/Ficha/999/"+secretToken, &dst)
+	if err == nil {
+		t.Fatal("expected HTTP 401 error")
+	}
+	if strings.Contains(err.Error(), secretToken) {
+		t.Fatalf("error message leaked DENUE token: %v", err)
+	}
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) {
+		t.Fatalf("expected *HTTPError, got %T", err)
+	}
+	if !strings.HasSuffix(httpErr.URL, "/<redacted>") {
+		t.Fatalf("expected redacted HTTPError.URL, got %q", httpErr.URL)
+	}
+	if len(logged) == 0 {
+		t.Fatal("expected upstream log event")
+	}
+	for _, ev := range logged {
+		if strings.Contains(ev.URL, secretToken) || strings.Contains(ev.Error, secretToken) {
+			t.Fatalf("upstream log leaked DENUE token: %+v", ev)
+		}
+	}
+}

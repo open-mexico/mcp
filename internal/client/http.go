@@ -3,7 +3,6 @@ package client
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,12 +40,18 @@ const (
 	// DefaultUpstreamLogMaxBodyBytes is the maximum response body size recorded per upstream dev log entry.
 	DefaultUpstreamLogMaxBodyBytes = 512 << 10 // 512 KiB
 
-	maxBodyBytes          = 10 << 20 // 10 MiB safety cap per response
-	maxSnippetRunes       = 512
-	maxRetryAfter         = 10 * time.Second
-	minHTTPDateRetryAfter = 1 * time.Second
-	minPerAddrDialTimeout = 3 * time.Second
-	maxRedirects          = 3
+	maxBodyBytes                 = 10 << 20 // 10 MiB safety cap per response
+	maxSnippetRunes              = 512
+	maxRetryAfter                = 10 * time.Second
+	minHTTPDateRetryAfter        = 1 * time.Second
+	minPerAddrDialTimeout        = 3 * time.Second
+	maxRedirects                 = 3
+	defaultDialTimeout           = 5 * time.Second
+	defaultTLSHandshakeTimeout   = 5 * time.Second
+	defaultExpectContinueTimeout = 1 * time.Second
+	http2SendPingTimeout         = 15 * time.Second
+	http2PingTimeout             = 5 * time.Second
+	http2WriteByteTimeout        = 10 * time.Second
 )
 
 var (
@@ -233,42 +238,53 @@ func New(opts Options) *Client {
 }
 
 func newMainHTTPClient(timeout time.Duration, allowPrivate bool, allowedLoopbackHosts []string) *http.Client {
+	dialTimeout := clampDuration(defaultDialTimeout, timeout)
+	tlsTimeout := clampDuration(defaultTLSHandshakeTimeout, timeout)
+	expectContinueTimeout := clampDuration(defaultExpectContinueTimeout, timeout)
+
 	baseDialer := &net.Dialer{
-		Timeout:   timeout,
+		Timeout:   dialTimeout,
 		KeepAlive: 30 * time.Second,
 	}
 	publicDialer := &net.Dialer{
-		Timeout:        timeout,
+		Timeout:        dialTimeout,
 		KeepAlive:      30 * time.Second,
 		ControlContext: controlPublicSocketIP,
 	}
 	allowedLoopback := normalizeLoopbackAllowlist(allowedLoopbackHosts)
 
+	aiaFetcher := sharedPublicAIAFetcher()
+	if allowPrivate {
+		aiaFetcher = newAIAFetcher(true, newAIACertCache())
+	}
+
+	rawDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if allowPrivate {
+			return baseDialer.DialContext(ctx, network, addr)
+		}
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid address %q", ErrUnsafeURL, addr)
+		}
+		if isAllowedLoopbackAddr(addr, host, allowedLoopback) {
+			return baseDialer.DialContext(ctx, network, addr)
+		}
+		return dialPublicIPs(ctx, publicDialer, dialTimeout, network, addr)
+	}
+
 	transport := &http.Transport{
 		Proxy:                 nil, // prevent HTTP_PROXY/HTTPS_PROXY from bypassing DialContext SSRF IP validation
 		ForceAttemptHTTP2:     true,
+		HTTP2:                 newHTTP2Config(timeout),
 		MaxIdleConns:          128,
 		MaxIdleConnsPerHost:   16,
 		MaxConnsPerHost:       32,
 		IdleConnTimeout:       60 * time.Second,
-		TLSHandshakeTimeout:   timeout,
+		TLSHandshakeTimeout:   tlsTimeout,
+		ExpectContinueTimeout: expectContinueTimeout,
 		ResponseHeaderTimeout: timeout,
-		TLSClientConfig: &tls.Config{
-			MinVersion: tls.VersionTLS12,
-		},
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if allowPrivate {
-				return baseDialer.DialContext(ctx, network, addr)
-			}
-			host, _, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, fmt.Errorf("%w: invalid address %q", ErrUnsafeURL, addr)
-			}
-			if isAllowedLoopbackAddr(addr, host, allowedLoopback) {
-				return baseDialer.DialContext(ctx, network, addr)
-			}
-			return dialPublicIPs(ctx, publicDialer, timeout, network, addr)
-		},
+		DialContext:           rawDial,
+		DialTLSContext:        newTLSDialerWithAIA(rawDial, tlsTimeout, true, nil, aiaFetcher),
 	}
 
 	return &http.Client{
@@ -292,32 +308,43 @@ func newMainHTTPClient(timeout time.Duration, allowPrivate bool, allowedLoopback
 }
 
 func newPreviewHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client {
+	dialTimeout := clampDuration(defaultDialTimeout, timeout)
+	tlsTimeout := clampDuration(defaultTLSHandshakeTimeout, timeout)
+	expectContinueTimeout := clampDuration(defaultExpectContinueTimeout, timeout)
+
 	dialer := &net.Dialer{
-		Timeout:   timeout,
+		Timeout:   dialTimeout,
 		KeepAlive: 15 * time.Second,
 	}
 	if !allowPrivate {
 		dialer.ControlContext = controlPublicSocketIP
 	}
 
+	aiaFetcher := sharedPublicAIAFetcher()
+	if allowPrivate {
+		aiaFetcher = newAIAFetcher(true, newAIACertCache())
+	}
+
+	rawDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if allowPrivate {
+			return dialer.DialContext(ctx, network, addr)
+		}
+		return dialPublicIPs(ctx, dialer, dialTimeout, network, addr)
+	}
+
 	transport := &http.Transport{
 		Proxy:                 nil, // prevent proxy bypass of destination IP validation
 		ForceAttemptHTTP2:     true,
+		HTTP2:                 newHTTP2Config(timeout),
 		MaxIdleConns:          32,
 		MaxIdleConnsPerHost:   8,
 		MaxConnsPerHost:       16,
 		IdleConnTimeout:       30 * time.Second,
-		TLSHandshakeTimeout:   timeout,
+		TLSHandshakeTimeout:   tlsTimeout,
+		ExpectContinueTimeout: expectContinueTimeout,
 		ResponseHeaderTimeout: timeout,
-		TLSClientConfig: &tls.Config{
-			MinVersion: tls.VersionTLS12,
-		},
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if allowPrivate {
-				return dialer.DialContext(ctx, network, addr)
-			}
-			return dialPublicIPs(ctx, dialer, timeout, network, addr)
-		},
+		DialContext:           rawDial,
+		DialTLSContext:        newTLSDialerWithAIA(rawDial, tlsTimeout, true, nil, aiaFetcher),
 	}
 
 	return &http.Client{
@@ -329,6 +356,21 @@ func newPreviewHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client
 			}
 			return validatePreviewURL(req.URL, allowPrivate)
 		},
+	}
+}
+
+func clampDuration(d, limit time.Duration) time.Duration {
+	if limit > 0 && limit < d {
+		return limit
+	}
+	return d
+}
+
+func newHTTP2Config(timeout time.Duration) *http.HTTP2Config {
+	return &http.HTTP2Config{
+		SendPingTimeout:  http2SendPingTimeout,
+		PingTimeout:      clampDuration(http2PingTimeout, timeout),
+		WriteByteTimeout: clampDuration(http2WriteByteTimeout, timeout),
 	}
 }
 
@@ -478,7 +520,8 @@ func validatePreviewURL(u *url.URL, allowPrivate bool) error {
 	return nil
 }
 
-// RedactURL strips query strings, fragments, and embedded user credentials from rawURL
+// RedactURL strips query strings, fragments, embedded user credentials, and sensitive
+// path-embedded API tokens (such as INEGI DENUE trailing token segments) from rawURL
 // so sensitive search parameters or tokens never leak into error messages, logs, or Sentry.
 func RedactURL(rawURL string) string {
 	trimmed := strings.TrimSpace(rawURL)
@@ -494,19 +537,43 @@ func RedactURL(rawURL string) string {
 		prefix := trimmed[:idx]
 		if at := strings.LastIndexByte(prefix, '@'); at >= 0 {
 			if sep := strings.Index(prefix, "://"); sep >= 0 && sep+3 <= at {
-				return prefix[:sep+3] + prefix[at+1:]
+				return redactSensitivePath(prefix[:sep+3] + prefix[at+1:])
 			}
 			return "invalid-url"
 		}
-		return prefix
+		return redactSensitivePath(prefix)
 	}
+	safePath := redactSensitivePath(u.Path)
 	if u.Scheme == "" || u.Host == "" {
+		u.Path = safePath
+		u.RawPath = ""
 		u.RawQuery = ""
 		u.Fragment = ""
 		u.User = nil
 		return u.String()
 	}
-	return u.Scheme + "://" + u.Host + u.Path
+	return u.Scheme + "://" + u.Host + safePath
+}
+
+// redactSensitivePath masks API tokens embedded as the final path segment of known
+// path-authenticated endpoints (e.g. INEGI DENUE /app/api/denue/v1/consulta/<Method>/.../<token>).
+func redactSensitivePath(p string) string {
+	const marker = "/denue/v1/consulta/"
+	lower := strings.ToLower(p)
+	idx := strings.Index(lower, marker)
+	if idx < 0 {
+		return p
+	}
+	afterMarker := idx + len(marker)
+	trimmed := strings.TrimRight(p, "/")
+	if len(trimmed) <= afterMarker {
+		return p
+	}
+	lastSlash := strings.LastIndexByte(trimmed, '/')
+	if lastSlash < afterMarker {
+		return p
+	}
+	return trimmed[:lastSlash+1] + "<redacted>"
 }
 
 func resolvePublicIPs(ctx context.Context, host string) ([]netip.Addr, error) {
@@ -949,6 +1016,9 @@ func (c *Client) doOnce(ctx context.Context, rawURL string, attempt int, logUpst
 		if errors.As(doErr, &dnsErr) && dnsErr.IsNotFound {
 			return nil, false, 0, fmt.Errorf("request %s: %w", safeURL, redactNetErr(doErr))
 		}
+		if IsTLSCertError(doErr) {
+			return nil, false, 0, fmt.Errorf("request %s: %w", safeURL, redactNetErr(doErr))
+		}
 		if isTimeoutError(doErr) {
 			return nil, false, 0, fmt.Errorf("%w: request %s: %v", ErrTimeout, safeURL, redactNetErr(doErr))
 		}
@@ -1060,6 +1130,10 @@ func stripURLUserInfo(rawURL string) string {
 		return RedactURL(trimmed)
 	}
 	u.User = nil
+	if safePath := redactSensitivePath(u.Path); safePath != u.Path {
+		u.Path = safePath
+		u.RawPath = ""
+	}
 	return u.String()
 }
 
