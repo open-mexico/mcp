@@ -123,6 +123,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 	}
 
+	allowedLoopback := extractExplicitLoopbackHosts(cfg.datamxURL)
+	if cfg.inegiDENUEToken != "" {
+		allowedLoopback = append(allowedLoopback, extractExplicitLoopbackHosts(cfg.inegiDENUEURL)...)
+	}
+
 	httpClient := client.New(client.Options{
 		Timeout:              cfg.httpTimeout,
 		MaxAttempts:          cfg.httpRetries,
@@ -131,7 +136,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		CacheMaxEntries:      cfg.cacheMaxEntries,
 		CacheMaxBytes:        cfg.cacheMaxBytes,
 		CacheDisabled:        cfg.cacheTTL == 0 || cfg.cacheMaxEntries == 0 || cfg.cacheMaxBytes == 0,
-		AllowedLoopbackHosts: extractExplicitLoopbackHosts(cfg.datamxURL),
+		AllowedLoopbackHosts: allowedLoopback,
 		Logger:               logger,
 		UpstreamLogHook:      upstreamLogHook,
 	})
@@ -167,15 +172,29 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		})
 	}
 
+	providers := []server.ToolProvider{ckanProvider}
+	inegiDENUEEnabled := cfg.inegiDENUEToken != ""
+	if inegiDENUEEnabled {
+		denueProvider := tools.NewINEGIDENUEProvider(httpClient, tools.INEGIDENUEOptions{
+			BaseURL:       cfg.inegiDENUEURL,
+			Token:         cfg.inegiDENUEToken,
+			DefaultFormat: cfg.defaultFormat,
+			Logger:        logger,
+		})
+		providers = append(providers, denueProvider)
+		logger.Info("inegi denue provider enabled", "base_url", cfg.inegiDENUEURL)
+	}
+
 	writeTimeout := max(60*time.Second, cfg.httpTimeout*2, cfg.federatedTimeout*2)
 
 	srv, err := server.New(server.Config{
-		Name:      "mcp-mexico",
-		Version:   version,
-		PublicURL: cfg.publicURL,
-		Portals:   portalSummaries,
-		Logger:    logger,
-		Providers: []server.ToolProvider{ckanProvider},
+		Name:              "mcp-mexico",
+		Version:           version,
+		PublicURL:         cfg.publicURL,
+		Portals:           portalSummaries,
+		INEGIDENUEEnabled: inegiDENUEEnabled,
+		Logger:            logger,
+		Providers:         providers,
 		ReadinessChecks: map[string]func(context.Context) error{
 			"ckan": ckanProvider.CheckHealth,
 		},

@@ -22,6 +22,8 @@ func TestParseFlagsDefaultsAndEnv(t *testing.T) {
 	t.Setenv("PORT", "9091")
 	t.Setenv("MCP_PUBLIC_URL", "https://mcp.open-mexico.com/")
 	t.Setenv("DATAMX_BASE_URL", "https://ckan.example.mx/")
+	t.Setenv("INEGI_DENUE_TOKEN", "11111111-2222-3333-4444-555555555555")
+	t.Setenv("INEGI_DENUE_BASE_URL", "https://inegi.example.mx/")
 	t.Setenv("MCP_PORTALS", "cdmx, IMSS")
 	t.Setenv("SENTRY_DSN", "https://key@sentry.example.mx/1")
 	t.Setenv("SENTRY_ENVIRONMENT", "staging")
@@ -38,6 +40,9 @@ func TestParseFlagsDefaultsAndEnv(t *testing.T) {
 	}
 	if cfg.datamxURL != "https://ckan.example.mx" {
 		t.Fatalf("expected env DATAMX_BASE_URL override trimmed, got %q", cfg.datamxURL)
+	}
+	if cfg.inegiDENUEToken != "11111111-2222-3333-4444-555555555555" || cfg.inegiDENUEURL != "https://inegi.example.mx" {
+		t.Fatalf("unexpected INEGI DENUE env defaults: token=%q url=%q", cfg.inegiDENUEToken, cfg.inegiDENUEURL)
 	}
 	if cfg.publicURL != "https://mcp.open-mexico.com" {
 		t.Fatalf("expected env MCP_PUBLIC_URL trimmed, got %q", cfg.publicURL)
@@ -67,6 +72,8 @@ func TestParseFlagsOverrides(t *testing.T) {
 		"--public-url=https://mcp.open-mexico.com/",
 		"--format=markdown",
 		"--datamx-url=https://datos.test",
+		"--inegi-denue-token=aaaa-bbbb-cccc",
+		"--inegi-denue-url=https://denue.test/",
 		"--portals=datamx,jalisco,datamx",
 		"--federated-timeout=4s",
 		"--http-timeout=5s",
@@ -112,6 +119,17 @@ func TestParseFlagsOverrides(t *testing.T) {
 	}
 	if cfg.queryLogFile != "/tmp/q.jsonl" || cfg.upstreamLogFile != "/tmp/u.jsonl" {
 		t.Fatalf("unexpected dev log overrides: query=%q upstream=%q", cfg.queryLogFile, cfg.upstreamLogFile)
+	}
+	if cfg.inegiDENUEToken != "aaaa-bbbb-cccc" || cfg.inegiDENUEURL != "https://denue.test" {
+		t.Fatalf("unexpected INEGI DENUE overrides: token=%q url=%q", cfg.inegiDENUEToken, cfg.inegiDENUEURL)
+	}
+
+	// Fail-fast token validation must reject invalid tokens without echoing the secret value.
+	const badToken = "bad token/with?chars"
+	if _, err := parseFlags([]string{"--inegi-denue-token=" + badToken}, io.Discard); err == nil {
+		t.Fatal("expected fail-fast error for invalid --inegi-denue-token")
+	} else if strings.Contains(err.Error(), badToken) {
+		t.Fatalf("error message leaked invalid token: %v", err)
 	}
 }
 

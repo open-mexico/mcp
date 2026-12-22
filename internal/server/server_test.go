@@ -1468,3 +1468,115 @@ func TestMultiHeaderXFFFlushPanicErrAbortAndDynamicVary(t *testing.T) {
 		t.Fatalf("expected 403 Forbidden for DNS rebinding Host on loopback listener, got %d: %s", rebindRec.Code, rebindRec.Body.String())
 	}
 }
+
+func TestServerWithINEGIDENUEProviderIntegration(t *testing.T) {
+	ckan := newMockCKANServer(t)
+	denueMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "/app/api/denue/v1/consulta/Cuantificar/") {
+			_, _ = w.Write([]byte(`[{"AE":"722511","AG":"09","Total":"1234"}]`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer denueMock.Close()
+
+	hc := client.New(client.Options{
+		Timeout:                  2 * time.Second,
+		MaxAttempts:              1,
+		CacheDisabled:            true,
+		AllowPrivatePreviewHosts: true,
+	})
+	ckanProv := tools.NewDataMXProvider(hc, ckan.URL, format.FormatTOON, nil)
+	denueProv := tools.NewINEGIDENUEProvider(hc, tools.INEGIDENUEOptions{
+		BaseURL:       denueMock.URL,
+		Token:         "11111111-2222-3333-4444-555555555555",
+		DefaultFormat: format.FormatTOON,
+	})
+
+	srv, err := New(Config{
+		Name:              "mcp-mexico",
+		Version:           "test",
+		INEGIDENUEEnabled: true,
+		Providers:         []ToolProvider{ckanProv, denueProv},
+	})
+	if err != nil {
+		t.Fatalf("server.New with DENUE failed: %v", err)
+	}
+	handler := srv.HTTPHandler()
+
+	// 1. /llms.txt documents DENUE tools when enabled.
+	recLLMs := httptest.NewRecorder()
+	handler.ServeHTTP(recLLMs, httptest.NewRequest(http.MethodGet, "/llms.txt", nil))
+	if recLLMs.Code != http.StatusOK || !strings.Contains(recLLMs.Body.String(), "denue_buscar_cerca") {
+		t.Fatalf("expected /llms.txt to document DENUE tools, got %d:\n%s", recLLMs.Code, recLLMs.Body.String())
+	}
+
+	postMCP := func(method, name, body string) map[string]any {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("MCP-Protocol-Version", "2026-07-28")
+		req.Header.Set("Mcp-Method", method)
+		if name != "" {
+			req.Header.Set("Mcp-Name", name)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("MCP HTTP %d: %s", rec.Code, rec.Body.String())
+		}
+		var parsed map[string]any
+		raw := strings.TrimSpace(rec.Body.String())
+		// Handle optional SSE framing.
+		if strings.HasPrefix(raw, "event:") || strings.HasPrefix(raw, "data:") {
+			for _, line := range strings.Split(raw, "\n") {
+				if strings.HasPrefix(line, "data:") {
+					raw = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+					break
+				}
+			}
+		}
+		if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+			t.Fatalf("unmarshal MCP response %q: %v", raw, err)
+		}
+		return parsed
+	}
+
+	// 2. tools/list advertises 11 tools (7 CKAN + 4 DENUE).
+	listResp := postMCP("tools/list", "", `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`)
+	listResult := listResp["result"].(map[string]any)
+	toolsArr := listResult["tools"].([]any)
+	if len(toolsArr) != 11 {
+		t.Fatalf("expected 11 tools with DENUE enabled, got %d", len(toolsArr))
+	}
+
+	// 3. tools/call invokes denue_cuantificar end-to-end.
+	callResp := postMCP("tools/call", "denue_cuantificar", `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":"denue_cuantificar","arguments":{"actividad":"722511","area_geografica":"09","formato":"json"}}}`)
+	callResult := callResp["result"].(map[string]any)
+	if isErr, _ := callResult["isError"].(bool); isErr {
+		t.Fatalf("denue_cuantificar returned error: %+v", callResult)
+	}
+	structured := callResult["structuredContent"].(map[string]any)
+	if int(structured["total"].(float64)) != 1234 {
+		t.Fatalf("expected total=1234, got %+v", structured)
+	}
+
+	// 4. resources/read serves mexico://inegi/denue/catalogos.
+	resResp := postMCP("resources/read", "mexico://inegi/denue/catalogos", `{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"uri":"mexico://inegi/denue/catalogos"}}`)
+	resResult := resResp["result"].(map[string]any)
+	contents := resResult["contents"].([]any)
+	if len(contents) != 1 || !strings.Contains(contents[0].(map[string]any)["text"].(string), "Ciudad de México") {
+		t.Fatalf("unexpected DENUE catalog resource: %+v", resResult)
+	}
+
+	// 5. completion/complete routes entidad to INEGIDENUEProvider.
+	compResp := postMCP("completion/complete", "", `{"jsonrpc":"2.0","id":4,"method":"completion/complete","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"ref":{"type":"ref/prompt","name":"explorar_unidades_economicas_denue"},"argument":{"name":"entidad","value":"jal"}}}`)
+	compResult := compResp["result"].(map[string]any)
+	completion := compResult["completion"].(map[string]any)
+	values := completion["values"].([]any)
+	if len(values) != 1 || values[0].(string) != "14" {
+		t.Fatalf("expected completion [\"14\"], got %+v", completion)
+	}
+}

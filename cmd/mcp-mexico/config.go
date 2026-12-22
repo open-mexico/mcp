@@ -32,6 +32,8 @@ type config struct {
 	publicURL             string
 	defaultFormat         format.Format
 	datamxURL             string
+	inegiDENUEToken       string
+	inegiDENUEURL         string
 	portalIDs             []string
 	federatedTimeout      time.Duration
 	httpTimeout           time.Duration
@@ -81,6 +83,11 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 	if defaultDataMXURL == "" {
 		defaultDataMXURL = tools.DefaultDataMXBaseURL
 	}
+	defaultINEGIDENUEToken := strings.TrimSpace(os.Getenv("INEGI_DENUE_TOKEN"))
+	defaultINEGIDENUEURL := strings.TrimSpace(os.Getenv("INEGI_DENUE_BASE_URL"))
+	if defaultINEGIDENUEURL == "" {
+		defaultINEGIDENUEURL = tools.DefaultINEGIDENUEBaseURL
+	}
 	defaultPortalsRaw := strings.TrimSpace(os.Getenv("MCP_PORTALS"))
 	defaultSentryDSN := strings.TrimSpace(os.Getenv("SENTRY_DSN"))
 	defaultSentryEnv := strings.TrimSpace(os.Getenv("SENTRY_ENVIRONMENT"))
@@ -105,6 +112,8 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 		rawPublicURL          = fs.String("public-url", defaultPublicURL, "URL pública base del servidor para la página raíz, canonical, sitemap y snippets de instalación (ej. https://mcp.open-mexico.com; env: MCP_PUBLIC_URL; vacío = autodetectar)")
 		rawFormat             = fs.String("format", defaultFormat, "Formato de salida por defecto: toon, json o markdown (env: MCP_FORMAT)")
 		datamxURL             = fs.String("datamx-url", defaultDataMXURL, "URL base de la instancia CKAN principal datamx (env: DATAMX_BASE_URL)")
+		inegiDENUEToken       = fs.String("inegi-denue-token", defaultINEGIDENUEToken, "Token gratuito de la API INEGI DENUE v1 para habilitar herramientas denue_* (env: INEGI_DENUE_TOKEN; vacío = desactivado)")
+		inegiDENUEURL         = fs.String("inegi-denue-url", defaultINEGIDENUEURL, "URL base de la API INEGI DENUE v1 (env: INEGI_DENUE_BASE_URL)")
 		rawPortals            = fs.String("portals", defaultPortalsRaw, "IDs de fuentes de datos abiertos a habilitar separados por coma (env: MCP_PORTALS; vacío = todas las fuentes activas)")
 		federatedTimeout      = fs.Duration("federated-timeout", tools.DefaultFederatedTimeout, "Timeout máximo para búsquedas y resoluciones federadas en múltiples portales")
 		httpTimeout           = fs.Duration("http-timeout", client.DefaultTimeout, "Timeout por petición HTTP hacia APIs externas")
@@ -140,6 +149,14 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 	validatedURL, err := validateBaseURL(*datamxURL)
 	if err != nil {
 		return config{}, fmt.Errorf("valor inválido para --datamx-url: %w", err)
+	}
+	validatedINEGIDENUEURL, err := validateBaseURL(*inegiDENUEURL)
+	if err != nil {
+		return config{}, fmt.Errorf("valor inválido para --inegi-denue-url: %w", err)
+	}
+	trimmedDENUEToken := strings.TrimSpace(*inegiDENUEToken)
+	if err := tools.ValidateINEGIDENUEToken(trimmedDENUEToken); err != nil {
+		return config{}, fmt.Errorf("valor inválido para --inegi-denue-token: %w", err)
 	}
 	var validatedPublicURL string
 	if trimmedPublicURL := strings.TrimSpace(*rawPublicURL); trimmedPublicURL != "" {
@@ -228,6 +245,8 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 		publicURL:             validatedPublicURL,
 		defaultFormat:         outFmt,
 		datamxURL:             validatedURL,
+		inegiDENUEToken:       strings.TrimSpace(*inegiDENUEToken),
+		inegiDENUEURL:         validatedINEGIDENUEURL,
 		portalIDs:             portalIDs,
 		federatedTimeout:      *federatedTimeout,
 		httpTimeout:           *httpTimeout,

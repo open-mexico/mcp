@@ -671,7 +671,14 @@ func (s *Server) buildLLMsTxtBytes(baseURL, mcpEndpoint string, total, ckanCount
 	b.WriteString("- `obtener_conjunto_datos`: Metadatos completos y recursos de un dataset por `id` o `portal:id` (auto-resuelve `portal` si se omite).\n")
 	b.WriteString("- `previsualizar_recurso`: Vista previa tabular acotada (DataStore CKAN/DKAN, CSV, TSV, JSON, GeoJSON, XLSX y ZIP).\n")
 	b.WriteString("- `consultar_datos`: Filtra filas (`filtros` por columna y `consulta`), proyecta `campos`, ordena y obtiene valores `distintos`.\n")
-	b.WriteString("- `resumir_recurso`: Perfila columnas de un recurso tabular (tipos inferidos, nulos, mínimo/máximo/promedio y valores frecuentes).\n\n")
+	b.WriteString("- `resumir_recurso`: Perfila columnas de un recurso tabular (tipos inferidos, nulos, mínimo/máximo/promedio y valores frecuentes).\n")
+	if s.inegiDENUEEnabled {
+		b.WriteString("- `denue_buscar_cerca`: Busca unidades económicas en el INEGI DENUE alrededor de una coordenada (latitud, longitud) en un radio de hasta 5,000 metros.\n")
+		b.WriteString("- `denue_buscar`: Busca establecimientos en el INEGI DENUE por palabra clave, entidad, municipio, localidad, clave SCIAN y/o estrato con paginación.\n")
+		b.WriteString("- `denue_obtener_ficha`: Obtiene el detalle completo de un establecimiento del INEGI DENUE por su `id`.\n")
+		b.WriteString("- `denue_cuantificar`: Devuelve el conteo rápido de establecimientos en el INEGI DENUE por actividad SCIAN, área geográfica y estrato.\n")
+	}
+	b.WriteByte('\n')
 
 	b.WriteString("## Recursos y enlaces\n\n")
 	fmt.Fprintf(&b, "- [Página principal e instalador](%s/)\n", baseURL)

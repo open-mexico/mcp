@@ -211,7 +211,11 @@ El objetivo central de **`mcp-mexico`** es permitir **consultar todos los datos 
 │       ├── ckan_orgs.go        # Herramienta listar_organizaciones (descubrimiento de dependencias publicadoras)
 │       ├── ckan_query.go       # Herramienta consultar_datos (filtrado, proyección, ordenamiento y valores distintos)
 │       ├── ckan_summary.go     # Herramienta resumir_recurso (perfilado de tipos, nulos, rangos, promedio y top valores)
-│       └── ckan_resources.go   # Recursos (mexico://...), 3 prompts guiados, Complete por Ref y política de caché
+│       ├── ckan_resources.go   # Recursos (mexico://...), 3 prompts guiados, Complete por Ref y política de caché
+│       ├── denue_models.go     # Modelos y catálogos estáticos (entidades y estratos) para INEGI DENUE v1
+│       ├── denue_provider.go   # Proveedor opt-in INEGI DENUE v1 (4 herramientas denue_*, recurso, prompt y completions)
+│       ├── denue_render.go     # Renderizado TOON / JSON / Markdown para resultados y fichas del DENUE
+│       └── denue_provider_test.go # Pruebas unitarias offline de INEGI DENUE v1
 ├── scripts/
 │   └── smoke.py                # Smoke test offline (stdio + HTTP 2025-11-25/2026-07-28 + --serve mock)
 ├── .dockerignore
@@ -440,6 +444,8 @@ make dist
 | `--public-url` | `""` | Env: `MCP_PUBLIC_URL`. URL pública base para canonical, sitemap, `llms.txt` y snippets de instalación (ej. `https://mcp.open-mexico.com`; vacío = autodetectar de forma segura). |
 | `--format` | `toon` | Env: `MCP_FORMAT`. Formato de salida por defecto: `toon`, `json` o `markdown`. |
 | `--datamx-url` | `https://datamx.io` | Env: `DATAMX_BASE_URL`. Sobrescribe la URL base del portal `datamx` (validada fail-fast). |
+| `--inegi-denue-token` | `""` | Env: `INEGI_DENUE_TOKEN`. Token gratuito de la API INEGI DENUE v1 (`https://www.inegi.org.mx/servicios/api_denue.html`); cuando se define habilita las 4 herramientas `denue_*` (vacío = desactivado). |
+| `--inegi-denue-url` | `https://www.inegi.org.mx` | Env: `INEGI_DENUE_BASE_URL`. Sobrescribe la URL base de la API INEGI DENUE v1 (validada fail-fast). |
 | `--portals` | `""` | Env: `MCP_PORTALS`. IDs de fuentes de datos abiertos a habilitar separados por coma (vacío = las 27 fuentes activas). |
 | `--federated-timeout` | `8s` | Timeout máximo para búsquedas y resoluciones federadas en múltiples portales. |
 | `--http-timeout` | `15s` | Timeout por petición HTTP hacia APIs públicas (no se reintenta). |
@@ -478,6 +484,10 @@ Todas las herramientas son de solo lectura, devuelven errores en español como `
 | `previsualizar_recurso` | Devuelve una muestra tabular acotada (máx. 50 columnas × 50 filas) desde `DataStore` o archivo directo (`CSV`, `TSV`, `JSON`, `GeoJSON`, `XLSX`, `ZIP`). |
 | `consultar_datos` | Filtra filas por igualdad exacta o texto libre, proyecta columnas, ordena y obtiene valores únicos (`distintos`) sin descargar todo el archivo. |
 | `resumir_recurso` | Perfila columnas (`numero`, `fecha`, `booleano`, `texto`, `vacio`), nulos, valores únicos, mínimo, máximo, promedio y los 5 valores más frecuentes. |
+| `denue_buscar_cerca` *(opt-in INEGI DENUE)* | Busca unidades económicas alrededor de una coordenada (`latitud`, `longitud`) en un radio de hasta `5,000` metros (requiere `INEGI_DENUE_TOKEN`). |
+| `denue_buscar` *(opt-in INEGI DENUE)* | Busca establecimientos por palabra clave, entidad (`00`–`32`), municipio, localidad, clave SCIAN y/o estrato de personal con paginación (`BuscarEntidad`, `Nombre` y `BuscarAreaActEstr`). |
+| `denue_obtener_ficha` *(opt-in INEGI DENUE)* | Obtiene el detalle completo de un establecimiento del DENUE por su identificador numérico `id` (`Ficha`). |
+| `denue_cuantificar` *(opt-in INEGI DENUE)* | Devuelve el conteo rápido de establecimientos por actividad SCIAN, área geográfica y estrato (`Cuantificar`). |
 
 <details>
 <summary><strong>📖 Ver referencia completa de parámetros de las 7 herramientas MCP</strong></summary>
