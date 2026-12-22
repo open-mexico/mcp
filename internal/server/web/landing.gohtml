@@ -55,6 +55,7 @@
     <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
     <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 16v-4M12 8h.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
   </svg>
 
   <a href="#contenido-principal" class="skip-link visually-hidden">Saltar al contenido principal</a>
@@ -77,7 +78,7 @@
             </button>
             <ul id="site-menu" class="site-menu" popover="auto">
               <li><a href="#instalar">Conectar</a></li>
-              <li><a href="#probar">Probar</a></li>
+              <li><a href="#probar">Catálogo</a></li>
               <li><a href="#proyecto">Proyecto</a></li>
               <li><a href="#portales">Fuentes</a></li>
             </ul>
@@ -123,7 +124,7 @@
       <p class="hero-secondary">
         <a href="#instalar" class="link-cta">¿Cómo lo conecto?</a>
         <span aria-hidden="true">·</span>
-        <a href="#probar" class="link-cta">Pruébalo sin instalar <svg class="icon icon-inline" aria-hidden="true"><use href="#i-arrow-down"/></svg></a>
+        <a href="#probar" class="link-cta">Explorar catálogo de datos <svg class="icon icon-inline" aria-hidden="true"><use href="#i-arrow-down"/></svg></a>
       </p>
     </section>
 
@@ -359,24 +360,29 @@ make build
 
     <section id="probar" class="section" aria-labelledby="titulo-probar">
       <div class="section-head">
-        <h2 id="titulo-probar">Pruébalo aquí</h2>
-        <p class="section-intro">Explora en vivo qué información pública puedes encontrar antes de conectar tu asistente.</p>
+        <h2 id="titulo-probar">Explora el catálogo de datos</h2>
+        <p class="section-intro">Este buscador <strong>no es una IA</strong>: solo consulta los portales oficiales por palabras clave y muestra los conjuntos de datos disponibles. Para hacer preguntas en lenguaje natural, <a href="#instalar">conecta tu asistente arriba</a>.</p>
       </div>
 
       <div class="card search-card">
+        <p id="buscador-aviso" class="catalog-note">
+          <svg class="icon" aria-hidden="true"><use href="#i-info"/></svg>
+          <span><strong>Buscador por palabras clave (sin IA):</strong> escribe 1 a 3 palabras del tema (ej. <em>calidad del aire</em> o <em>presupuesto</em>). No responde preguntas conversacionales.</span>
+        </p>
+
         <div class="chip-row" role="group" aria-labelledby="chip-label">
-          <span class="chip-label" id="chip-label">Prueba con:</span>
+          <span class="chip-label" id="chip-label">Temas de ejemplo:</span>
           <button type="button" class="example-chip" data-example-query="calidad del aire">Calidad del aire</button>
           <button type="button" class="example-chip" data-example-query="salud" data-example-portal="imss">Salud IMSS</button>
           <button type="button" class="example-chip" data-example-query="transporte" data-example-portal="cdmx">Transporte CDMX</button>
           <button type="button" class="example-chip" data-example-query="presupuesto">Presupuesto</button>
         </div>
 
-        <search aria-label="Buscar conjuntos de datos abiertos de México">
+        <search aria-label="Buscar conjuntos de datos abiertos de México por palabras clave">
           <form id="buscar-datos-form" class="search-form" action="/mcp" method="post" toolname="buscar_conjuntos_datos" tooldescription="Busca conjuntos de datos abiertos publicados en México (federado en todos los portales activos o enfocado en una fuente específica)." toolautosubmit>
             <div class="field field-grow">
-              <label for="consulta-input">¿Qué tema quieres buscar?</label>
-              <input id="consulta-input" name="consulta" type="search" maxlength="500" placeholder="Ej. calidad del aire, transporte, escuelas" required enterkeyhint="search" autocomplete="off" toolparamdescription="Palabras clave a buscar en los conjuntos de datos abiertos de México (máx. 500 caracteres).">
+              <label for="consulta-input">Palabras clave del tema</label>
+              <input id="consulta-input" name="consulta" type="search" maxlength="500" placeholder="Ej. calidad del aire, transporte, escuelas" aria-describedby="buscador-aviso" required enterkeyhint="search" autocomplete="off" toolparamdescription="Palabras clave a buscar en los conjuntos de datos abiertos de México (máx. 500 caracteres).">
             </div>
             <div class="field">
               <label for="portal-select">Fuente (opcional)</label>

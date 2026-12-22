@@ -703,6 +703,7 @@
   for (const chip of exampleChips) {
     chip.addEventListener('click', () => {
       if (!searchForm || !queryInput) return;
+      queryInput.removeAttribute('aria-invalid');
       queryInput.value = chip.getAttribute('data-example-query') || '';
       if (portalSelect) {
         const wantedPortal = chip.getAttribute('data-example-portal') || '';
@@ -711,6 +712,152 @@
       }
       submitSearchForm();
     });
+  }
+
+  queryInput?.addEventListener('input', () => {
+    queryInput.removeAttribute('aria-invalid');
+  });
+
+  // Detect natural-language / conversational LLM prompts so users never mistake the keyword catalog search for an AI chat.
+  const QUESTION_AND_CHAT_TOKENS = new Set([
+    'que', 'como', 'cual', 'cuales', 'cuanto', 'cuanta', 'cuantos', 'cuantas',
+    'cuando', 'donde', 'adonde', 'quien', 'quienes', 'porque',
+    'dime', 'dame', 'muestrame', 'mostrarme', 'explicame', 'explica',
+    'resumeme', 'resumir', 'resume', 'analiza', 'analizar', 'compara', 'comparar',
+    'buscame', 'encuentrame', 'ayudame', 'puedes', 'podrias', 'quiero', 'quisiera',
+    'necesito', 'sabes', 'conoces', 'hola', 'porfa',
+  ]);
+
+  const CONVERSATIONAL_PREFIXES = [
+    ['hay', 'datos'],
+    ['tienes', 'datos'],
+    ['existen', 'datos'],
+    ['existe', 'algun'],
+    ['me', 'puedes'],
+    ['me', 'das'],
+    ['por', 'favor'],
+  ];
+
+  const QUERY_STOPWORDS = new Set([
+    ...QUESTION_AND_CHAT_TOKENS,
+    'el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas', 'de', 'del', 'al', 'a',
+    'en', 'con', 'por', 'para', 'sin', 'sobre', 'acerca', 'entre', 'hasta', 'desde',
+    'hay', 'tiene', 'tienen', 'esta', 'estan', 'estas', 'estoy', 'son', 'es', 'fue', 'fueron', 'ser',
+    'datos', 'dato', 'informacion', 'conjunto', 'conjuntos', 'catalogo', 'archivos', 'archivo',
+    'abiertos', 'abierto', 'oficiales', 'oficial', 'publicos', 'publico', 'publica', 'publican',
+    'mexico', 'favor', 'me', 'te', 'se', 'lo', 'le', 'les', 'nos', 'mi', 'tu', 'su', 'sus',
+    'y', 'e', 'o', 'u', 'si', 'no', 'mas', 'muy', 'todo', 'toda', 'todos', 'todas',
+    'algun', 'alguna', 'algunos', 'algunas', 'este', 'esta', 'estos', 'estas', 'ese', 'esa',
+  ]);
+
+  function normalizeWordToken(word) {
+    return word
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+  }
+
+  function detectConversationalQuery(rawQuery) {
+    const text = String(rawQuery || '').trim();
+    if (!text) return null;
+
+    const rawWords = text.match(/[\p{L}\p{N}]+/gu) || [];
+    const normalized = rawWords.map(normalizeWordToken);
+    const matched = [];
+
+    if (text.includes('?') || text.includes('¿')) {
+      matched.push('signos de pregunta (¿?)');
+    }
+
+    for (let i = 0; i < normalized.length; i++) {
+      if (QUESTION_AND_CHAT_TOKENS.has(normalized[i])) {
+        const displayWord = `«${rawWords[i].toLowerCase()}»`;
+        if (!matched.includes(displayWord)) matched.push(displayWord);
+      }
+    }
+
+    if (matched.length === 0 && normalized.length >= 2) {
+      for (const [first, second] of CONVERSATIONAL_PREFIXES) {
+        if (normalized[0] === first && normalized[1] === second) {
+          matched.push(`«${rawWords[0]} ${rawWords[1]}»`);
+          break;
+        }
+      }
+    }
+
+    if (matched.length === 0) return null;
+
+    const kept = [];
+    const seen = new Set();
+    for (let i = 0; i < rawWords.length; i++) {
+      const norm = normalized[i];
+      if (norm.length < 2 || QUERY_STOPWORDS.has(norm) || seen.has(norm)) continue;
+      seen.add(norm);
+      kept.push(rawWords[i]);
+      if (kept.length >= 5) break;
+    }
+
+    return {
+      triggers: matched.slice(0, 3),
+      suggestedKeywords: kept.join(' ').slice(0, 60).trim(),
+    };
+  }
+
+  function renderConversationalNotice(container, rawQuery, detection, baseArgs) {
+    container.replaceChildren();
+    const box = document.createElement('div');
+    box.className = 'ai-notice-box';
+    box.setAttribute('role', 'status');
+
+    const head = document.createElement('p');
+    head.className = 'ai-notice-head';
+    head.appendChild(createIcon('i-info'));
+    const headText = document.createElement('span');
+    headText.textContent = 'Este buscador no es una IA: solo muestra conjuntos de datos por palabras clave.';
+    head.appendChild(headText);
+    box.appendChild(head);
+
+    const body = document.createElement('p');
+    body.className = 'ai-notice-body';
+    const reason = detection.triggers.length > 0 ? ` (${detection.triggers.join(', ')})` : '';
+    body.textContent = `Detectamos una pregunta o instrucción conversacional${reason}. Aquí no hay un modelo de lenguaje conectado que responda preguntas: este cuadro solo filtra títulos y descripciones en los portales oficiales.`;
+    box.appendChild(body);
+
+    const actions = document.createElement('div');
+    actions.className = 'result-actions';
+
+    if (detection.suggestedKeywords) {
+      const searchKeywordsBtn = document.createElement('button');
+      searchKeywordsBtn.type = 'button';
+      searchKeywordsBtn.className = 'btn btn-primary btn-sm';
+      searchKeywordsBtn.textContent = `Buscar palabras clave: «${detection.suggestedKeywords}»`;
+      searchKeywordsBtn.addEventListener('click', () => {
+        if (queryInput) {
+          queryInput.value = detection.suggestedKeywords;
+          queryInput.removeAttribute('aria-invalid');
+        }
+        void performSearch({ ...baseArgs, consulta: detection.suggestedKeywords });
+      });
+      actions.appendChild(searchKeywordsBtn);
+    }
+
+    actions.appendChild(
+      createCopyButton(
+        'Copiar pregunta para tu IA',
+        '',
+        rawQuery,
+        detection.suggestedKeywords ? 'btn-secondary' : 'btn-primary',
+      ),
+    );
+
+    const connectLink = document.createElement('a');
+    connectLink.href = '#instalar';
+    connectLink.className = 'btn btn-secondary btn-sm';
+    connectLink.textContent = 'Conectar en Claude o ChatGPT';
+    actions.appendChild(connectLink);
+
+    box.appendChild(actions);
+    container.appendChild(box);
   }
 
   let searchController = null;
@@ -762,6 +909,17 @@
         renderError(resultsEl, 'Escribe al menos una palabra clave para buscar.');
         queryInput?.focus();
         promise = Promise.resolve({ content: [{ type: 'text', text: 'Falta el parámetro obligatorio consulta.' }], isError: true });
+      } else if (!event.agentInvoked) {
+        const conversational = detectConversationalQuery(consulta);
+        if (conversational) {
+          if (searchController) searchController.abort();
+          queryInput?.setAttribute('aria-invalid', 'true');
+          renderConversationalNotice(resultsEl, consulta, conversational, args);
+          promise = Promise.resolve({ content: [{ type: 'text', text: 'Consulta conversacional detectada en el buscador por palabras clave.' }], isError: false });
+        } else {
+          queryInput?.removeAttribute('aria-invalid');
+          promise = performSearch(args);
+        }
       } else {
         promise = performSearch(args);
       }

@@ -109,6 +109,10 @@ func TestLandingPageSEOAEOWebMCPAndStrictCSP(t *testing.T) {
 		`id="tab-dev"`,
 		`id="claude-endpoint-url"`,
 		`id="chatgpt-endpoint-url"`,
+		`Explora el catálogo de datos`,
+		`id="buscador-aviso"`,
+		`aria-describedby="buscador-aviso"`,
+		`no es una IA`,
 		`data-example-query="calidad del aire"`,
 		`data-copy-text="`,
 		"Nacional y federal",
@@ -308,7 +312,7 @@ func TestLandingCompanionEndpointsAndGzipAnd404Preservation(t *testing.T) {
 		t.Fatalf("read gzipped /app.js: %v", err)
 	}
 	jsText := string(jsBytes)
-	for _, needle := range []string{"modelContext", "registerTool", "agentInvoked", "respondWith", "obtener_configuracion_instalacion", "sc.conjuntos", "item.actualizado", "theme-toggle", "nav-toggle", "site-menu", "color-scheme", "data-example-query", "data-copy-text"} {
+	for _, needle := range []string{"modelContext", "registerTool", "agentInvoked", "respondWith", "obtener_configuracion_instalacion", "sc.conjuntos", "item.actualizado", "theme-toggle", "nav-toggle", "site-menu", "detectConversationalQuery", "Este buscador no es una IA", "color-scheme", "data-example-query", "data-copy-text"} {
 		if !strings.Contains(jsText, needle) {
 			t.Errorf("/app.js missing %q", needle)
 		}
