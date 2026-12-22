@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Responsive landing page across mobile, tablet, and desktop viewports (`internal/server/web/landing.{gohtml,css,js}`):** Fixed horizontal page overflow when opening developer configuration `<pre>` blocks (`minmax(0, 1fr)` grid tracks and `min-inline-size: 0` containment), replaced the clipped two-row mobile header (`order`-reordered controls) with an accessible native Popover menu (`popover="auto"` + `anchor()` positioning with fallback and `44px` touch targets) that preserves DOM/visual focus order, eliminated `#tab-dev` tablist clipping at `320px`–`375px`, converted `#buscar-datos-form` to container-queried responsive tracks with single-line `<select>` ellipsis truncation, aligned `.copy-tip` tooltips directly over left-aligned prompt/result copy buttons, and added `100dvh`, `viewport-fit=cover` safe-area insets, and zoom-friendly `clamp()` typography.
+- **Clarified keyword-only catalog search vs. connected LLM on landing page (`internal/server/web/landing.{gohtml,css,js}`):** Reframed `#probar` as an explicit non-AI keyword catalog explorer (`Explora el catálogo de datos`, persistent `#buscador-aviso` notice linked via `aria-describedby`) and added client-side conversational/question detection (`qué`, `cómo`, `cuál`, `cuántos`, `dónde`, `¿?`, chatbot verbs) that intercepts natural-language prompts with a guidance banner offering one-click extracted keyword search, prompt copy, and `#instalar` assistant setup links.
 
 ## [1.0.0] - 2026-12-21
 
