@@ -945,7 +945,7 @@ No abras issues públicos para fallos de seguridad. Consulta [SECURITY.md](SECUR
 
 - Comparte este proyecto con otros desarrolladores, periodistas, economistas, investigadores y entusiastas de los datos abiertos 🗣📢
 - Da una estrella ⭐ al repositorio si te ha sido útil
-- Propón nuevos portales públicos de México para seguir ampliando el catálogo 🇲🇽
+- [Propón nuevos portales o páginas de datos públicos de México en este formulario](https://forms.gle/hAfqmJLd1e8nS1f49) para seguir ampliando el catálogo 🇲🇽
 
 **Made with ❤️ by [macarthuror](https://github.com/macarthuror) · [Open México](https://github.com/open-mexico)**
 
