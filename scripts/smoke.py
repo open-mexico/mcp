@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import http.server
 import json
+import os
 import signal
 import socket
 import subprocess
@@ -28,6 +29,37 @@ EXPECTED_TOOLS = {
     "consultar_datos",
     "resumir_recurso",
 }
+
+SMOKE_SCRUBBED_ENV_KEYS = {
+    "PORT",
+    "MCP_TRANSPORT",
+    "MCP_HOST",
+    "MCP_PUBLIC_URL",
+    "MCP_FORMAT",
+    "MCP_PORTALS",
+    "MCP_LOG_LEVEL",
+    "MCP_LOG_FORMAT",
+    "MCP_QUERY_LOG_FILE",
+    "MCP_UPSTREAM_LOG_FILE",
+    "DATAMX_BASE_URL",
+    "INEGI_TOKEN",
+    "INEGI_DENUE_TOKEN",
+    "INEGI_DENUE_BASE_URL",
+    "INEGI_INDICADORES_TOKEN",
+    "INEGI_INDICADORES_BASE_URL",
+    "INEGI_SAKBE_TOKEN",
+    "INEGI_SAKBE_BASE_URL",
+    "BANXICO_SIE_TOKEN",
+    "BANXICO_SIE_BASE_URL",
+    "SENTRY_DSN",
+    "SENTRY_ENVIRONMENT",
+    "SENTRY_TRACES_SAMPLE_RATE",
+}
+
+
+def clean_smoke_env() -> dict[str, str]:
+    """Return an isolated environment so ambient shell tokens/config do not alter offline smoke checks."""
+    return {k: v for k, v in os.environ.items() if k not in SMOKE_SCRUBBED_ENV_KEYS}
 
 
 class MockCKANHandler(http.server.BaseHTTPRequestHandler):
@@ -135,6 +167,7 @@ def check_stdio(binary: str, mock_url: str) -> None:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        env=clean_smoke_env(),
     )
     out, err = proc.communicate(input=payload, timeout=10)
     assert proc.returncode == 0, f"stdio exited {proc.returncode}; stderr={err}"
@@ -201,11 +234,13 @@ def http_request(
 def check_http(binary: str, mock_url: str) -> None:
     port = reserve_free_port()
     base = f"http://127.0.0.1:{port}"
+    smoke_env = clean_smoke_env()
     proc = subprocess.Popen(
         [binary, "--transport=http", "--host=127.0.0.1", f"--port={port}", f"--datamx-url={mock_url}"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        env=smoke_env,
     )
     try:
         ready = False
@@ -270,6 +305,7 @@ def check_http(binary: str, mock_url: str) -> None:
             text=True,
             timeout=5,
             check=False,
+            env=smoke_env,
         )
         assert hc_proc.returncode == 0, f"--healthcheck failed ({hc_proc.returncode}): {hc_proc.stderr}"
         assert hc_proc.stdout == "", f"--healthcheck polluted stdout: {hc_proc.stdout!r}"
@@ -451,7 +487,8 @@ def serve_mock(binary: str, mock_url: str, host: str, port: int) -> int:
             f"--datamx-url={mock_url}",
             "--log-level=debug",
             "--cors-allowed-origins=http://localhost:6274,http://127.0.0.1:6274",
-        ]
+        ],
+        env=clean_smoke_env(),
     )
 
     def _forward_signal(signum: int, _frame: object) -> None:

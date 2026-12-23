@@ -18,7 +18,41 @@ import (
 	"github.com/open-mexico/mcp-mexico/internal/server"
 )
 
+var allConfigEnvKeys = []string{
+	"PORT",
+	"MCP_TRANSPORT",
+	"MCP_HOST",
+	"MCP_PUBLIC_URL",
+	"MCP_FORMAT",
+	"MCP_PORTALS",
+	"MCP_LOG_LEVEL",
+	"MCP_LOG_FORMAT",
+	"MCP_QUERY_LOG_FILE",
+	"MCP_UPSTREAM_LOG_FILE",
+	"DATAMX_BASE_URL",
+	"INEGI_TOKEN",
+	"INEGI_DENUE_TOKEN",
+	"INEGI_DENUE_BASE_URL",
+	"INEGI_INDICADORES_TOKEN",
+	"INEGI_INDICADORES_BASE_URL",
+	"INEGI_SAKBE_TOKEN",
+	"INEGI_SAKBE_BASE_URL",
+	"BANXICO_SIE_TOKEN",
+	"BANXICO_SIE_BASE_URL",
+	"SENTRY_DSN",
+	"SENTRY_ENVIRONMENT",
+	"SENTRY_TRACES_SAMPLE_RATE",
+}
+
+func clearConfigEnv(t *testing.T) {
+	t.Helper()
+	for _, k := range allConfigEnvKeys {
+		t.Setenv(k, "")
+	}
+}
+
 func TestParseFlagsDefaultsAndEnv(t *testing.T) {
+	clearConfigEnv(t)
 	t.Setenv("PORT", "9091")
 	t.Setenv("MCP_PUBLIC_URL", "https://mcp.open-mexico.com/")
 	t.Setenv("DATAMX_BASE_URL", "https://ckan.example.mx/")
@@ -65,6 +99,7 @@ func TestParseFlagsDefaultsAndEnv(t *testing.T) {
 }
 
 func TestParseFlagsOverrides(t *testing.T) {
+	clearConfigEnv(t)
 	cfg, err := parseFlags([]string{
 		"--transport=http",
 		"--host=127.0.0.1",
@@ -142,6 +177,7 @@ func TestParseFlagsOverrides(t *testing.T) {
 }
 
 func TestParseFlagsINEGISharedTokenAndSeparateSakbeBanxico(t *testing.T) {
+	clearConfigEnv(t)
 	t.Setenv("INEGI_TOKEN", "shared-inegi-token-1234")
 	t.Setenv("INEGI_DENUE_TOKEN", "")
 	t.Setenv("INEGI_INDICADORES_TOKEN", "")
@@ -186,6 +222,7 @@ func TestParseFlagsINEGISharedTokenAndSeparateSakbeBanxico(t *testing.T) {
 }
 
 func TestParseFlagsErrors(t *testing.T) {
+	clearConfigEnv(t)
 	cases := []struct {
 		name string
 		args []string
@@ -259,6 +296,7 @@ func TestParseLogLevel(t *testing.T) {
 }
 
 func TestRunInvalidConfigAndVersionAndEnvPort(t *testing.T) {
+	clearConfigEnv(t)
 	var stdout, stderr bytes.Buffer
 	if err := run(context.Background(), []string{"--version"}, &stdout, &stderr); err != nil {
 		t.Fatalf("unexpected error for --version: %v", err)
@@ -289,6 +327,7 @@ func TestRunInvalidConfigAndVersionAndEnvPort(t *testing.T) {
 }
 
 func TestTwelveFactorEnvVarsAndSampleRateError(t *testing.T) {
+	clearConfigEnv(t)
 	t.Setenv("MCP_TRANSPORT", "http")
 	t.Setenv("MCP_HOST", "127.0.0.1")
 	t.Setenv("MCP_FORMAT", "json")
@@ -341,6 +380,7 @@ func TestExtractExplicitLoopbackHosts(t *testing.T) {
 }
 
 func TestRunHealthcheckAndStdioCanceled(t *testing.T) {
+	clearConfigEnv(t)
 	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/healthz" {
 			w.WriteHeader(http.StatusNotFound)
