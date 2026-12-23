@@ -3,6 +3,8 @@ package client
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"net/netip"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -555,25 +558,41 @@ func RedactURL(rawURL string) string {
 	return u.Scheme + "://" + u.Host + safePath
 }
 
+var sensitivePathMarkers = []string{
+	"/denue/v1/consulta/",
+	"/indicadores/desarrolladores/jsonxml/",
+}
+
+var sensitiveQueryParamNames = map[string]struct{}{
+	"token":     {},
+	"key":       {},
+	"api_key":   {},
+	"apikey":    {},
+	"bmx-token": {},
+}
+
 // redactSensitivePath masks API tokens embedded as the final path segment of known
-// path-authenticated endpoints (e.g. INEGI DENUE /app/api/denue/v1/consulta/<Method>/.../<token>).
+// path-authenticated endpoints (e.g. INEGI DENUE /app/api/denue/v1/consulta/<Method>/.../<token>
+// and INEGI Indicadores /app/api/indicadores/desarrolladores/jsonxml/<Method>/.../<token>).
 func redactSensitivePath(p string) string {
-	const marker = "/denue/v1/consulta/"
 	lower := strings.ToLower(p)
-	idx := strings.Index(lower, marker)
-	if idx < 0 {
-		return p
+	for _, marker := range sensitivePathMarkers {
+		idx := strings.Index(lower, marker)
+		if idx < 0 {
+			continue
+		}
+		afterMarker := idx + len(marker)
+		trimmed := strings.TrimRight(p, "/")
+		if len(trimmed) <= afterMarker {
+			continue
+		}
+		lastSlash := strings.LastIndexByte(trimmed, '/')
+		if lastSlash < afterMarker {
+			continue
+		}
+		return trimmed[:lastSlash+1] + "<redacted>"
 	}
-	afterMarker := idx + len(marker)
-	trimmed := strings.TrimRight(p, "/")
-	if len(trimmed) <= afterMarker {
-		return p
-	}
-	lastSlash := strings.LastIndexByte(trimmed, '/')
-	if lastSlash < afterMarker {
-		return p
-	}
-	return trimmed[:lastSlash+1] + "<redacted>"
+	return p
 }
 
 func resolvePublicIPs(ctx context.Context, host string) ([]netip.Addr, error) {
@@ -631,6 +650,39 @@ func isBlockedIP(addr netip.Addr) bool {
 	return false
 }
 
+type requestSpec struct {
+	method      string
+	rawURL      string
+	cacheKey    string
+	headers     map[string]string
+	formEncoded string
+}
+
+func headerDigestCacheKey(method, rawURL string, headers map[string]string) string {
+	if len(headers) == 0 && method == http.MethodGet {
+		return rawURL
+	}
+	keys := make([]string, 0, len(headers))
+	for k := range headers {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	h := sha256.New()
+	for _, k := range keys {
+		_, _ = io.WriteString(h, strings.ToLower(strings.TrimSpace(k)))
+		_, _ = io.WriteString(h, ":")
+		_, _ = io.WriteString(h, headers[k])
+		_, _ = io.WriteString(h, "\n")
+	}
+	sum := h.Sum(nil)
+	return method + "\x00" + rawURL + "\x00" + hex.EncodeToString(sum)
+}
+
+func formDigestCacheKey(rawURL, encodedForm string) string {
+	sum := sha256.Sum256([]byte(encodedForm))
+	return http.MethodPost + "\x00" + rawURL + "\x00" + hex.EncodeToString(sum[:])
+}
+
 // GetJSON fetches rawURL and unmarshals the JSON response into dst.
 // Successful valid JSON responses are cached in memory by rawURL.
 func (c *Client) GetJSON(ctx context.Context, rawURL string, dst any) error {
@@ -642,18 +694,60 @@ func (c *Client) GetJSON(ctx context.Context, rawURL string, dst any) error {
 // only when shouldCache is nil or returns true after decoding.
 // It reports whether the response was served from cache and records the lookup in ctx telemetry.
 func (c *Client) GetJSONConditional(ctx context.Context, rawURL string, dst any, shouldCache func() bool) (bool, error) {
+	return c.doCachedJSON(ctx, requestSpec{
+		method:   http.MethodGet,
+		rawURL:   rawURL,
+		cacheKey: rawURL,
+	}, dst, shouldCache)
+}
+
+// GetJSONWithHeadersConditional fetches rawURL with custom HTTP headers (such as Bmx-Token),
+// unmarshals JSON into dst, and caches valid responses isolated by a SHA-256 digest of headers
+// without storing or logging secret header values.
+func (c *Client) GetJSONWithHeadersConditional(ctx context.Context, rawURL string, headers map[string]string, dst any, shouldCache func() bool) (bool, error) {
+	clonedHeaders := make(map[string]string, len(headers))
+	for k, v := range headers {
+		if trimmedKey := strings.TrimSpace(k); trimmedKey != "" {
+			clonedHeaders[trimmedKey] = v
+		}
+	}
+	return c.doCachedJSON(ctx, requestSpec{
+		method:   http.MethodGet,
+		rawURL:   rawURL,
+		cacheKey: headerDigestCacheKey(http.MethodGet, rawURL, clonedHeaders),
+		headers:  clonedHeaders,
+	}, dst, shouldCache)
+}
+
+// PostFormJSONConditional sends an SSRF-protected application/x-www-form-urlencoded POST query
+// (used by read-only RPC APIs such as INEGI Sakbe v3.1), unmarshals JSON into dst, and caches
+// valid responses isolated by a SHA-256 digest of the encoded form without logging form secrets.
+func (c *Client) PostFormJSONConditional(ctx context.Context, rawURL string, form url.Values, dst any, shouldCache func() bool) (bool, error) {
+	var encoded string
+	if form != nil {
+		encoded = form.Encode()
+	}
+	return c.doCachedJSON(ctx, requestSpec{
+		method:      http.MethodPost,
+		rawURL:      rawURL,
+		cacheKey:    formDigestCacheKey(rawURL, encoded),
+		formEncoded: encoded,
+	}, dst, shouldCache)
+}
+
+func (c *Client) doCachedJSON(ctx context.Context, spec requestSpec, dst any, shouldCache func() bool) (bool, error) {
 	start := c.now()
-	if cached, ok := c.cache.Get(rawURL); ok {
+	if cached, ok := c.cache.Get(spec.cacheKey); ok {
 		if err := json.Unmarshal(cached, dst); err == nil {
 			RecordCacheStatus(ctx, true)
-			c.logger.Debug("cache hit", "url", RedactURL(rawURL))
+			c.logger.Debug("cache hit", "method", spec.method, "url", RedactURL(spec.rawURL))
 			if c.upstreamLogHook != nil {
 				bodyVal, totalBytes, truncated := formatLogBody(cached, c.upstreamLogMaxBodyBytes)
 				c.emitUpstreamLog(UpstreamLogEvent{
 					RequestID:         RequestIDFromContext(ctx),
 					Kind:              "json_api",
-					Method:            http.MethodGet,
-					URL:               stripURLUserInfo(rawURL),
+					Method:            spec.method,
+					URL:               stripURLUserInfo(spec.rawURL),
 					CacheHit:          true,
 					StatusCode:        http.StatusOK,
 					ContentType:       "application/json",
@@ -667,11 +761,11 @@ func (c *Client) GetJSONConditional(ctx context.Context, rawURL string, dst any,
 		}
 		// Remove corrupt entry, zero partially decoded dst fields, and refetch cleanly.
 		resetDecodeTarget(dst)
-		c.cache.Delete(rawURL)
-		c.logger.Warn("cache entry corrupted; refetching", "url", RedactURL(rawURL))
+		c.cache.Delete(spec.cacheKey)
+		c.logger.Warn("cache entry corrupted; refetching", "method", spec.method, "url", RedactURL(spec.rawURL))
 	}
 
-	body, err := c.fetchCoalesced(ctx, rawURL)
+	body, err := c.fetchCoalescedSpec(ctx, spec)
 	if err != nil {
 		RecordCacheStatus(ctx, false)
 		return false, err
@@ -679,11 +773,11 @@ func (c *Client) GetJSONConditional(ctx context.Context, rawURL string, dst any,
 
 	if err := json.Unmarshal(body, dst); err != nil {
 		RecordCacheStatus(ctx, false)
-		return false, fmt.Errorf("%w: decode json from %s: %v", ErrInvalidJSON, RedactURL(rawURL), err)
+		return false, fmt.Errorf("%w: decode json from %s: %v", ErrInvalidJSON, RedactURL(spec.rawURL), err)
 	}
 
 	if shouldCache == nil || shouldCache() {
-		c.cache.Set(rawURL, body)
+		c.cache.Set(spec.cacheKey, body)
 	}
 	RecordCacheStatus(ctx, false)
 	return false, nil
@@ -736,7 +830,11 @@ func (c *Client) GetBytesConditional(ctx context.Context, rawURL string, validat
 
 // CheckEndpoint performs a single uncached GET request and verifies a 2xx status code.
 func (c *Client) CheckEndpoint(ctx context.Context, rawURL string) error {
-	_, _, _, err := c.doOnce(ctx, rawURL, 1, false)
+	_, _, _, err := c.doOnce(ctx, requestSpec{
+		method:   http.MethodGet,
+		rawURL:   rawURL,
+		cacheKey: rawURL,
+	}, 1, false)
 	return err
 }
 
@@ -858,15 +956,28 @@ func (c *Client) FetchPrefix(ctx context.Context, rawURL string, maxBytes int64)
 // fetchCoalesced deduplicates concurrent identical GET requests (singleflight) while
 // canceling the upstream call only when all waiting callers have canceled.
 func (c *Client) fetchCoalesced(ctx context.Context, rawURL string) ([]byte, error) {
+	return c.fetchCoalescedSpec(ctx, requestSpec{
+		method:   http.MethodGet,
+		rawURL:   rawURL,
+		cacheKey: rawURL,
+	})
+}
+
+func (c *Client) fetchCoalescedSpec(ctx context.Context, spec requestSpec) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
+	key := spec.cacheKey
+	if key == "" {
+		key = spec.rawURL
+	}
+
 	c.flightMu.Lock()
-	if call, ok := c.inFlight[rawURL]; ok {
+	if call, ok := c.inFlight[key]; ok {
 		call.waiters++
 		c.flightMu.Unlock()
-		return c.waitInFlight(ctx, rawURL, call)
+		return c.waitInFlight(ctx, key, call)
 	}
 
 	fetchCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -875,14 +986,14 @@ func (c *Client) fetchCoalesced(ctx context.Context, rawURL string) ([]byte, err
 		waiters: 1,
 		cancel:  cancel,
 	}
-	c.inFlight[rawURL] = call
+	c.inFlight[key] = call
 	c.flightMu.Unlock()
 
 	go func() {
-		body, err := c.fetchWithRetry(fetchCtx, rawURL)
+		body, err := c.fetchWithRetrySpec(fetchCtx, spec)
 		c.flightMu.Lock()
-		if cur, ok := c.inFlight[rawURL]; ok && cur == call {
-			delete(c.inFlight, rawURL)
+		if cur, ok := c.inFlight[key]; ok && cur == call {
+			delete(c.inFlight, key)
 		}
 		c.flightMu.Unlock()
 		cancel()
@@ -891,10 +1002,10 @@ func (c *Client) fetchCoalesced(ctx context.Context, rawURL string) ([]byte, err
 		close(call.done)
 	}()
 
-	return c.waitInFlight(ctx, rawURL, call)
+	return c.waitInFlight(ctx, key, call)
 }
 
-func (c *Client) waitInFlight(ctx context.Context, rawURL string, call *inFlightCall) ([]byte, error) {
+func (c *Client) waitInFlight(ctx context.Context, key string, call *inFlightCall) ([]byte, error) {
 	select {
 	case <-call.done:
 		return call.body, call.err
@@ -902,8 +1013,8 @@ func (c *Client) waitInFlight(ctx context.Context, rawURL string, call *inFlight
 		c.flightMu.Lock()
 		call.waiters--
 		if call.waiters == 0 {
-			if cur, ok := c.inFlight[rawURL]; ok && cur == call {
-				delete(c.inFlight, rawURL)
+			if cur, ok := c.inFlight[key]; ok && cur == call {
+				delete(c.inFlight, key)
 			}
 			call.cancel()
 		}
@@ -912,11 +1023,11 @@ func (c *Client) waitInFlight(ctx context.Context, rawURL string, call *inFlight
 	}
 }
 
-func (c *Client) fetchWithRetry(ctx context.Context, rawURL string) ([]byte, error) {
+func (c *Client) fetchWithRetrySpec(ctx context.Context, spec requestSpec) ([]byte, error) {
 	var lastErr error
 
 	for attempt := 1; attempt <= c.maxAttempts; attempt++ {
-		body, retryable, retryAfter, err := c.doOnce(ctx, rawURL, attempt, true)
+		body, retryable, retryAfter, err := c.doOnce(ctx, spec, attempt, true)
 		if err == nil {
 			return body, nil
 		}
@@ -928,7 +1039,8 @@ func (c *Client) fetchWithRetry(ctx context.Context, rawURL string) ([]byte, err
 
 		delay := c.computeDelay(attempt, retryAfter)
 		c.logger.Warn("retrying http request",
-			"url", RedactURL(rawURL),
+			"method", spec.method,
+			"url", RedactURL(spec.rawURL),
 			"attempt", attempt,
 			"max_attempts", c.maxAttempts,
 			"delay", delay.String(),
@@ -949,7 +1061,12 @@ func (c *Client) fetchWithRetry(ctx context.Context, rawURL string) ([]byte, err
 	return nil, lastErr
 }
 
-func (c *Client) doOnce(ctx context.Context, rawURL string, attempt int, logUpstream bool) (body []byte, retryable bool, retryAfter time.Duration, err error) {
+func (c *Client) doOnce(ctx context.Context, spec requestSpec, attempt int, logUpstream bool) (body []byte, retryable bool, retryAfter time.Duration, err error) {
+	method := spec.method
+	if method == "" {
+		method = http.MethodGet
+	}
+	rawURL := spec.rawURL
 	start := c.now()
 	var (
 		logStatus      int
@@ -962,7 +1079,7 @@ func (c *Client) doOnce(ctx context.Context, rawURL string, attempt int, logUpst
 			ev := UpstreamLogEvent{
 				RequestID:         RequestIDFromContext(ctx),
 				Kind:              "json_api",
-				Method:            http.MethodGet,
+				Method:            method,
 				URL:               stripURLUserInfo(rawURL),
 				Attempt:           attempt,
 				CacheHit:          false,
@@ -990,16 +1107,26 @@ func (c *Client) doOnce(ctx context.Context, rawURL string, attempt int, logUpst
 	}
 
 	span := sentry.StartSpan(ctx, "http.client")
-	span.Description = "GET " + safeURL
+	span.Description = method + " " + safeURL
 	defer span.Finish()
 	ctx = span.Context()
 
-	req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	var bodyReader io.Reader
+	if method == http.MethodPost {
+		bodyReader = strings.NewReader(spec.formEncoded)
+	}
+	req, reqErr := http.NewRequestWithContext(ctx, method, parsed.String(), bodyReader)
 	if reqErr != nil {
 		return nil, false, 0, fmt.Errorf("build request for %s: %w", safeURL, reqErr)
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", c.userAgent)
+	if method == http.MethodPost {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	for k, v := range spec.headers {
+		req.Header.Set(k, v)
+	}
 
 	resp, doErr := c.httpClient.Do(req)
 	if doErr != nil {
@@ -1133,6 +1260,23 @@ func stripURLUserInfo(rawURL string) string {
 	if safePath := redactSensitivePath(u.Path); safePath != u.Path {
 		u.Path = safePath
 		u.RawPath = ""
+	}
+	if u.RawQuery != "" {
+		vals, qErr := url.ParseQuery(u.RawQuery)
+		if qErr != nil {
+			u.RawQuery = ""
+		} else {
+			modified := false
+			for k := range vals {
+				if _, sensitive := sensitiveQueryParamNames[strings.ToLower(strings.TrimSpace(k))]; sensitive {
+					vals.Set(k, "<redacted>")
+					modified = true
+				}
+			}
+			if modified {
+				u.RawQuery = vals.Encode()
+			}
+		}
 	}
 	return u.String()
 }

@@ -50,6 +50,8 @@ var sensitiveHeaders = map[string]struct{}{
 	"true-client-ip":      {},
 	"fly-client-ip":       {},
 	"x-api-key":           {},
+	"bmx-token":           {},
+	"x-bmx-token":         {},
 }
 
 // Init initializes the global Sentry SDK when DSN is non-empty.

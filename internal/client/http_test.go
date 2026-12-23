@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1218,6 +1219,16 @@ func TestRedactURLMasksINEGIDENUEToken(t *testing.T) {
 			want: "https://www.inegi.org.mx/app/api/denue/v1/consulta/Cuantificar/722511/09/0/<redacted>",
 		},
 		{
+			name: "INEGI Indicadores BISE endpoint",
+			in:   "https://www.inegi.org.mx/app/api/indicadores/desarrolladores/jsonxml/INDICATOR/1002000001/es/00/true/BISE/2.0/" + secretToken + "?type=json",
+			want: "https://www.inegi.org.mx/app/api/indicadores/desarrolladores/jsonxml/INDICATOR/1002000001/es/00/true/BISE/2.0/<redacted>",
+		},
+		{
+			name: "INEGI Indicadores CL_INDICATOR BIE-BISE endpoint",
+			in:   "https://www.inegi.org.mx/app/api/indicadores/desarrolladores/jsonxml/CL_INDICATOR/910392/es/BIE-BISE/2.0/" + secretToken + "?type=json",
+			want: "https://www.inegi.org.mx/app/api/indicadores/desarrolladores/jsonxml/CL_INDICATOR/910392/es/BIE-BISE/2.0/<redacted>",
+		},
+		{
 			name: "Non-DENUE path untouched",
 			in:   "https://datamx.io/api/3/action/package_search?q=salud",
 			want: "https://datamx.io/api/3/action/package_search",
@@ -1279,6 +1290,119 @@ func TestUpstreamLogAndHTTPErrorRedactDENUEToken(t *testing.T) {
 	for _, ev := range logged {
 		if strings.Contains(ev.URL, secretToken) || strings.Contains(ev.Error, secretToken) {
 			t.Fatalf("upstream log leaked DENUE token: %+v", ev)
+		}
+	}
+}
+
+func TestGetJSONWithHeadersAndPostFormJSONCachingAndRedaction(t *testing.T) {
+	const (
+		bmxTokenA  = "bmx-secret-token-aaaa111122223333"
+		bmxTokenB  = "bmx-secret-token-bbbb444455556666"
+		sakbeToken = "sakbe-secret-uuid-9999-8888-77776666"
+	)
+
+	var getHits, postHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/SieAPIRest/service/v1/series/SF43718/datos/oportuno":
+			getHits.Add(1)
+			tok := r.Header.Get("Bmx-Token")
+			if tok != bmxTokenA && tok != bmxTokenB {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"mensaje":"Token inválido"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"ok":true,"value":"` + tok[len(tok)-4:] + `"}`))
+		case "/sakbe_v3.1/combustible":
+			postHits.Add(1)
+			if r.Method != http.MethodPost || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			if err := r.ParseForm(); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if r.FormValue("key") != sakbeToken {
+				_, _ = w.Write([]byte(`{"ok":false,"value":"Clave NO autorizada"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"ok":true,"value":"magna_24.15"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	var (
+		mu     sync.Mutex
+		logged []UpstreamLogEvent
+	)
+	c := New(Options{
+		Timeout:                  2 * time.Second,
+		MaxAttempts:              2,
+		CacheTTL:                 time.Minute,
+		CacheMaxEntries:          20,
+		AllowPrivatePreviewHosts: true,
+		UpstreamLogHook: func(ev UpstreamLogEvent) {
+			mu.Lock()
+			logged = append(logged, ev)
+			mu.Unlock()
+		},
+	})
+
+	// 1. GetJSONWithHeadersConditional sends header, hits cache on repeat, and isolates cache across distinct headers.
+	var p1, p2, p3 samplePayload
+	hit, err := c.GetJSONWithHeadersConditional(context.Background(), srv.URL+"/SieAPIRest/service/v1/series/SF43718/datos/oportuno", map[string]string{"Bmx-Token": bmxTokenA}, &p1, nil)
+	if err != nil || hit || p1.Value != "3333" {
+		t.Fatalf("first GetJSONWithHeadersConditional unexpected: hit=%v err=%v payload=%+v", hit, err, p1)
+	}
+	hit, err = c.GetJSONWithHeadersConditional(context.Background(), srv.URL+"/SieAPIRest/service/v1/series/SF43718/datos/oportuno", map[string]string{"Bmx-Token": bmxTokenA}, &p2, nil)
+	if err != nil || !hit || p2.Value != "3333" {
+		t.Fatalf("second GetJSONWithHeadersConditional expected cache hit: hit=%v err=%v payload=%+v", hit, err, p2)
+	}
+	hit, err = c.GetJSONWithHeadersConditional(context.Background(), srv.URL+"/SieAPIRest/service/v1/series/SF43718/datos/oportuno", map[string]string{"Bmx-Token": bmxTokenB}, &p3, nil)
+	if err != nil || hit || p3.Value != "6666" {
+		t.Fatalf("distinct Bmx-Token must not share cache entry: hit=%v err=%v payload=%+v", hit, err, p3)
+	}
+	if getHits.Load() != 2 {
+		t.Fatalf("expected 2 upstream GET hits, got %d", getHits.Load())
+	}
+
+	// 2. PostFormJSONConditional skips caching when shouldCache returns false (e.g. Sakbe HTTP 200 success=false), then caches valid result.
+	var badPost, okPost1, okPost2 samplePayload
+	hit, err = c.PostFormJSONConditional(context.Background(), srv.URL+"/sakbe_v3.1/combustible", url.Values{"type": {"json"}, "key": {"wrong-key"}}, &badPost, func() bool { return badPost.OK })
+	if err != nil || hit || badPost.OK {
+		t.Fatalf("expected uncached logical error response: hit=%v err=%v payload=%+v", hit, err, badPost)
+	}
+	hit, err = c.PostFormJSONConditional(context.Background(), srv.URL+"/sakbe_v3.1/combustible", url.Values{"type": {"json"}, "key": {sakbeToken}}, &okPost1, func() bool { return okPost1.OK })
+	if err != nil || hit || okPost1.Value != "magna_24.15" {
+		t.Fatalf("expected valid POST response: hit=%v err=%v payload=%+v", hit, err, okPost1)
+	}
+	hit, err = c.PostFormJSONConditional(context.Background(), srv.URL+"/sakbe_v3.1/combustible", url.Values{"type": {"json"}, "key": {sakbeToken}}, &okPost2, func() bool { return okPost2.OK })
+	if err != nil || !hit || okPost2.Value != "magna_24.15" {
+		t.Fatalf("expected cached POST response: hit=%v err=%v payload=%+v", hit, err, okPost2)
+	}
+	if postHits.Load() != 2 {
+		t.Fatalf("expected 2 upstream POST hits, got %d", postHits.Load())
+	}
+
+	// 3. Verify stripURLUserInfo redacts sensitive query parameters while keeping benign params.
+	strippedQuery := stripURLUserInfo("https://www.banxico.org.mx/SieAPIRest/service/v1/series/SP1/datos/oportuno?incremento=PorcAnual&token=" + bmxTokenA + "&key=" + sakbeToken)
+	if strings.Contains(strippedQuery, bmxTokenA) || strings.Contains(strippedQuery, sakbeToken) || !strings.Contains(strippedQuery, "incremento=PorcAnual") {
+		t.Fatalf("stripURLUserInfo failed to redact query secrets cleanly: %q", strippedQuery)
+	}
+
+	// 4. Upstream logs must never contain raw header tokens or POST form keys.
+	mu.Lock()
+	defer mu.Unlock()
+	for _, ev := range logged {
+		rawEv, _ := json.Marshal(ev)
+		for _, secret := range []string{bmxTokenA, bmxTokenB, sakbeToken} {
+			if strings.Contains(string(rawEv), secret) {
+				t.Fatalf("upstream log event leaked secret %q: %s", secret, string(rawEv))
+			}
 		}
 	}
 }

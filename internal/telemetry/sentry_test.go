@@ -87,6 +87,7 @@ func TestScrubEventStripsPIIAndSecrets(t *testing.T) {
 			Env:         map[string]string{"TOKEN": "xyz"},
 			Headers: map[string]string{
 				"Authorization":   "Bearer secret",
+				"Bmx-Token":       "bmx-64char-secret-token",
 				"Cookie":          "session=123",
 				"X-Forwarded-For": "198.51.100.1",
 				"Content-Type":    "application/json",
@@ -112,6 +113,9 @@ func TestScrubEventStripsPIIAndSecrets(t *testing.T) {
 	}
 	if _, ok := got.Request.Headers["Authorization"]; ok {
 		t.Error("expected Authorization header stripped")
+	}
+	if _, ok := got.Request.Headers["Bmx-Token"]; ok {
+		t.Error("expected Bmx-Token header stripped")
 	}
 	if _, ok := got.Request.Headers["Cookie"]; ok {
 		t.Error("expected Cookie header stripped")
@@ -149,7 +153,10 @@ func TestScrubEventStripsPIIAndSecrets(t *testing.T) {
 			},
 		},
 		Contexts: map[string]sentry.Context{
-			"custom": {"endpoint": "HTTPS://datamx.io/ctx?token=ctxsecret"},
+			"custom": {
+				"endpoint":          "HTTPS://datamx.io/ctx?token=ctxsecret",
+				"inegi_indicadores": "https://www.inegi.org.mx/app/api/indicadores/desarrolladores/jsonxml/INDICATOR/1002000001/es/00/true/BISE/2.0/inegi-secret-uuid?type=json",
+			},
 		},
 	}
 	got2 := scrubEvent(ev2, nil)
@@ -159,7 +166,7 @@ func TestScrubEventStripsPIIAndSecrets(t *testing.T) {
 	if strings.Contains(got2.Exception[0].Value, "privado") || !strings.Contains(got2.Exception[0].Value, "https://datamx.io/search:") {
 		t.Fatalf("expected exception URL scrubbed, got %q", got2.Exception[0].Value)
 	}
-	for _, forbidden := range []string{"crumbsecret", "listsecret", "spansecret", "tagsecret", "datasecret", "ctxsecret"} {
+	for _, forbidden := range []string{"crumbsecret", "listsecret", "spansecret", "tagsecret", "datasecret", "ctxsecret", "inegi-secret-uuid"} {
 		rawJSON := fmt.Sprintf("%+v %+v %+v", got2.Breadcrumbs[0], got2.Spans[0], got2.Contexts)
 		if strings.Contains(rawJSON, forbidden) {
 			t.Fatalf("expected %q scrubbed from event metadata, got %s", forbidden, rawJSON)
