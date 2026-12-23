@@ -444,8 +444,15 @@ make dist
 | `--public-url` | `""` | Env: `MCP_PUBLIC_URL`. URL pública base para canonical, sitemap, `llms.txt` y snippets de instalación (ej. `https://mcp.open-mexico.com`; vacío = autodetectar de forma segura). |
 | `--format` | `toon` | Env: `MCP_FORMAT`. Formato de salida por defecto: `toon`, `json` o `markdown`. |
 | `--datamx-url` | `https://datamx.io` | Env: `DATAMX_BASE_URL`. Sobrescribe la URL base del portal `datamx` (validada fail-fast). |
-| `--inegi-denue-token` | `""` | Env: `INEGI_DENUE_TOKEN`. Token gratuito de la API INEGI DENUE v1 (`https://www.inegi.org.mx/servicios/api_denue.html`); cuando se define habilita las 4 herramientas `denue_*` (vacío = desactivado). |
+| `--inegi-token` | `""` | Env: `INEGI_TOKEN`. Token compartido gratuito del Portal de Desarrolladores del INEGI (`https://www.inegi.org.mx/servicios/api_indicadores.html`); habilita simultáneamente **INEGI DENUE v1** (4 herramientas `denue_*`) e **INEGI Indicadores v2.0 BISE/BIE** (3 herramientas `inegi_*`). |
+| `--inegi-denue-token` | `""` | Env: `INEGI_DENUE_TOKEN`. Override opcional de token específico solo para INEGI DENUE v1 (vacío = hereda `INEGI_TOKEN` si existe). |
 | `--inegi-denue-url` | `https://www.inegi.org.mx` | Env: `INEGI_DENUE_BASE_URL`. Sobrescribe la URL base de la API INEGI DENUE v1 (validada fail-fast). |
+| `--inegi-indicadores-token` | `""` | Env: `INEGI_INDICADORES_TOKEN`. Override opcional de token específico solo para INEGI Indicadores v2.0 BISE/BIE (vacío = hereda `INEGI_TOKEN` si existe). |
+| `--inegi-indicadores-url` | `https://www.inegi.org.mx` | Env: `INEGI_INDICADORES_BASE_URL`. Sobrescribe la URL base de la API INEGI Indicadores v2.0 (validada fail-fast). |
+| `--inegi-sakbe-token` | `""` | Env: `INEGI_SAKBE_TOKEN`. Token gratuito independiente para **INEGI Ruteo Sakbé v3.1** (generado en `https://gaia.inegi.org.mx/sakbe_v3.1/genera_token.jsp`); habilita las 5 herramientas `sakbe_*` (vacío = desactivado). |
+| `--inegi-sakbe-url` | `https://gaia.inegi.org.mx` | Env: `INEGI_SAKBE_BASE_URL`. Sobrescribe la URL base de la API INEGI Sakbé v3.1 (validada fail-fast). |
+| `--banxico-sie-token` | `""` | Env: `BANXICO_SIE_TOKEN`. Token gratuito `Bmx-Token` de **Banco de México SIE v1** (generado en `https://www.banxico.org.mx/SieAPIRest/service/v1/token`); habilita las 4 herramientas `banxico_*` (vacío = desactivado). |
+| `--banxico-sie-url` | `https://www.banxico.org.mx` | Env: `BANXICO_SIE_BASE_URL`. Sobrescribe la URL base de la API SIE v1 de Banco de México (validada fail-fast). |
 | `--portals` | `""` | Env: `MCP_PORTALS`. IDs de fuentes de datos abiertos a habilitar separados por coma (vacío = las 27 fuentes activas). |
 | `--federated-timeout` | `8s` | Timeout máximo para búsquedas y resoluciones federadas en múltiples portales. |
 | `--http-timeout` | `15s` | Timeout por petición HTTP hacia APIs públicas (no se reintenta). |
@@ -484,10 +491,22 @@ Todas las herramientas son de solo lectura, devuelven errores en español como `
 | `previsualizar_recurso` | Devuelve una muestra tabular acotada (máx. 50 columnas × 50 filas) desde `DataStore` o archivo directo (`CSV`, `TSV`, `JSON`, `GeoJSON`, `XLSX`, `ZIP`). |
 | `consultar_datos` | Filtra filas por igualdad exacta o texto libre, proyecta columnas, ordena y obtiene valores únicos (`distintos`) sin descargar todo el archivo. |
 | `resumir_recurso` | Perfila columnas (`numero`, `fecha`, `booleano`, `texto`, `vacio`), nulos, valores únicos, mínimo, máximo, promedio y los 5 valores más frecuentes. |
-| `denue_buscar_cerca` *(opt-in INEGI DENUE)* | Busca unidades económicas alrededor de una coordenada (`latitud`, `longitud`) en un radio de hasta `5,000` metros (requiere `INEGI_DENUE_TOKEN`). |
+| `denue_buscar_cerca` *(opt-in INEGI DENUE)* | Busca unidades económicas alrededor de una coordenada (`latitud`, `longitud`) en un radio de hasta `5,000` metros (requiere `INEGI_TOKEN` o `INEGI_DENUE_TOKEN`). |
 | `denue_buscar` *(opt-in INEGI DENUE)* | Busca establecimientos por palabra clave, entidad (`00`–`32`), municipio, localidad, clave SCIAN y/o estrato de personal con paginación (`BuscarEntidad`, `Nombre` y `BuscarAreaActEstr`). |
 | `denue_obtener_ficha` *(opt-in INEGI DENUE)* | Obtiene el detalle completo de un establecimiento del DENUE por su identificador numérico `id` (`Ficha`). |
 | `denue_cuantificar` *(opt-in INEGI DENUE)* | Devuelve el conteo rápido de establecimientos por actividad SCIAN, área geográfica y estrato (`Cuantificar`). |
+| `inegi_buscar_catalogo_indicadores` *(opt-in INEGI Indicadores)* | Busca sin consumir cuota HTTP en el catálogo curado de indicadores oficiales del INEGI (`BISE` y `BIE-BISE`: Población, PIB, IGAE, INPC, Desocupación ENOE, Vivienda, Educación, Seguridad; requiere `INEGI_TOKEN` o `INEGI_INDICADORES_TOKEN`). |
+| `inegi_consultar_indicador` *(opt-in INEGI Indicadores)* | Consulta el dato más reciente (`recientes=true`) o serie histórica (`recientes=false`) de hasta 10 indicadores del INEGI con auto-resolución entre `BISE` y `BIE-BISE`. |
+| `inegi_metadatos_indicador` *(opt-in INEGI Indicadores)* | Obtiene nombre (`CL_INDICATOR`), unidad (`CL_UNIT`), frecuencia (`CL_FREQ`), tema (`CL_TOPIC`) y última actualización de un indicador del INEGI. |
+| `banxico_buscar_catalogo` *(opt-in Banxico SIE)* | Busca sin consumir cuota `Bmx-Token` en el catálogo curado de series frecuentes del SIE de Banco de México (tipo de cambio FIX, Tasa objetivo, TIIE, CETES, INPC/inflación, UDIS, remesas y reservas; requiere `BANXICO_SIE_TOKEN`). |
+| `banxico_datos_oportunos` *(opt-in Banxico SIE)* | Obtiene el último dato publicado por Banco de México para hasta 20 series del SIE simultáneamente, con transformación porcentual opcional (`PorcObsAnt`, `PorcAnual`, `PorcAcumAnual`). |
+| `banxico_serie_historica` *(opt-in Banxico SIE)* | Consulta observaciones históricas del SIE de Banco de México entre `fecha_inicio` y `fecha_fin` (`YYYY-MM-DD`). |
+| `banxico_metadatos_series` *(opt-in Banxico SIE)* | Consulta título limpio, periodicidad, tipo de cifra, unidad y vigencia de hasta 20 series del SIE de Banco de México. |
+| `sakbe_buscar_destinos` *(opt-in INEGI Sakbé)* | Busca ciudades, localidades, aeropuertos, puertos, fronteras y sitios turísticos en la Red Nacional de Caminos (`buscadestino`; requiere `INEGI_SAKBE_TOKEN`). |
+| `sakbe_buscar_tramo_cercano` *(opt-in INEGI Sakbé)* | Localiza el tramo vial ruteable (`id_red`, `source`, `target`) más cercano a una coordenada `(latitud, longitud)` (`buscalinea`). |
+| `sakbe_calcular_ruta` *(opt-in INEGI Sakbé)* | Calcula distancia, tiempo estimado, peajes de casetas por tipo de vehículo/ejes excedentes y gasto estimado de combustible (`optima`, `cuota` o `libre`, GeoJSON opcional). |
+| `sakbe_itinerario_ruta` *(opt-in INEGI Sakbé)* | Devuelve el itinerario carretero paso a paso con giros y costo individual por caseta (`detalle_o`, `detalle_c`, `detalle_l`). |
+| `sakbe_combustibles` *(opt-in INEGI Sakbé)* | Consulta los precios promedio de referencia por litro (`Magna`, `Premium`, `Diésel`) en INEGI Sakbé (`combustible`). |
 
 <details>
 <summary><strong>📖 Ver referencia completa de parámetros de las 7 herramientas MCP</strong></summary>
