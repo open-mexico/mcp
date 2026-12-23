@@ -28,6 +28,7 @@ const (
 	orgName                = "Open México"
 	orgGitHubURL           = "https://github.com/open-mexico"
 	repoGitHubURL          = "https://github.com/open-mexico/mcp"
+	suggestSourceFormURL   = "https://forms.gle/hAfqmJLd1e8nS1f49"
 )
 
 type landingFAQ struct {
@@ -298,7 +299,7 @@ func defaultLandingFAQs(mcpEndpoint, portalLabel string, hasOfficialAPIs bool) [
 		},
 		{
 			Question: "¿Se agregarán más instituciones y estados de México?",
-			Answer:   "Sí. mcp-mexico es una iniciativa viva de Open México que suma progresivamente nuevos portales públicos y APIs oficiales para que puedas consultar todo desde un solo lugar sin volver a configurar tu asistente.",
+			Answer:   "Sí. mcp-mexico es una iniciativa viva de Open México que suma progresivamente nuevos portales públicos y APIs oficiales para que puedas consultar todo desde un solo lugar sin volver a configurar tu asistente. También puedes proponer nuevas páginas o portales desde el botón Sugerir fuente de datos.",
 		},
 	}
 }
@@ -816,6 +817,7 @@ func (s *Server) buildLLMsTxtBytes(baseURL, mcpEndpoint string, total, ckanCount
 	fmt.Fprintf(&b, "- [Página principal e instalador](%s/)\n", baseURL)
 	fmt.Fprintf(&b, "- [Sitemap XML](%s/sitemap.xml)\n", baseURL)
 	fmt.Fprintf(&b, "- [Estado del servidor (/healthz)](%s/healthz)\n", baseURL)
+	fmt.Fprintf(&b, "- [Sugerir fuente de datos](%s)\n", suggestSourceFormURL)
 	fmt.Fprintf(&b, "- [Código fuente en GitHub](%s)\n", repoGitHubURL)
 	fmt.Fprintf(&b, "- [Autor: %s (%s)](%s)\n", authorName, authorHandle, authorGitHubURL)
 

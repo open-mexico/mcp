@@ -1669,6 +1669,44 @@ code {
   line-height: 1.25;
 }
 
+.suggest-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem 1.5rem;
+  margin-top: 1.25rem;
+  background-color: var(--surface-muted);
+  border-color: var(--border-strong);
+}
+
+.suggest-copy {
+  flex: 1 1 20rem;
+  min-inline-size: 0;
+}
+
+.suggest-copy h3 {
+  margin: 0 0 0.3rem;
+  font-size: 1.05rem;
+  color: var(--text);
+}
+
+.suggest-copy p {
+  margin: 0;
+  font-size: 0.94rem;
+  color: var(--text-muted);
+}
+
+.suggest-btn {
+  flex-shrink: 0;
+}
+
+@media (max-width: 34rem) {
+  .suggest-btn {
+    inline-size: 100%;
+  }
+}
+
 .faq-list {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1705,9 +1743,72 @@ details p {
 .site-footer {
   border-top: 1px solid var(--border);
   background-color: var(--surface);
-  padding-block: 1.75rem max(1.75rem, env(safe-area-inset-bottom, 0px));
+  padding-block: 2.25rem max(1.75rem, env(safe-area-inset-bottom, 0px));
   font-size: 0.9rem;
   color: var(--text-muted);
+}
+
+.footer-sitemap {
+  padding-bottom: 1.75rem;
+  margin-bottom: 1.5rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.footer-sitemap-title {
+  margin: 0 0 1rem;
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.footer-sitemap-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13.5rem), 1fr));
+  gap: 1.5rem 2rem;
+}
+
+.footer-sitemap-col {
+  min-inline-size: 0;
+}
+
+.footer-sitemap-col h3 {
+  margin: 0 0 0.55rem;
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.footer-sitemap-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.15rem;
+}
+
+.footer-sitemap-list a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-block-size: 2.25rem;
+  padding-block: 0.2rem;
+  color: var(--text-muted);
+  text-decoration: none;
+}
+
+.footer-sitemap-list a:hover,
+.footer-sitemap-list a:focus-visible {
+  color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+
+@media (pointer: coarse) {
+  .footer-sitemap-list a {
+    min-block-size: 2.75rem;
+  }
 }
 
 .footer-inner {
@@ -1716,21 +1817,6 @@ details p {
   justify-content: space-between;
   gap: 1rem 2rem;
   align-items: center;
-}
-
-.footer-links {
-  list-style: none;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem 1.25rem;
-  margin: 0;
-  padding: 0;
-}
-
-.footer-links a {
-  display: inline-flex;
-  align-items: center;
-  min-block-size: 2.75rem;
 }
 
 .footer-note {
@@ -1792,6 +1878,7 @@ details p {
   .tablist,
   .tabpanel,
   .card,
+  .suggest-card,
   .prompt-card,
   .portal-chip,
   .tech-details,

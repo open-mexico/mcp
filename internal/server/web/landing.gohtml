@@ -18,6 +18,7 @@
   <meta name="keywords" content="MCP México, Model Context Protocol, datos abiertos México, Open México, INEGI, DENUE, BISE, BIE, Sakbé, Banxico, Banco de México, SIE, CKAN, DKAN, GeoNode, ArcGIS Hub, OGC WFS, Tesseract, datos.gob.mx, Data México, Claude Desktop, Cursor, VS Code, ChatGPT, WebMCP, formato TOON, datamx.io, IMSS, CDMX, SEDATU, GEMA, CIGA UNAM, Monterrey, Puebla, Jalisco, Nuevo León">
   <link rel="canonical" href="{{.BaseURL}}/">
   <link rel="author" href="https://github.com/macarthuror">
+  <link rel="sitemap" type="application/xml" title="Mapa del sitio XML (sitemap.xml)" href="/sitemap.xml">
   <link rel="alternate" type="text/markdown" href="/llms.txt" title="Resumen para modelos de lenguaje (llms.txt)">
   <link rel="icon" href="/favicon.svg?v={{.FaviconHash}}" type="image/svg+xml">
   <link rel="icon" href="/logo.png?v={{.LogoHash}}" type="image/png" sizes="180x180">
@@ -56,6 +57,7 @@
     <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
     <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 16v-4M12 8h.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
   </svg>
 
   <a href="#contenido-principal" class="skip-link visually-hidden">Saltar al contenido principal</a>
@@ -121,11 +123,13 @@
           <span class="copy-tip" role="status"></span>
         </span>
       </div>
-      <p class="hero-secondary">
+      <div class="hero-secondary">
         <a href="#instalar" class="link-cta">¿Cómo lo conecto?</a>
         <span aria-hidden="true">·</span>
         <a href="#probar" class="link-cta">Explorar catálogo de datos <svg class="icon icon-inline" aria-hidden="true"><use href="#i-arrow-down"/></svg></a>
-      </p>
+        <span aria-hidden="true">·</span>
+        <a href="https://forms.gle/hAfqmJLd1e8nS1f49" class="link-cta" rel="noopener noreferrer">Sugerir fuente de datos<svg class="icon icon-ext" aria-hidden="true"><use href="#i-ext"/></svg><span class="sr-only"> (abre sitio externo)</span></a>
+      </div>
     </section>
 
     <section id="instalar" class="section" aria-labelledby="titulo-instalar">
@@ -616,6 +620,19 @@ make build
         </article>
         {{end}}
       </div>
+
+      <article class="card suggest-card" aria-labelledby="titulo-sugerir">
+        <div class="suggest-copy">
+          <h3 id="titulo-sugerir">¿Conoces algún portal o página de datos públicos que falte?</h3>
+          <p>Propón portales federales, estatales, municipales, autónomos o académicos de México para sumarlos al catálogo unificado.</p>
+        </div>
+        <a class="btn btn-primary suggest-btn" href="https://forms.gle/hAfqmJLd1e8nS1f49" rel="noopener noreferrer">
+          <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
+          <span>Sugerir fuente de datos</span>
+          <svg class="icon icon-ext" aria-hidden="true"><use href="#i-ext"/></svg>
+          <span class="sr-only"> (abre sitio externo)</span>
+        </a>
+      </article>
     </section>
 
     <section id="faq" class="section" aria-labelledby="titulo-faq">
@@ -634,19 +651,51 @@ make build
   </main>
 
   <footer class="site-footer">
-    <div class="container footer-inner">
-      <div>
-        <p class="footer-note"><strong>mcp-mexico</strong> · Hecho por <a href="https://github.com/open-mexico" rel="noopener noreferrer">Open México</a> · Licencia MIT.</p>
-        <p class="footer-legal">Los datos consultados pertenecen a sus respectivas instituciones públicas en México bajo sus licencias abiertas originales.</p>
-        <p class="footer-thanks">Gracias <a class="thanks-link" href="https://increde.mx" rel="noopener noreferrer">Increde</a> por la aportación del servidor</p>
-      </div>
-      <nav aria-label="Enlaces del proyecto">
-        <ul class="footer-links">
-          <li><a href="https://github.com/open-mexico/mcp" rel="noopener noreferrer">GitHub<svg class="icon icon-ext" aria-hidden="true"><use href="#i-ext"/></svg><span class="sr-only"> (abre sitio externo)</span></a></li>
-          <li><a href="/llms.txt">Para IAs (llms.txt)</a></li>
-          <li><a href="/healthz">Estado</a></li>
-        </ul>
+    <div class="container">
+      <nav class="footer-sitemap" aria-labelledby="titulo-mapa-sitio">
+        <h2 id="titulo-mapa-sitio" class="footer-sitemap-title">Mapa del sitio</h2>
+        <div class="footer-sitemap-grid">
+          <div class="footer-sitemap-col">
+            <h3>Secciones</h3>
+            <ul class="footer-sitemap-list">
+              <li><a href="#contenido-principal">Inicio</a></li>
+              <li><a href="#instalar">Conectar a tu IA</a></li>
+              <li><a href="#probar">Explorar catálogo</a></li>
+              <li><a href="#ideas">Ideas de preguntas</a></li>
+              <li><a href="#proyecto">Sobre el proyecto</a></li>
+              <li><a href="#portales">Fuentes públicas</a></li>
+              <li><a href="#faq">Preguntas frecuentes</a></li>
+            </ul>
+          </div>
+          <div class="footer-sitemap-col">
+            <h3>Servidor y especificaciones</h3>
+            <ul class="footer-sitemap-list">
+              <li><a href="/llms.txt">Para IAs (llms.txt)</a></li>
+              <li><a href="/sitemap.xml">Sitemap XML (sitemap.xml)</a></li>
+              <li><a href="/robots.txt">Directivas robots.txt</a></li>
+              <li><a href="/healthz">Estado (/healthz)</a></li>
+              <li><a href="/readyz">Disponibilidad (/readyz)</a></li>
+            </ul>
+          </div>
+          <div class="footer-sitemap-col">
+            <h3>Comunidad y código</h3>
+            <ul class="footer-sitemap-list">
+              <li><a href="https://forms.gle/hAfqmJLd1e8nS1f49" rel="noopener noreferrer">Sugerir fuente de datos<svg class="icon icon-ext" aria-hidden="true"><use href="#i-ext"/></svg><span class="sr-only"> (abre sitio externo)</span></a></li>
+              <li><a href="https://github.com/open-mexico/mcp" rel="noopener noreferrer">Explora el código fuente en GitHub<svg class="icon icon-ext" aria-hidden="true"><use href="#i-ext"/></svg><span class="sr-only"> (abre sitio externo)</span></a></li>
+              <li><a href="https://github.com/open-mexico/mcp/releases" rel="noopener noreferrer">Descargar binarios (Releases)<svg class="icon icon-ext" aria-hidden="true"><use href="#i-ext"/></svg><span class="sr-only"> (abre sitio externo)</span></a></li>
+              <li><a href="https://github.com/open-mexico/mcp/issues" rel="noopener noreferrer">Reportar problema o idea<svg class="icon icon-ext" aria-hidden="true"><use href="#i-ext"/></svg><span class="sr-only"> (abre sitio externo)</span></a></li>
+            </ul>
+          </div>
+        </div>
       </nav>
+
+      <div class="footer-inner footer-bottom">
+        <div>
+          <p class="footer-note"><strong>mcp-mexico</strong> · Hecho por <a href="https://github.com/open-mexico" rel="noopener noreferrer">Open México</a> · Licencia MIT.</p>
+          <p class="footer-legal">Los datos consultados pertenecen a sus respectivas instituciones públicas en México bajo sus licencias abiertas originales.</p>
+          <p class="footer-thanks">Gracias <a class="thanks-link" href="https://increde.mx" rel="noopener noreferrer">Increde</a> por la aportación del servidor</p>
+        </div>
+      </div>
     </div>
   </footer>
 

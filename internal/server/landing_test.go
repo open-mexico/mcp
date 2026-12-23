@@ -91,6 +91,7 @@ func TestLandingPageSEOAEOWebMCPAndStrictCSP(t *testing.T) {
 		`<meta name="author" content="Arturo Ortega (@macarthuror)">`,
 		`<link rel="author" href="https://github.com/macarthuror">`,
 		`<link rel="canonical" href="https://mcp.open-mexico.com/">`,
+		`<link rel="sitemap" type="application/xml" title="Mapa del sitio XML (sitemap.xml)" href="/sitemap.xml">`,
 		`<link rel="alternate" type="text/markdown" href="/llms.txt"`,
 		`<link rel="apple-touch-icon" href="/logo.png?v=`,
 		`<meta name="application-name" content="mcp-mexico">`,
@@ -151,6 +152,14 @@ func TestLandingPageSEOAEOWebMCPAndStrictCSP(t *testing.T) {
 		`data-portal-count="`,
 		`data-total-source-count="3"`,
 		`data-tool-count="7"`,
+		`id="titulo-sugerir"`,
+		"Sugerir fuente de datos",
+		"https://forms.gle/hAfqmJLd1e8nS1f49",
+		`id="titulo-mapa-sitio"`,
+		"Mapa del sitio",
+		`href="/sitemap.xml"`,
+		`href="/robots.txt"`,
+		`href="/readyz"`,
 	} {
 		if !strings.Contains(body, needle) {
 			t.Errorf("landing HTML missing expected substring %q", needle)
@@ -359,7 +368,7 @@ func TestLandingCompanionEndpointsAndGzipAnd404Preservation(t *testing.T) {
 	if llmsRec.Code != http.StatusOK || !strings.HasPrefix(llmsRec.Header().Get("Content-Type"), "text/markdown") {
 		t.Fatalf("GET /llms.txt unexpected response: code=%d ct=%q", llmsRec.Code, llmsRec.Header().Get("Content-Type"))
 	}
-	if !strings.Contains(llmsRec.Body.String(), "# mcp-mexico") || !strings.Contains(llmsRec.Body.String(), "https://mcp.open-mexico.com/mcp") || !strings.Contains(llmsRec.Body.String(), "https://github.com/open-mexico/mcp") || strings.Contains(llmsRec.Body.String(), "https://github.com/open-mexico/mcp-mexico") {
+	if !strings.Contains(llmsRec.Body.String(), "# mcp-mexico") || !strings.Contains(llmsRec.Body.String(), "https://mcp.open-mexico.com/mcp") || !strings.Contains(llmsRec.Body.String(), "https://github.com/open-mexico/mcp") || !strings.Contains(llmsRec.Body.String(), "https://forms.gle/hAfqmJLd1e8nS1f49") || strings.Contains(llmsRec.Body.String(), "https://github.com/open-mexico/mcp-mexico") {
 		t.Fatalf("unexpected /llms.txt content: %s", llmsRec.Body.String())
 	}
 
