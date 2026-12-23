@@ -176,14 +176,14 @@ jobs:
             --update-labels="managed-by=github-actions,commit-sha=${{ steps.meta.outputs.short_sha }}" \
             --quiet
 
-      - name: Verify production healthcheck
+      - name: Verify production readiness
         run: |
           for i in 1 2 3 4 5; do
-            if curl -fsSL --max-time 10 https://mcp.open-mexico.com/healthz >/dev/null; then
-              echo "https://mcp.open-mexico.com/healthz OK"
+            if curl -fsSL --max-time 10 https://mcp.open-mexico.com/readyz >/dev/null; then
+              echo "https://mcp.open-mexico.com/readyz OK"
               exit 0
             fi
             sleep 3
           done
-          echo "Production healthcheck failed" >&2
+          echo "Production readiness check failed" >&2
           exit 1
