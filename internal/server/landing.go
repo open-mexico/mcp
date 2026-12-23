@@ -41,26 +41,33 @@ type portalGroup struct {
 }
 
 type landingViewData struct {
-	BaseURL       string
-	IsHTTPS       bool
-	MCPEndpoint   string
-	Version       string
-	PortalCount   int
-	CKANCount     int
-	DKANCount     int
-	GeoNodeCount  int
-	OtherAPICount int
-	Portals       []PortalSummary
-	PortalGroups  []portalGroup
-	OfficialAPIs  []PortalSummary
-	FAQs          []landingFAQ
-	JSONLD        template.JS
-	CSSHash       string
-	ThemeHash     string
-	AssetHash     string
-	FaviconHash   string
-	LogoHash      string
-	OGImageHash   string
+	BaseURL                 string
+	IsHTTPS                 bool
+	MCPEndpoint             string
+	Version                 string
+	PortalCount             int
+	OfficialAPICount        int
+	TotalSourceCount        int
+	ToolCount               int
+	CKANCount               int
+	DKANCount               int
+	GeoNodeCount            int
+	OtherAPICount           int
+	INEGIDENUEEnabled       bool
+	INEGIIndicadoresEnabled bool
+	INEGISakbeEnabled       bool
+	BanxicoSIEEnabled       bool
+	Portals                 []PortalSummary
+	PortalGroups            []portalGroup
+	OfficialAPIs            []PortalSummary
+	FAQs                    []landingFAQ
+	JSONLD                  template.JS
+	CSSHash                 string
+	ThemeHash               string
+	AssetHash               string
+	FaviconHash             string
+	LogoHash                string
+	OGImageHash             string
 }
 
 type sitemapURLSet struct {
@@ -124,16 +131,19 @@ func validateLandingTemplateSource(htmlSrc string) (*template.Template, error) {
 	}
 	var smokeBuf bytes.Buffer
 	err = tmpl.Execute(&smokeBuf, landingViewData{
-		BaseURL:     defaultFallbackBaseURL,
-		MCPEndpoint: defaultFallbackBaseURL + "/mcp",
-		Version:     "init-check",
-		CSSHash:     "000000000000",
-		ThemeHash:   "000000000000",
-		AssetHash:   "000000000000",
-		FaviconHash: "000000000000",
-		LogoHash:    "000000000000",
-		OGImageHash: "000000000000",
-		JSONLD:      template.JS(`{"@context":"https://schema.org"}`),
+		BaseURL:          defaultFallbackBaseURL,
+		MCPEndpoint:      defaultFallbackBaseURL + "/mcp",
+		Version:          "init-check",
+		PortalCount:      defaultCatalogPortalCount,
+		TotalSourceCount: defaultCatalogPortalCount,
+		ToolCount:        7,
+		CSSHash:          "000000000000",
+		ThemeHash:        "000000000000",
+		AssetHash:        "000000000000",
+		FaviconHash:      "000000000000",
+		LogoHash:         "000000000000",
+		OGImageHash:      "000000000000",
+		JSONLD:           template.JS(`{"@context":"https://schema.org"}`),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("smoke-render landing.gohtml: %w", err)
@@ -235,19 +245,44 @@ func mustGzip(data []byte) []byte {
 	return buf.Bytes()
 }
 
-func (s *Server) landingFAQs(mcpEndpoint string) []landingFAQ {
-	n := len(s.portals)
-	if n == 0 {
-		return defaultLandingFAQs(mcpEndpoint, "los portales integrados")
+func (s *Server) activeToolCount() int {
+	count := 7
+	if s.inegiDENUEEnabled {
+		count += 4
 	}
-	return defaultLandingFAQs(mcpEndpoint, strconv.Itoa(n)+" portales verificados")
+	if s.inegiIndicadoresEnabled {
+		count += 3
+	}
+	if s.banxicoSIEEnabled {
+		count += 4
+	}
+	if s.inegiSakbeEnabled {
+		count += 5
+	}
+	return count
 }
 
-func defaultLandingFAQs(mcpEndpoint, portalLabel string) []landingFAQ {
+func (s *Server) landingFAQs(mcpEndpoint string, officialAPICount int) []landingFAQ {
+	n := len(s.portals)
+	if n == 0 && officialAPICount == 0 {
+		return defaultLandingFAQs(mcpEndpoint, "las fuentes oficiales integradas", officialAPICount > 0)
+	}
+	if officialAPICount > 0 {
+		label := fmt.Sprintf("%d fuentes oficiales (%d portales abiertos y %d APIs especializadas)", n+officialAPICount, n, officialAPICount)
+		return defaultLandingFAQs(mcpEndpoint, label, true)
+	}
+	return defaultLandingFAQs(mcpEndpoint, strconv.Itoa(n)+" fuentes públicas verificadas", false)
+}
+
+func defaultLandingFAQs(mcpEndpoint, portalLabel string, hasOfficialAPIs bool) []landingFAQ {
+	topics := "salud, comercio exterior, empleo, movilidad, transporte, medio ambiente, cartografía, presupuesto, transparencia y más"
+	if hasOfficialAPIs {
+		topics = "economía, tipo de cambio, tasas e inflación (Banxico e INEGI), negocios y establecimientos (DENUE), rutas carreteras y casetas (Sakbé), comercio exterior, salud, movilidad, territorio, presupuesto y más"
+	}
 	return []landingFAQ{
 		{
 			Question: "¿Es gratis y necesito crear una cuenta?",
-			Answer:   "Sí, es completamente gratis, de código abierto y de solo lectura. No necesitas registrarte ni pedir una clave para empezar a consultar datos públicos.",
+			Answer:   "Sí, es completamente gratis, de código abierto y de solo lectura. No necesitas registrarte ni configurar llaves en tu asistente para conectarte al servidor público.",
 		},
 		{
 			Question: "¿Cómo conecto mcp-mexico en Claude o ChatGPT?",
@@ -255,15 +290,15 @@ func defaultLandingFAQs(mcpEndpoint, portalLabel string) []landingFAQ {
 		},
 		{
 			Question: "¿Qué tipo de información puedo consultar?",
-			Answer:   "Puedes explorar datos oficiales sobre salud, movilidad, transporte, medio ambiente, presupuesto, transparencia y más, publicados en " + portalLabel + " de México.",
+			Answer:   "Puedes explorar datos oficiales sobre " + topics + ", conectados a través de " + portalLabel + " de México.",
 		},
 		{
 			Question: "¿Los datos son oficiales y están actualizados?",
-			Answer:   "Sí. La herramienta consulta directamente cada portal público gubernamental o académico en tiempo real; cada institución conserva la autoría y licencia original de sus datos.",
+			Answer:   "Sí. La herramienta consulta directamente cada portal o API gubernamental, autónoma o académica en tiempo real; cada institución conserva la autoría y licencia original de sus datos.",
 		},
 		{
 			Question: "¿Se agregarán más instituciones y estados de México?",
-			Answer:   "Sí. mcp-mexico es una iniciativa viva de Open México que suma progresivamente nuevos portales públicos para que puedas consultar todo desde un solo lugar sin volver a configurar tu asistente.",
+			Answer:   "Sí. mcp-mexico es una iniciativa viva de Open México que suma progresivamente nuevos portales públicos y APIs oficiales para que puedas consultar todo desde un solo lugar sin volver a configurar tu asistente.",
 		},
 	}
 }
@@ -304,42 +339,46 @@ func (s *Server) enabledOfficialAPIs() []PortalSummary {
 	var apis []PortalSummary
 	if s.banxicoSIEEnabled {
 		apis = append(apis, PortalSummary{
-			ID:       "banxico_sie",
-			Name:     "Banxico SIE — Sistema de Información Económica",
-			Platform: "banxico_sie",
-			Scope:    "nacional",
-			Entity:   "Banco de México",
-			BaseURL:  "https://www.banxico.org.mx/SieAPIRest/service/v1/",
+			ID:          "banxico_sie",
+			Name:        "Banxico SIE — Sistema de Información Económica",
+			Platform:    "banxico_sie",
+			Scope:       "nacional",
+			Entity:      "Banco de México",
+			BaseURL:     "https://www.banxico.org.mx/SieAPIRest/service/v1/",
+			Description: "Tipo de cambio FIX, Tasa objetivo, TIIE, CETES, inflación, UDIS, remesas y reservas.",
 		})
 	}
 	if s.inegiIndicadoresEnabled {
 		apis = append(apis, PortalSummary{
-			ID:       "inegi_indicadores",
-			Name:     "INEGI Indicadores v2.0 — Bancos BISE y BIE",
-			Platform: "inegi_indicadores",
-			Scope:    "nacional",
-			Entity:   "INEGI",
-			BaseURL:  "https://www.inegi.org.mx/servicios/api_indicadores.html",
+			ID:          "inegi_indicadores",
+			Name:        "INEGI Indicadores v2.0 — Bancos BISE y BIE",
+			Platform:    "inegi_indicadores",
+			Scope:       "nacional",
+			Entity:      "INEGI",
+			BaseURL:     "https://www.inegi.org.mx/servicios/api_indicadores.html",
+			Description: "PIB, IGAE, población, inflación INPC, empleo ENOE, vivienda, educación y seguridad.",
 		})
 	}
 	if s.inegiDENUEEnabled {
 		apis = append(apis, PortalSummary{
-			ID:       "inegi_denue",
-			Name:     "INEGI DENUE — Directorio Nacional de Unidades Económicas",
-			Platform: "inegi_denue",
-			Scope:    "nacional",
-			Entity:   "INEGI",
-			BaseURL:  "https://www.inegi.org.mx/servicios/api_denue.html",
+			ID:          "inegi_denue",
+			Name:        "INEGI DENUE — Directorio Nacional de Unidades Económicas",
+			Platform:    "inegi_denue",
+			Scope:       "nacional",
+			Entity:      "INEGI",
+			BaseURL:     "https://www.inegi.org.mx/servicios/api_denue.html",
+			Description: "Búsqueda y conteo de negocios y establecimientos por radio, clave SCIAN y geografía.",
 		})
 	}
 	if s.inegiSakbeEnabled {
 		apis = append(apis, PortalSummary{
-			ID:       "inegi_sakbe",
-			Name:     "INEGI Sakbé v3.1 — Ruteo y Red Nacional de Caminos",
-			Platform: "inegi_sakbe",
-			Scope:    "nacional",
-			Entity:   "INEGI",
-			BaseURL:  "https://www.inegi.org.mx/servicios/api_sakbe.html",
+			ID:          "inegi_sakbe",
+			Name:        "INEGI Sakbé v3.1 — Ruteo y Red Nacional de Caminos",
+			Platform:    "inegi_sakbe",
+			Scope:       "nacional",
+			Entity:      "INEGI",
+			BaseURL:     "https://www.inegi.org.mx/servicios/api_sakbe.html",
+			Description: "Rutas carreteras óptimas, de cuota o libres, tarifas de casetas y gasto de combustible.",
 		})
 	}
 	return apis
@@ -410,7 +449,7 @@ func sanitizeRequestHost(raw string) string {
 	return host
 }
 
-func buildLandingJSONLD(baseURL, mcpEndpoint, version string, portalCount int, faqs []landingFAQ) template.JS {
+func buildLandingJSONLD(baseURL, mcpEndpoint, version string, portalCount, officialAPICount, toolCount int, faqs []landingFAQ) template.JS {
 	faqEntities := make([]map[string]any, 0, len(faqs))
 	for _, f := range faqs {
 		faqEntities = append(faqEntities, map[string]any{
@@ -488,7 +527,7 @@ func buildLandingJSONLD(baseURL, mcpEndpoint, version string, portalCount int, f
 				"about":              map[string]string{"@id": appID},
 				"primaryImageOfPage": imageObj,
 				"image":              imageObj,
-				"description":        fmt.Sprintf("Guía de instalación para LLMs y catálogo activo (%d portales) de mcp-mexico, servidor MCP de datos abiertos de México.", portalCount),
+				"description":        landingWebPageDescription(portalCount, officialAPICount, toolCount),
 			},
 			{
 				"@type":               "SoftwareApplication",
@@ -505,7 +544,7 @@ func buildLandingJSONLD(baseURL, mcpEndpoint, version string, portalCount int, f
 				"image":               imageObj,
 				"author":              map[string]string{"@id": authorID},
 				"publisher":           map[string]string{"@id": orgID},
-				"description":         fmt.Sprintf("Servidor Model Context Protocol (MCP) en Go para consultar datos abiertos publicados en México (%d fuentes activas CKAN v3, DKAN, GeoNode y APIs abiertas especializadas en expansión continua).", portalCount),
+				"description":         landingSoftwareDescription(portalCount, officialAPICount, toolCount),
 				"offers": map[string]any{
 					"@type":         "Offer",
 					"price":         "0",
@@ -550,6 +589,20 @@ func buildLandingJSONLD(baseURL, mcpEndpoint, version string, portalCount int, f
 	// Escape "</" so JSON strings can never terminate the enclosing <script> tag.
 	safe := strings.ReplaceAll(string(b), "</", `<\/`)
 	return template.JS(safe)
+}
+
+func landingWebPageDescription(portalCount, officialAPICount, toolCount int) string {
+	if officialAPICount > 0 {
+		return fmt.Sprintf("Guía de conexión para LLMs y catálogo activo (%d fuentes oficiales: %d portales abiertos + %d APIs especializadas, %d herramientas MCP) de mcp-mexico.", portalCount+officialAPICount, portalCount, officialAPICount, toolCount)
+	}
+	return fmt.Sprintf("Guía de instalación para LLMs y catálogo activo (%d fuentes públicas oficiales, %d herramientas MCP) de mcp-mexico, servidor MCP de datos abiertos de México.", portalCount, toolCount)
+}
+
+func landingSoftwareDescription(portalCount, officialAPICount, toolCount int) string {
+	if officialAPICount > 0 {
+		return fmt.Sprintf("Servidor Model Context Protocol (MCP) en Go para consultar datos abiertos publicados en México (%d fuentes oficiales: %d portales CKAN v3, DKAN, GeoNode, ArcGIS Hub, OGC WFS, Tesseract OLAP y OpenAPI REST más %d APIs oficiales especializadas de INEGI y Banxico, con %d herramientas MCP en expansión continua).", portalCount+officialAPICount, portalCount, officialAPICount, toolCount)
+	}
+	return fmt.Sprintf("Servidor Model Context Protocol (MCP) en Go para consultar datos abiertos publicados en México (%d fuentes activas CKAN v3, DKAN, GeoNode, ArcGIS Hub, OGC WFS, Tesseract OLAP y OpenAPI REST con %d herramientas MCP en expansión continua).", portalCount, toolCount)
 }
 
 func acceptsGzip(r *http.Request) bool {
@@ -633,29 +686,39 @@ func (s *Server) getOrBuildLandingAssets(baseURL string) (cachedLandingAssets, e
 func (s *Server) renderLandingAssets(baseURL string) (cachedLandingAssets, error) {
 	mcpEndpoint := baseURL + "/mcp"
 	total, ckanCount, dkanCount, geonodeCount, otherAPICount := s.portalPlatformCounts()
-	faqs := s.landingFAQs(mcpEndpoint)
+	officialAPIs := s.enabledOfficialAPIs()
+	officialCount := len(officialAPIs)
+	toolCount := s.activeToolCount()
+	faqs := s.landingFAQs(mcpEndpoint, officialCount)
 
 	data := landingViewData{
-		BaseURL:       baseURL,
-		IsHTTPS:       strings.HasPrefix(baseURL, "https://"),
-		MCPEndpoint:   mcpEndpoint,
-		Version:       s.version,
-		PortalCount:   total,
-		CKANCount:     ckanCount,
-		DKANCount:     dkanCount,
-		GeoNodeCount:  geonodeCount,
-		OtherAPICount: otherAPICount,
-		Portals:       s.portals,
-		PortalGroups:  s.groupedPortals(),
-		OfficialAPIs:  s.enabledOfficialAPIs(),
-		FAQs:          faqs,
-		JSONLD:        buildLandingJSONLD(baseURL, mcpEndpoint, s.version, total, faqs),
-		CSSHash:       landingCSSHash,
-		ThemeHash:     themeJSHash,
-		AssetHash:     landingJSHash,
-		FaviconHash:   faviconHash,
-		LogoHash:      logoHash,
-		OGImageHash:   ogImageHash,
+		BaseURL:                 baseURL,
+		IsHTTPS:                 strings.HasPrefix(baseURL, "https://"),
+		MCPEndpoint:             mcpEndpoint,
+		Version:                 s.version,
+		PortalCount:             total,
+		OfficialAPICount:        officialCount,
+		TotalSourceCount:        total + officialCount,
+		ToolCount:               toolCount,
+		CKANCount:               ckanCount,
+		DKANCount:               dkanCount,
+		GeoNodeCount:            geonodeCount,
+		OtherAPICount:           otherAPICount,
+		INEGIDENUEEnabled:       s.inegiDENUEEnabled,
+		INEGIIndicadoresEnabled: s.inegiIndicadoresEnabled,
+		INEGISakbeEnabled:       s.inegiSakbeEnabled,
+		BanxicoSIEEnabled:       s.banxicoSIEEnabled,
+		Portals:                 s.portals,
+		PortalGroups:            s.groupedPortals(),
+		OfficialAPIs:            officialAPIs,
+		FAQs:                    faqs,
+		JSONLD:                  buildLandingJSONLD(baseURL, mcpEndpoint, s.version, total, officialCount, toolCount, faqs),
+		CSSHash:                 landingCSSHash,
+		ThemeHash:               themeJSHash,
+		AssetHash:               landingJSHash,
+		FaviconHash:             faviconHash,
+		LogoHash:                logoHash,
+		OGImageHash:             ogImageHash,
 	}
 
 	var htmlBuf bytes.Buffer
@@ -702,6 +765,10 @@ func (s *Server) buildLLMsTxtBytes(baseURL, mcpEndpoint string, total, ckanCount
 	} else {
 		fmt.Fprintf(&b, "- **Catálogo activo:** %d portales verificados (%d CKAN v3 + %d DKAN + %d GeoNode), en expansión continua\n", total, ckanCount, dkanCount, geonodeCount)
 	}
+	if officialAPIs := s.enabledOfficialAPIs(); len(officialAPIs) > 0 {
+		fmt.Fprintf(&b, "- **Fuentes totales habilitadas:** %d fuentes oficiales (%d portales abiertos + %d APIs oficiales especializadas)\n", total+len(officialAPIs), total, len(officialAPIs))
+	}
+	fmt.Fprintf(&b, "- **Herramientas MCP activas:** %d herramientas de solo lectura (`toon`, `json`, `markdown`)\n", s.activeToolCount())
 	fmt.Fprintf(&b, "- **Repositorio:** %s\n\n", repoGitHubURL)
 
 	b.WriteString("## Instalación rápida en LLMs\n\n")

@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <script src="/theme.js?v={{.ThemeHash}}"></script>
   <title>mcp-mexico — Datos Públicos de México en tu IA | Open México</title>
-  <meta name="description" content="Conecta Claude, ChatGPT y otros asistentes de IA a {{.PortalCount}} portales oficiales de datos abiertos de México. Gratis, sin registro y hecho por Open México.">
+  <meta name="description" content="Conecta Claude, ChatGPT, Cursor y VS Code a {{if gt .OfficialAPICount 0}}{{.TotalSourceCount}} fuentes oficiales de datos públicos de México ({{.PortalCount}} portales abiertos + {{.OfficialAPICount}} APIs de INEGI y Banxico){{else}}{{.PortalCount}} fuentes oficiales de datos abiertos de México{{end}}. Gratis, sin registro y hecho por Open México.">
   <meta name="author" content="Arturo Ortega (@macarthuror)">
   <meta name="creator" content="Arturo Ortega (@macarthuror) — Open México">
   <meta name="publisher" content="Open México">
@@ -15,7 +15,7 @@
   <meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)">
   <meta name="application-name" content="mcp-mexico">
   <meta name="apple-mobile-web-app-title" content="mcp-mexico">
-  <meta name="keywords" content="MCP México, Model Context Protocol, datos abiertos México, Open México, CKAN, DKAN, GeoNode, ArcGIS Hub, OGC WFS, Tesseract, datos.gob.mx, Data México, Claude Desktop, Cursor, VS Code, ChatGPT, WebMCP, formato TOON, datamx.io, IMSS, CDMX, SEDATU, GEMA">
+  <meta name="keywords" content="MCP México, Model Context Protocol, datos abiertos México, Open México, INEGI, DENUE, BISE, BIE, Sakbé, Banxico, Banco de México, SIE, CKAN, DKAN, GeoNode, ArcGIS Hub, OGC WFS, Tesseract, datos.gob.mx, Data México, Claude Desktop, Cursor, VS Code, ChatGPT, WebMCP, formato TOON, datamx.io, IMSS, CDMX, SEDATU, GEMA, CIGA UNAM, Monterrey, Puebla, Jalisco, Nuevo León">
   <link rel="canonical" href="{{.BaseURL}}/">
   <link rel="author" href="https://github.com/macarthuror">
   <link rel="alternate" type="text/markdown" href="/llms.txt" title="Resumen para modelos de lenguaje (llms.txt)">
@@ -26,7 +26,7 @@
   <meta property="og:locale" content="es_MX">
   <meta property="og:site_name" content="mcp-mexico · Open México">
   <meta property="og:title" content="mcp-mexico — Datos Públicos de México en tu IA">
-  <meta property="og:description" content="Conecta Claude o ChatGPT a {{.PortalCount}} portales oficiales de datos abiertos de México en menos de un minuto. Gratis y sin cuenta.">
+  <meta property="og:description" content="Conecta Claude o ChatGPT a {{if gt .OfficialAPICount 0}}{{.TotalSourceCount}} fuentes oficiales de México ({{.PortalCount}} portales abiertos + {{.OfficialAPICount}} APIs de INEGI y Banxico){{else}}{{.PortalCount}} fuentes oficiales de datos abiertos de México{{end}} en menos de un minuto. Gratis y sin cuenta.">
   <meta property="og:url" content="{{.BaseURL}}/">
   <meta property="og:image" content="{{.BaseURL}}/og-image.jpeg?v={{.OGImageHash}}">
   <meta property="og:image:url" content="{{.BaseURL}}/og-image.jpeg?v={{.OGImageHash}}">
@@ -37,7 +37,7 @@
   <meta property="og:image:alt" content="Open México — Código Abierto, Datos Libres (github.com/open-mexico)">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="mcp-mexico — Datos Públicos de México en tu IA">
-  <meta name="twitter:description" content="Conecta Claude o ChatGPT a {{.PortalCount}} portales públicos de datos abiertos en México con un solo enlace. Hecho por Open México.">
+  <meta name="twitter:description" content="Conecta Claude o ChatGPT a {{if gt .OfficialAPICount 0}}{{.TotalSourceCount}} fuentes públicas oficiales en México ({{.PortalCount}} portales + {{.OfficialAPICount}} APIs especializadas){{else}}{{.PortalCount}} fuentes públicas de datos abiertos en México{{end}} con un solo enlace. Hecho por Open México.">
   <meta name="twitter:url" content="{{.BaseURL}}/">
   <meta name="twitter:image" content="{{.BaseURL}}/og-image.jpeg?v={{.OGImageHash}}">
   <meta name="twitter:image:alt" content="Open México — Código Abierto, Datos Libres (github.com/open-mexico)">
@@ -45,7 +45,7 @@
   <script type="application/ld+json">{{- .JSONLD -}}</script>
   <script defer src="/app.js?v={{.AssetHash}}"></script>
 </head>
-<body data-mcp-endpoint="{{.MCPEndpoint}}" data-public-url="{{.BaseURL}}" data-version="{{.Version}}" data-portal-count="{{.PortalCount}}">
+<body data-mcp-endpoint="{{.MCPEndpoint}}" data-public-url="{{.BaseURL}}" data-version="{{.Version}}" data-portal-count="{{.PortalCount}}" data-total-source-count="{{.TotalSourceCount}}" data-tool-count="{{.ToolCount}}">
   <svg class="icon-sprite" aria-hidden="true" focusable="false" width="0" height="0">
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
@@ -102,7 +102,7 @@
     <section class="hero" aria-labelledby="contenido-principal">
       <p class="eyebrow">Open México · Datos públicos de México</p>
       <h1 id="contenido-principal" tabindex="-1">Pregunta a tu IA sobre datos públicos de México</h1>
-      <p class="lead">Conecta Claude, ChatGPT y otros asistentes a <strong>{{.PortalCount}} portales oficiales</strong> de salud, movilidad, medio ambiente, presupuesto y más.</p>
+      <p class="lead">{{if gt .OfficialAPICount 0}}Conecta Claude, ChatGPT y otros asistentes a <strong>{{.TotalSourceCount}} fuentes oficiales</strong> ({{.PortalCount}} portales abiertos y {{.OfficialAPICount}} APIs especializadas) sobre economía, tipo de cambio, negocios, rutas, salud, comercio exterior, movilidad, territorio y presupuesto.{{else}}Conecta Claude, ChatGPT y otros asistentes a <strong>{{.PortalCount}} fuentes públicas oficiales</strong> (portales nacionales, estatales, municipales, geoportales y cubos estadísticos) sobre salud, comercio exterior, movilidad, medio ambiente, territorio, presupuesto y más.{{end}}</p>
       <ul class="trust-badges" aria-label="Características principales">
         <li>Gratis</li>
         <li>Sin crear cuenta</li>
@@ -338,7 +338,24 @@
           </details>
 
           <details name="dev-config" class="dev-config">
-            <summary><span id="cap-stdio" class="dev-config-name">Compilación y uso local</span> <code class="dev-config-path">stdio · Go 1.27+</code></summary>
+            <summary><span id="cap-release-bin" class="dev-config-name">Binarios precompilados y APIs opcionales</span> <code class="dev-config-path">stdio · sin Go · INEGI / Banxico</code></summary>
+            <div class="code-block">
+              <pre role="region" aria-labelledby="cap-release-bin" tabindex="0"><code id="code-release-bin"># Descarga el binario para tu sistema desde https://github.com/open-mexico/mcp/releases
+# Opcional: agrega tokens gratuitos de INEGI y Banxico en tu entorno local
+INEGI_TOKEN="" BANXICO_SIE_TOKEN="" INEGI_SAKBE_TOKEN="" ./mcp-mexico --transport=stdio --format=toon</code></pre>
+              <span class="copy">
+                <button type="button" class="btn btn-secondary btn-sm btn-copy" data-copy-target="code-release-bin">
+                  <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"/></svg>
+                  <svg class="icon icon-check" aria-hidden="true"><use href="#i-check"/></svg>
+                  <span>Copiar<span class="sr-only"> comandos de binario precompilado</span></span>
+                </button>
+                <span class="copy-tip" role="status"></span>
+              </span>
+            </div>
+          </details>
+
+          <details name="dev-config" class="dev-config">
+            <summary><span id="cap-stdio" class="dev-config-name">Compilación desde código fuente</span> <code class="dev-config-path">stdio · Go 1.27+</code></summary>
             <div class="code-block">
               <pre role="region" aria-labelledby="cap-stdio" tabindex="0"><code id="code-stdio">git clone https://github.com/open-mexico/mcp.git
 cd mcp
@@ -367,15 +384,17 @@ make build
       <div class="card search-card">
         <p id="buscador-aviso" class="catalog-note">
           <svg class="icon" aria-hidden="true"><use href="#i-info"/></svg>
-          <span><strong>Buscador por palabras clave (sin IA):</strong> escribe 1 a 3 palabras del tema (ej. <em>calidad del aire</em> o <em>presupuesto</em>). No responde preguntas conversacionales.</span>
+          <span><strong>Buscador por palabras clave (sin IA):</strong> escribe 1 a 3 palabras del tema (ej. <em>calidad del aire</em>, <em>exportaciones</em> o <em>presupuesto</em>) para explorar los {{.PortalCount}} catálogos abiertos. No responde preguntas conversacionales{{if gt .OfficialAPICount 0}}; las APIs especializadas en vivo se consultan desde tu IA conectada{{end}}.</span>
         </p>
 
         <div class="chip-row" role="group" aria-labelledby="chip-label">
           <span class="chip-label" id="chip-label">Temas de ejemplo:</span>
           <button type="button" class="example-chip" data-example-query="calidad del aire">Calidad del aire</button>
+          <button type="button" class="example-chip" data-example-query="presupuesto" data-example-portal="datos_gob_mx">datos.gob.mx</button>
           <button type="button" class="example-chip" data-example-query="salud" data-example-portal="imss">Salud IMSS</button>
+          <button type="button" class="example-chip" data-example-query="exportaciones" data-example-portal="datamexico">Data México</button>
           <button type="button" class="example-chip" data-example-query="transporte" data-example-portal="cdmx">Transporte CDMX</button>
-          <button type="button" class="example-chip" data-example-query="presupuesto">Presupuesto</button>
+          <button type="button" class="example-chip" data-example-query="ordenamiento" data-example-portal="sedatu">Territorio SEDATU</button>
         </div>
 
         <search aria-label="Buscar conjuntos de datos abiertos de México por palabras clave">
@@ -440,27 +459,79 @@ make build
             </span>
           </article>
           <article class="prompt-card">
-            <p class="prompt-text">“Compara qué estados tienen conjuntos de datos abiertos sobre transporte público.”</p>
+            <p class="prompt-text">“Busca en Data México y datos.gob.mx datos recientes sobre exportaciones, empleo o presupuesto federal.”</p>
             <span class="copy">
-              <button type="button" class="btn btn-secondary btn-sm btn-copy" data-copy-text="Compara qué estados tienen conjuntos de datos abiertos sobre transporte público.">
+              <button type="button" class="btn btn-secondary btn-sm btn-copy" data-copy-text="Busca en Data México y datos.gob.mx datos recientes sobre exportaciones, empleo o presupuesto federal.">
                 <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"/></svg>
                 <svg class="icon icon-check" aria-hidden="true"><use href="#i-check"/></svg>
-                <span>Copiar<span class="sr-only"> pregunta sobre transporte público</span></span>
+                <span>Copiar<span class="sr-only"> pregunta sobre comercio y presupuesto</span></span>
               </button>
               <span class="copy-tip" role="status"></span>
             </span>
           </article>
           <article class="prompt-card">
-            <p class="prompt-text">“Revisa las primeras filas del conjunto de datos que encontraste y resúmelo en español sencillo.”</p>
+            <p class="prompt-text">“¿Qué capas geográficas y conjuntos abiertos existen sobre transporte, agua o territorio en SEDATU, GEMA y los estados?”</p>
             <span class="copy">
-              <button type="button" class="btn btn-secondary btn-sm btn-copy" data-copy-text="Revisa las primeras filas del conjunto de datos que encontraste y resúmelo en español sencillo.">
+              <button type="button" class="btn btn-secondary btn-sm btn-copy" data-copy-text="¿Qué capas geográficas y conjuntos abiertos existen sobre transporte, agua o territorio en SEDATU, GEMA y los estados?">
                 <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"/></svg>
                 <svg class="icon icon-check" aria-hidden="true"><use href="#i-check"/></svg>
-                <span>Copiar<span class="sr-only"> pregunta para resumir datos</span></span>
+                <span>Copiar<span class="sr-only"> pregunta sobre territorio y transporte</span></span>
               </button>
               <span class="copy-tip" role="status"></span>
             </span>
           </article>
+          {{if .BanxicoSIEEnabled}}
+          <article class="prompt-card">
+            <p class="prompt-text">“Consulta en Banco de México el tipo de cambio FIX actual, la tasa objetivo, CETES a 28 días, la inflación anual y las remesas.”</p>
+            <span class="copy">
+              <button type="button" class="btn btn-secondary btn-sm btn-copy" data-copy-text="Consulta en Banco de México el tipo de cambio FIX actual, la tasa objetivo, CETES a 28 días, la inflación anual y las remesas.">
+                <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"/></svg>
+                <svg class="icon icon-check" aria-hidden="true"><use href="#i-check"/></svg>
+                <span>Copiar<span class="sr-only"> pregunta sobre Banco de México</span></span>
+              </button>
+              <span class="copy-tip" role="status"></span>
+            </span>
+          </article>
+          {{end}}
+          {{if .INEGIIndicadoresEnabled}}
+          <article class="prompt-card">
+            <p class="prompt-text">“Muéstrame la evolución reciente del PIB trimestral y la tasa de desocupación nacional con indicadores oficiales del INEGI.”</p>
+            <span class="copy">
+              <button type="button" class="btn btn-secondary btn-sm btn-copy" data-copy-text="Muéstrame la evolución reciente del PIB trimestral y la tasa de desocupación nacional con indicadores oficiales del INEGI.">
+                <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"/></svg>
+                <svg class="icon icon-check" aria-hidden="true"><use href="#i-check"/></svg>
+                <span>Copiar<span class="sr-only"> pregunta sobre indicadores del INEGI</span></span>
+              </button>
+              <span class="copy-tip" role="status"></span>
+            </span>
+          </article>
+          {{end}}
+          {{if .INEGIDENUEEnabled}}
+          <article class="prompt-card">
+            <p class="prompt-text">“¿Cuántas farmacias y clínicas hay registradas en el DENUE del INEGI en Guadalajara o a 1 km del Ángel de la Independencia?”</p>
+            <span class="copy">
+              <button type="button" class="btn btn-secondary btn-sm btn-copy" data-copy-text="¿Cuántas farmacias y clínicas hay registradas en el DENUE del INEGI en Guadalajara o a 1 km del Ángel de la Independencia?">
+                <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"/></svg>
+                <svg class="icon icon-check" aria-hidden="true"><use href="#i-check"/></svg>
+                <span>Copiar<span class="sr-only"> pregunta sobre negocios en el DENUE</span></span>
+              </button>
+              <span class="copy-tip" role="status"></span>
+            </span>
+          </article>
+          {{end}}
+          {{if .INEGISakbeEnabled}}
+          <article class="prompt-card">
+            <p class="prompt-text">“Calcula con INEGI Sakbé la ruta en auto de Ciudad de México a Monterrey por cuota vs. libre, con costo de casetas y gasolina.”</p>
+            <span class="copy">
+              <button type="button" class="btn btn-secondary btn-sm btn-copy" data-copy-text="Calcula con INEGI Sakbé la ruta en auto de Ciudad de México a Monterrey por cuota vs. libre, con costo de casetas y gasolina.">
+                <svg class="icon icon-copy" aria-hidden="true"><use href="#i-copy"/></svg>
+                <svg class="icon icon-check" aria-hidden="true"><use href="#i-check"/></svg>
+                <span>Copiar<span class="sr-only"> pregunta sobre rutas y casetas en Sakbé</span></span>
+              </button>
+              <span class="copy-tip" role="status"></span>
+            </span>
+          </article>
+          {{end}}
         </div>
       </div>
     </section>
@@ -485,7 +556,7 @@ make build
         </article>
         <article class="card value-card">
           <h3>Catálogo en expansión</h3>
-          <p>Hoy conecta {{.PortalCount}} portales verificados y está diseñado para sumar más fuentes oficiales de México sin cambiar tu configuración.</p>
+          <p>{{if gt .OfficialAPICount 0}}Hoy conecta {{.TotalSourceCount}} fuentes oficiales ({{.PortalCount}} portales abiertos y {{.OfficialAPICount}} APIs especializadas con {{.ToolCount}} herramientas MCP) y suma nuevas instituciones sin cambiar tu configuración.{{else}}Hoy conecta {{.PortalCount}} fuentes oficiales verificadas (portales CKAN, DKAN, GeoNode, geoportales WFS/ArcGIS Hub, cubos OLAP y APIs REST) y suma nuevas instituciones sin cambiar tu configuración.{{end}}</p>
         </article>
       </div>
 
@@ -493,12 +564,12 @@ make build
         <summary>Detalles técnicos y arquitectura para desarrolladores</summary>
         <div class="tech-details-body">
           <ul>
-            <li><strong>Stack minimalista:</strong> servidor en Go 1.27+ con solo 3 dependencias directas (<code>go-sdk</code>, <code>jsonschema-go</code> y <code>sentry-go</code> opt-in).</li>
-            <li><strong>Herramientas MCP:</strong> <code>listar_portales</code>, <code>buscar_conjuntos_datos</code>, <code>listar_organizaciones</code>, <code>obtener_conjunto_datos</code>, <code>previsualizar_recurso</code>, <code>consultar_datos</code> y <code>resumir_recurso</code> sobre {{.CKANCount}} portales CKAN v3, {{.DKANCount}} DKAN{{if gt .OtherAPICount 0}}, {{.GeoNodeCount}} GeoNode y {{.OtherAPICount}} APIs abiertas especializadas{{else}} y {{.GeoNodeCount}} GeoNode{{end}}.</li>
-            {{if .OfficialAPIs}}<li><strong>APIs oficiales especializadas activas ({{len .OfficialAPIs}}):</strong> {{range $idx, $api := .OfficialAPIs}}{{if $idx}}, {{end}}{{$api.Name}}{{end}}.</li>{{end}}
-            <li><strong>Recursos y prompts:</strong> URIs <code>mexico://portales</code>, <code>mexico://portal/{portal}</code>, <code>mexico://conjunto/{portal}/{id}</code>, prompts guiados y autocompletado nativo.</li>
-            <li><strong>Formatos de salida:</strong> <code>TOON</code> por defecto (compacto para ahorrar tokens), además de <code>JSON</code> y <code>Markdown</code>.</li>
-            <li><strong>Seguridad y WebMCP:</strong> protección SSRF en clientes HTTP, validación de origen/CSRF, límites de tasa, sanitización Unicode anti-<span lang="en">prompt injection</span> y soporte declarativo/imperativo para WebMCP en esta página.</li>
+            <li><strong>Stack minimalista:</strong> servidor en Go 1.27.5+ con solo 3 dependencias directas (<code>go-sdk</code>, <code>jsonschema-go</code> y <code>sentry-go</code> opt-in).</li>
+            <li><strong>Herramientas MCP ({{.ToolCount}} activas):</strong> <code>listar_portales</code>, <code>buscar_conjuntos_datos</code>, <code>listar_organizaciones</code>, <code>obtener_conjunto_datos</code>, <code>previsualizar_recurso</code>, <code>consultar_datos</code> y <code>resumir_recurso</code> sobre {{.CKANCount}} portales CKAN v3, {{.DKANCount}} DKAN{{if gt .OtherAPICount 0}}, {{.GeoNodeCount}} GeoNode y {{.OtherAPICount}} APIs abiertas especializadas (ArcGIS Hub, OGC WFS, Tesseract OLAP y OpenAPI REST){{else}} y {{.GeoNodeCount}} GeoNode{{end}}.</li>
+            {{if .OfficialAPIs}}<li><strong>APIs oficiales especializadas activas ({{len .OfficialAPIs}}):</strong> {{range $idx, $api := .OfficialAPIs}}{{if $idx}}, {{end}}{{$api.Name}}{{end}}.</li>{{else}}<li><strong>Proveedores oficiales opcionales (autohospedaje / <code>stdio</code>):</strong> soporte integrado para <code>INEGI_TOKEN</code> (INEGI DENUE v1 + Indicadores v2.0 BISE/BIE), <code>BANXICO_SIE_TOKEN</code> (Banco de México SIE v1) e <code>INEGI_SAKBE_TOKEN</code> (INEGI Ruteo Sakbé v3.1), sumando hasta 16 herramientas adicionales.</li>{{end}}
+            <li><strong>Recursos y prompts:</strong> URIs <code>mexico://portales</code>, <code>mexico://portal/{portal}</code>, <code>mexico://conjunto/{portal}/{id}</code>{{if gt .OfficialAPICount 0}} y catálogos oficiales <code>mexico://inegi/...</code> / <code>mexico://banxico/...</code>{{end}}, prompts guiados en español y autocompletado nativo.</li>
+            <li><strong>Formatos de salida:</strong> <code>TOON</code> por defecto (compacto para ahorrar tokens), además de <code>JSON</code>, <code>Markdown</code> y <code>StructuredContent</code> tipado (<code>SEP-2106</code>).</li>
+            <li><strong>Seguridad, TLS AIA y WebMCP:</strong> protección SSRF en todos los clientes HTTP, recuperación segura de certificados intermedios TLS (RFC 5280 AIA), redacción automática de tokens, validación de origen/CSRF, límites de tasa, sanitización Unicode anti-<span lang="en">prompt injection</span> y soporte para WebMCP en esta página.</li>
           </ul>
           <p><a href="https://github.com/open-mexico/mcp" rel="noopener noreferrer">Explora el código fuente en GitHub<svg class="icon icon-ext" aria-hidden="true"><use href="#i-ext"/></svg><span class="sr-only"> (abre sitio externo)</span></a> · <a href="/llms.txt">Lee la especificación compacta (/llms.txt)</a></p>
         </div>
@@ -508,7 +579,7 @@ make build
     <section id="portales" class="section" aria-labelledby="titulo-portales">
       <div class="section-head">
         <h2 id="titulo-portales">Fuentes públicas incluidas hoy</h2>
-        <p class="section-intro">Actualmente conectamos <strong>{{.PortalCount}} portales oficiales</strong> en todo el país y seguimos añadiendo más.</p>
+        <p class="section-intro">{{if gt .OfficialAPICount 0}}Actualmente conectamos <strong>{{.TotalSourceCount}} fuentes oficiales</strong> ({{.PortalCount}} portales y catálogos abiertos más {{.OfficialAPICount}} APIs oficiales especializadas) en todo el país y seguimos añadiendo más.{{else}}Actualmente conectamos <strong>{{.PortalCount}} fuentes públicas oficiales</strong> (portales nacionales, federales, estatales, municipales, académicos, geoportales y plataformas estadísticas) en todo el país y seguimos añadiendo más.{{end}}</p>
       </div>
 
       <div class="portal-groups">

@@ -114,6 +114,8 @@ func TestLandingPageSEOAEOWebMCPAndStrictCSP(t *testing.T) {
 		`aria-describedby="buscador-aviso"`,
 		`no es una IA`,
 		`data-example-query="calidad del aire"`,
+		`data-example-portal="datos_gob_mx"`,
+		`data-example-portal="datamexico"`,
 		`data-copy-text="`,
 		"Nacional y federal",
 		"Gobiernos estatales",
@@ -147,6 +149,8 @@ func TestLandingPageSEOAEOWebMCPAndStrictCSP(t *testing.T) {
 		`class="copy-tip" role="status"`,
 		`<use href="#i-copy"/>`,
 		`data-portal-count="`,
+		`data-total-source-count="3"`,
+		`data-tool-count="7"`,
 	} {
 		if !strings.Contains(body, needle) {
 			t.Errorf("landing HTML missing expected substring %q", needle)
@@ -599,10 +603,16 @@ func TestLandingPlatformCountsDistinguishSpecializedAPIs(t *testing.T) {
 	htmlBody2 := recHTML2.Body.String()
 	for _, needle := range []string{
 		"APIs oficiales especializadas <span class=\"count-badge\">4</span>",
+		`data-total-source-count="10"`,
+		`data-tool-count="23"`,
+		"10 fuentes oficiales",
+		"Herramientas MCP (23 activas):",
 		"Banxico SIE — Sistema de Información Económica",
 		"INEGI Indicadores v2.0 — Bancos BISE y BIE",
 		"INEGI DENUE — Directorio Nacional de Unidades Económicas",
 		"INEGI Sakbé v3.1 — Ruteo y Red Nacional de Caminos",
+		"Consulta en Banco de México el tipo de cambio FIX actual",
+		"Calcula con INEGI Sakbé la ruta en auto",
 	} {
 		if !strings.Contains(htmlBody2, needle) {
 			t.Errorf("landing HTML with enabled token APIs missing %q", needle)
@@ -617,6 +627,8 @@ func TestLandingPlatformCountsDistinguishSpecializedAPIs(t *testing.T) {
 	hAPIs.ServeHTTP(recLLMs2, httptest.NewRequest(http.MethodGet, "/llms.txt", nil))
 	llmsBody2 := recLLMs2.Body.String()
 	for _, needle := range []string{
+		"Fuentes totales habilitadas:** 10 fuentes oficiales (6 portales abiertos + 4 APIs oficiales especializadas)",
+		"Herramientas MCP activas:** 23 herramientas de solo lectura",
 		"banxico_datos_oportunos",
 		"inegi_consultar_indicador",
 		"denue_cuantificar",
