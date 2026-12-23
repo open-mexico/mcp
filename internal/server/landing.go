@@ -397,7 +397,7 @@ func sanitizeRequestHost(raw string) string {
 		if err != nil || portNum < 1 || portNum > 65535 {
 			return ""
 		}
-	} else if strings.Contains(trimmed, ":") && !(strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]")) {
+	} else if strings.Contains(trimmed, ":") && (!strings.HasPrefix(trimmed, "[") || !strings.HasSuffix(trimmed, "]")) {
 		// Reject ambiguous host:badport strings while permitting bracketed IPv6 literals.
 		return ""
 	}

@@ -413,7 +413,7 @@ func parseXLSXBytes(data []byte, maxScanRows int) (tabularFileData, string) {
 	if err != nil {
 		return tabularFileData{}, "no fue posible abrir la hoja principal del archivo XLSX"
 	}
-	defer rc.Close()
+	defer func() { _ = rc.Close() }()
 
 	limited := io.LimitReader(rc, maxWorksheetXMLBytes)
 	dec := xml.NewDecoder(limited)
@@ -486,7 +486,7 @@ func readXLSXSharedStrings(f *zip.File) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rc.Close()
+	defer func() { _ = rc.Close() }()
 
 	dec := xml.NewDecoder(io.LimitReader(rc, maxSharedStringsBytes))
 	var out []string

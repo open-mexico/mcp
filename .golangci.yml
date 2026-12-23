@@ -7,9 +7,10 @@ linters:
     - errcheck
     - govet
     - ineffassign
-    - misspell
     - staticcheck
     - unused
+  # Note: misspell is intentionally omitted because Spanish MCP tool names,
+  # JSON tags, and schema descriptions trigger English-only false positives.
 
 formatters:
   enable:

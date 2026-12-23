@@ -184,7 +184,7 @@ func TestMCPInMemoryIntegrationAndSchemas(t *testing.T) {
 	if err != nil {
 		t.Fatalf("client connect failed: %v", err)
 	}
-	defer session.Close()
+	defer func() { _ = session.Close() }()
 
 	// Verify instructions include anti-prompt-injection guidance (B3 + SEC-04) and canonical WebsiteURL.
 	initRes := session.InitializeResult()
@@ -298,7 +298,9 @@ func TestMCPInMemoryIntegrationAndSchemas(t *testing.T) {
 	}
 
 	cancel()
-	<-serverErr
+	if runErr := <-serverErr; runErr != nil && !errors.Is(runErr, context.Canceled) {
+		t.Fatalf("server Run returned unexpected error: %v", runErr)
+	}
 }
 
 func TestMCPStreamableHTTPStateless(t *testing.T) {
@@ -319,7 +321,7 @@ func TestMCPStreamableHTTPStateless(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HTTP MCP connect failed: %v", err)
 	}
-	defer session.Close()
+	defer func() { _ = session.Close() }()
 
 	callRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "buscar_conjuntos_datos",
@@ -882,7 +884,7 @@ func TestToolHandlerPanicRecoveryAndUnknownToolCardinality(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
-	defer session.Close()
+	defer func() { _ = session.Close() }()
 
 	// 1. Panicking tool returns localized IsError: true and captures fatal panic in Sentry.
 	panicRes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "herramienta_panico"})
@@ -991,7 +993,7 @@ func TestQueryLogHookAndUpstreamCorrelation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("client connect: %v", err)
 	}
-	defer session.Close()
+	defer func() { _ = session.Close() }()
 
 	if _, err := session.ListTools(ctx, &mcp.ListToolsParams{}); err != nil {
 		t.Fatalf("ListTools failed: %v", err)
@@ -1076,7 +1078,7 @@ func TestCapabilitiesAndSecondaryMethodPanicRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
-	defer sess.Close()
+	defer func() { _ = sess.Close() }()
 
 	// Assert advertised capabilities via JSON (avoid deprecated SEP-2577 Go fields).
 	rawCaps, err := json.Marshal(sess.InitializeResult().Capabilities)
@@ -1336,11 +1338,11 @@ func TestHTTPBodyDeadlineGracefulShutdownAndReadinessHardening(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 
-	callSlowTool := func() (*http.Response, string, error) {
+	callSlowTool := func() (int, string, error) {
 		body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":"herramienta_lenta","arguments":{}}}`
 		req, err := http.NewRequest(http.MethodPost, baseURL+"/mcp", strings.NewReader(body))
 		if err != nil {
-			return nil, "", err
+			return 0, "", err
 		}
 		// Simulate reverse proxy rewriting Host while browser sends Origin matching PublicURL.
 		req.Host = "internal-upstream:8080"
@@ -1352,11 +1354,11 @@ func TestHTTPBodyDeadlineGracefulShutdownAndReadinessHardening(t *testing.T) {
 		req.Header.Set("Mcp-Name", "herramienta_lenta")
 		resp, err := hc.Do(req)
 		if err != nil {
-			return nil, "", err
+			return 0, "", err
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		raw, err := io.ReadAll(resp.Body)
-		return resp, string(raw), err
+		return resp.StatusCode, string(raw), err
 	}
 
 	// Start in-flight slow tool (>80ms HTTPReadTimeout) and trigger graceful shutdown mid-flight!
@@ -1367,11 +1369,7 @@ func TestHTTPBodyDeadlineGracefulShutdownAndReadinessHardening(t *testing.T) {
 	}
 	outcomeCh := make(chan callOutcome, 1)
 	go func() {
-		resp, raw, err := callSlowTool()
-		code := 0
-		if resp != nil {
-			code = resp.StatusCode
-		}
+		code, raw, err := callSlowTool()
 		outcomeCh <- callOutcome{status: code, body: raw, err: err}
 	}()
 

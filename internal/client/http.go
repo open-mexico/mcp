@@ -916,7 +916,7 @@ func (c *Client) FetchPrefix(ctx context.Context, rawURL string, maxBytes int64)
 		}
 		return nil, false, "", fmt.Errorf("preview request failed: %w", redactNetErr(doErr))
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	logStatus = resp.StatusCode
 	contentType = resp.Header.Get("Content-Type")
 	span.SetData("http.status_code", resp.StatusCode)
@@ -1151,7 +1151,7 @@ func (c *Client) doOnce(ctx context.Context, spec requestSpec, attempt int, logU
 		}
 		return nil, true, 0, fmt.Errorf("request %s: %w", safeURL, redactNetErr(doErr))
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	logStatus = resp.StatusCode
 	logContentType = resp.Header.Get("Content-Type")
 	span.SetData("http.status_code", resp.StatusCode)

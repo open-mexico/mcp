@@ -71,7 +71,7 @@ func TestRegisterAndSchemas(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
-	defer sess.Close()
+	defer func() { _ = sess.Close() }()
 
 	toolsRes, err := sess.ListTools(ctx, nil)
 	if err != nil {
@@ -267,7 +267,7 @@ func TestGetDatasetDetailFlexSizeAndMaxRecursos(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{
+		_, _ = fmt.Fprintf(w, `{
 			"success": true,
 			"result": {
 				"id": "uuid-1",
@@ -537,9 +537,9 @@ func TestPreviewResourceDatastoreCSVGeoJSONAndErrors(t *testing.T) {
 			case "res-ds":
 				_, _ = w.Write([]byte(`{"success":true,"result":{"id":"res-ds","name":"Estaciones DS","format":"CSV","datastore_active":true,"url":"https://datamx.io/ds.csv"}}`))
 			case "res-csv":
-				fmt.Fprintf(w, `{"success":true,"result":{"id":"res-csv","name":"Población CSV","format":"csv","datastore_active":false,"url":"%s/files/data.csv"}}`, fileServerURL)
+				_, _ = fmt.Fprintf(w, `{"success":true,"result":{"id":"res-csv","name":"Población CSV","format":"csv","datastore_active":false,"url":"%s/files/data.csv"}}`, fileServerURL)
 			case "res-geo":
-				fmt.Fprintf(w, `{"success":true,"result":{"id":"res-geo","name":"Mapa GeoJSON","format":"geojson","datastore_active":false,"url":"%s/files/map.geojson"}}`, fileServerURL)
+				_, _ = fmt.Fprintf(w, `{"success":true,"result":{"id":"res-geo","name":"Mapa GeoJSON","format":"geojson","datastore_active":false,"url":"%s/files/map.geojson"}}`, fileServerURL)
 			case "res-pdf":
 				_, _ = w.Write([]byte(`{"success":true,"result":{"id":"res-pdf","name":"Manual PDF","format":"pdf","datastore_active":false,"url":"https://datamx.io/manual.pdf"}}`))
 			default:
@@ -732,13 +732,13 @@ func TestDatasetIDNotesCapAndPreviewColumnAndContentTypeLimits(t *testing.T) {
 	provider, ts := newTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/3/action/package_show":
-			fmt.Fprintf(w, `{"success":true,"result":{"id":"ds-big","name":"ds-big","title":"Big","notes":"%s","resources":[{"id":"r1","name":"Bad","format":"csv","url":"javascript:alert(1)"}]}}`, bigNotes)
+			_, _ = fmt.Fprintf(w, `{"success":true,"result":{"id":"ds-big","name":"ds-big","title":"Big","notes":"%s","resources":[{"id":"r1","name":"Bad","format":"csv","url":"javascript:alert(1)"}]}}`, bigNotes)
 		case "/api/3/action/resource_show":
 			switch r.URL.Query().Get("id") {
 			case "wide":
-				fmt.Fprintf(w, `{"success":true,"result":{"id":"wide","name":"Wide CSV","format":"csv","url":"%s/wide.csv"}}`, fileServerURL)
+				_, _ = fmt.Fprintf(w, `{"success":true,"result":{"id":"wide","name":"Wide CSV","format":"csv","url":"%s/wide.csv"}}`, fileServerURL)
 			case "disguised":
-				fmt.Fprintf(w, `{"success":true,"result":{"id":"disguised","name":"Fake CSV","format":"csv","url":"%s/fake.pdf"}}`, fileServerURL)
+				_, _ = fmt.Fprintf(w, `{"success":true,"result":{"id":"disguised","name":"Fake CSV","format":"csv","url":"%s/fake.pdf"}}`, fileServerURL)
 			}
 		case "/wide.csv":
 			w.Header().Set("Content-Type", "text/csv")
@@ -1052,7 +1052,7 @@ func TestFederatedSearchRoundRobinAndCounts(t *testing.T) {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(w, `{"success":true,"result":{"count":%d,"results":[
+			_, _ = fmt.Fprintf(w, `{"success":true,"result":{"count":%d,"results":[
 				{"id":"%s-1","name":"%s-ds-1","title":"%s Dataset 1","metadata_modified":"2026-05-01T00:00:00","resources":[]},
 				{"id":"%s-2","name":"%s-ds-2","title":"%s Dataset 2","metadata_modified":"2026-05-02T00:00:00","resources":[]}
 			]}}`, total, prefix, prefix, prefix, prefix, prefix, prefix)
@@ -1241,7 +1241,7 @@ func TestAutoResolveGetDatasetAndPreview(t *testing.T) {
 				_, _ = w.Write([]byte(`{"success":true,"result":{"id":"res-ds","name":"Tabla DS","format":"CSV","datastore_active":true}}`))
 				return
 			case "res-csv":
-				fmt.Fprintf(w, `{"success":true,"result":{"id":"res-csv","name":"Archivo CSV","format":"CSV","datastore_active":false,"url":"%s/data.csv"}}`, csvURL)
+				_, _ = fmt.Fprintf(w, `{"success":true,"result":{"id":"res-csv","name":"Archivo CSV","format":"CSV","datastore_active":false,"url":"%s/data.csv"}}`, csvURL)
 				return
 			}
 			w.WriteHeader(http.StatusNotFound)
@@ -1355,7 +1355,7 @@ func TestOutputSchemaStructuredContentAndPatterns(t *testing.T) {
 		case "/api/3/action/package_show":
 			_, _ = w.Write([]byte(`{"success":true,"result":{"id":"ds-1","name":"aire","title":"Aire","notes":"Detalle","resources":[]}}`))
 		case "/api/3/action/resource_show":
-			fmt.Fprintf(w, `{"success":true,"result":{"id":"r-1","name":"Data","format":"csv","url":"%s/data.csv"}}`, fileServerURL)
+			_, _ = fmt.Fprintf(w, `{"success":true,"result":{"id":"r-1","name":"Data","format":"csv","url":"%s/data.csv"}}`, fileServerURL)
 		case "/data.csv":
 			w.Header().Set("Content-Type", "text/csv")
 			_, _ = w.Write([]byte("estado,valor\nCDMX,10\n"))
@@ -1379,7 +1379,7 @@ func TestOutputSchemaStructuredContentAndPatterns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
-	defer sess.Close()
+	defer func() { _ = sess.Close() }()
 
 	toolsRes, err := sess.ListTools(ctx, nil)
 	if err != nil {
@@ -1499,7 +1499,7 @@ func TestFederatedSearchProgressNotificationsAndNativePrimitives(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
-	defer sess.Close()
+	defer func() { _ = sess.Close() }()
 
 	// 1. Federated search emits progress notifications when progressToken is provided.
 	callParams := &mcp.CallToolParams{

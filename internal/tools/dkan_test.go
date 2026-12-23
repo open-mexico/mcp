@@ -140,7 +140,7 @@ func TestDKAN2DetailResourceAndDatastorePreview(t *testing.T) {
 				fmt.Fprintf(&dists, `{"identifier":"dist-%d","data":{"title":"Rec %d","format":"csv","description":"<p>D%d</p>","downloadURL":"%s/data.csv"}}`, i, i, i, baseURL)
 			}
 			dists.WriteByte(']')
-			fmt.Fprintf(w, `{
+			_, _ = fmt.Fprintf(w, `{
 				"identifier":"ds-puebla",
 				"title":"Hospitales Puebla",
 				"description":"<p>Red\u202e estatal<br/>2026</p>",
@@ -154,9 +154,9 @@ func TestDKAN2DetailResourceAndDatastorePreview(t *testing.T) {
 		case "/api/1/metastore/schemas/dataset/items/no-existe":
 			w.WriteHeader(http.StatusNotFound)
 		case "/api/1/metastore/schemas/distribution/items/dist-ds":
-			fmt.Fprintf(w, `{"identifier":"dist-ds","data":{"title":"Tabla DS","format":"csv","downloadURL":"%s/data.csv"}}`, baseURL)
+			_, _ = fmt.Fprintf(w, `{"identifier":"dist-ds","data":{"title":"Tabla DS","format":"csv","downloadURL":"%s/data.csv"}}`, baseURL)
 		case "/api/1/metastore/schemas/distribution/items/dist-csv":
-			fmt.Fprintf(w, `{"identifier":"dist-csv","data":{"title":"Solo CSV","format":"csv","downloadURL":"%s/data.csv"}}`, baseURL)
+			_, _ = fmt.Fprintf(w, `{"identifier":"dist-csv","data":{"title":"Solo CSV","format":"csv","downloadURL":"%s/data.csv"}}`, baseURL)
 		case "/api/1/datastore/query/dist-ds":
 			_, _ = w.Write([]byte(`{
 				"count": 14,
@@ -324,7 +324,7 @@ func TestDKAN1SearchDetailPreviewAndCaching(t *testing.T) {
 				}]
 			}`))
 		case "/api/3/action/resource_show":
-			fmt.Fprintf(w, `{"success":true,"result":{"id":"rz-1","name":"Tabla 2026","format":"csv","url":"%s/z.csv"}}`, baseURL)
+			_, _ = fmt.Fprintf(w, `{"success":true,"result":{"id":"rz-1","name":"Tabla 2026","format":"csv","url":"%s/z.csv"}}`, baseURL)
 		case "/api/action/datastore/search.json":
 			dsHits.Add(1)
 			_, _ = w.Write([]byte(`{"sql":"SELECT...","error":{"message":"Table doesn't exist"}}`))

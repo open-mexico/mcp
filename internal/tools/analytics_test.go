@@ -525,7 +525,7 @@ func TestFederatedCursorKWaySortFiltersFacetsHealthFallbackAndPrompts(t *testing
 	if err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
-	defer sess.Close()
+	defer func() { _ = sess.Close() }()
 
 	quantPrompt, err := sess.GetPrompt(ctx, &mcp.GetPromptParams{
 		Name:      "consultar_datos_cuantitativos",
