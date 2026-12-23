@@ -1580,3 +1580,87 @@ func TestServerWithINEGIDENUEProviderIntegration(t *testing.T) {
 		t.Fatalf("expected completion [\"14\"], got %+v", completion)
 	}
 }
+
+func TestServerWithAllOptionalTokenProvidersIntegration(t *testing.T) {
+	ckan := newMockCKANServer(t)
+	hc := client.New(client.Options{
+		Timeout:                  2 * time.Second,
+		MaxAttempts:              1,
+		CacheDisabled:            true,
+		AllowPrivatePreviewHosts: true,
+	})
+
+	ckanProv := tools.NewDataMXProvider(hc, ckan.URL, format.FormatTOON, nil)
+	denueProv := tools.NewINEGIDENUEProvider(hc, tools.INEGIDENUEOptions{
+		BaseURL:       ckan.URL,
+		Token:         "11111111-2222-3333-4444-555555555555",
+		DefaultFormat: format.FormatTOON,
+	})
+	indProv := tools.NewINEGIIndicadoresProvider(hc, tools.INEGIIndicadoresOptions{
+		BaseURL:       ckan.URL,
+		Token:         "11111111-2222-3333-4444-555555555555",
+		DefaultFormat: format.FormatTOON,
+	})
+	bmxProv := tools.NewBanxicoSIEProvider(hc, tools.BanxicoSIEOptions{
+		BaseURL:       ckan.URL,
+		Token:         "dee2446e0000111122223333444455556666777788889999aaaabbbbccccbe51",
+		DefaultFormat: format.FormatTOON,
+	})
+	sakbeProv := tools.NewINEGISakbeProvider(hc, tools.INEGISakbeOptions{
+		BaseURL:       ckan.URL,
+		Token:         "sakbe-key-99887766-5544-3322-1100",
+		DefaultFormat: format.FormatTOON,
+	})
+
+	srv, err := New(Config{
+		Name:                    "mcp-mexico",
+		Version:                 "test",
+		INEGIDENUEEnabled:       true,
+		INEGIIndicadoresEnabled: true,
+		INEGISakbeEnabled:       true,
+		BanxicoSIEEnabled:       true,
+		Providers:               []ToolProvider{ckanProv, denueProv, indProv, bmxProv, sakbeProv},
+	})
+	if err != nil {
+		t.Fatalf("server.New with all providers failed: %v", err)
+	}
+	handler := srv.HTTPHandler()
+
+	call := func(protoVer, method, body string) map[string]any {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("MCP-Protocol-Version", protoVer)
+		req.Header.Set("Mcp-Method", method)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s HTTP %d: %s", method, rec.Code, rec.Body.String())
+		}
+		return parseMCPResponseBody(t, rec.Body.String(), rec.Header().Get("Content-Type"))
+	}
+
+	// 1. 7 CKAN + 4 DENUE + 3 Indicadores + 4 Banxico + 5 Sakbé = 23 tools.
+	listResp := call("2026-07-28", "tools/list", `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`)
+	toolsArr := listResp["result"].(map[string]any)["tools"].([]any)
+	if len(toolsArr) != 23 {
+		t.Fatalf("expected 23 total tools with all 4 optional providers enabled, got %d", len(toolsArr))
+	}
+
+	// 2. Initialize instructions mention all 4 optional APIs.
+	initResp := call("2025-11-25", "initialize", `{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"all-test","version":"1.0"}}}`)
+	instr := initResp["result"].(map[string]any)["instructions"].(string)
+	for _, needle := range []string{"denue_buscar_cerca", "inegi_consultar_indicador", "banxico_datos_oportunos", "sakbe_calcular_ruta"} {
+		if !strings.Contains(instr, needle) {
+			t.Errorf("server instructions missing %q", needle)
+		}
+	}
+
+	// 3. Resources include all static catalogs.
+	resResp := call("2026-07-28", "resources/list", `{"jsonrpc":"2.0","id":3,"method":"resources/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`)
+	resArr := resResp["result"].(map[string]any)["resources"].([]any)
+	if len(resArr) < 5 {
+		t.Fatalf("expected >=5 static resources (portales + 4 API catalogs), got %d", len(resArr))
+	}
+}

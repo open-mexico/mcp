@@ -127,6 +127,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if cfg.inegiDENUEToken != "" {
 		allowedLoopback = append(allowedLoopback, extractExplicitLoopbackHosts(cfg.inegiDENUEURL)...)
 	}
+	if cfg.inegiIndicadoresToken != "" {
+		allowedLoopback = append(allowedLoopback, extractExplicitLoopbackHosts(cfg.inegiIndicadoresURL)...)
+	}
+	if cfg.inegiSakbeToken != "" {
+		allowedLoopback = append(allowedLoopback, extractExplicitLoopbackHosts(cfg.inegiSakbeURL)...)
+	}
+	if cfg.banxicoSIEToken != "" {
+		allowedLoopback = append(allowedLoopback, extractExplicitLoopbackHosts(cfg.banxicoSIEURL)...)
+	}
 
 	httpClient := client.New(client.Options{
 		Timeout:              cfg.httpTimeout,
@@ -184,17 +193,53 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		providers = append(providers, denueProvider)
 		logger.Info("inegi denue provider enabled", "base_url", cfg.inegiDENUEURL)
 	}
+	inegiIndicadoresEnabled := cfg.inegiIndicadoresToken != ""
+	if inegiIndicadoresEnabled {
+		indProvider := tools.NewINEGIIndicadoresProvider(httpClient, tools.INEGIIndicadoresOptions{
+			BaseURL:       cfg.inegiIndicadoresURL,
+			Token:         cfg.inegiIndicadoresToken,
+			DefaultFormat: cfg.defaultFormat,
+			Logger:        logger,
+		})
+		providers = append(providers, indProvider)
+		logger.Info("inegi indicadores provider enabled", "base_url", cfg.inegiIndicadoresURL)
+	}
+	inegiSakbeEnabled := cfg.inegiSakbeToken != ""
+	if inegiSakbeEnabled {
+		sakbeProvider := tools.NewINEGISakbeProvider(httpClient, tools.INEGISakbeOptions{
+			BaseURL:       cfg.inegiSakbeURL,
+			Token:         cfg.inegiSakbeToken,
+			DefaultFormat: cfg.defaultFormat,
+			Logger:        logger,
+		})
+		providers = append(providers, sakbeProvider)
+		logger.Info("inegi sakbe provider enabled", "base_url", cfg.inegiSakbeURL)
+	}
+	banxicoSIEEnabled := cfg.banxicoSIEToken != ""
+	if banxicoSIEEnabled {
+		bmxProvider := tools.NewBanxicoSIEProvider(httpClient, tools.BanxicoSIEOptions{
+			BaseURL:       cfg.banxicoSIEURL,
+			Token:         cfg.banxicoSIEToken,
+			DefaultFormat: cfg.defaultFormat,
+			Logger:        logger,
+		})
+		providers = append(providers, bmxProvider)
+		logger.Info("banxico sie provider enabled", "base_url", cfg.banxicoSIEURL)
+	}
 
 	writeTimeout := max(60*time.Second, cfg.httpTimeout*2, cfg.federatedTimeout*2)
 
 	srv, err := server.New(server.Config{
-		Name:              "mcp-mexico",
-		Version:           version,
-		PublicURL:         cfg.publicURL,
-		Portals:           portalSummaries,
-		INEGIDENUEEnabled: inegiDENUEEnabled,
-		Logger:            logger,
-		Providers:         providers,
+		Name:                    "mcp-mexico",
+		Version:                 version,
+		PublicURL:               cfg.publicURL,
+		Portals:                 portalSummaries,
+		INEGIDENUEEnabled:       inegiDENUEEnabled,
+		INEGIIndicadoresEnabled: inegiIndicadoresEnabled,
+		INEGISakbeEnabled:       inegiSakbeEnabled,
+		BanxicoSIEEnabled:       banxicoSIEEnabled,
+		Logger:                  logger,
+		Providers:               providers,
 		ReadinessChecks: map[string]func(context.Context) error{
 			"ckan": ckanProvider.CheckHealth,
 		},

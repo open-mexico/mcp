@@ -52,6 +52,7 @@ type landingViewData struct {
 	OtherAPICount int
 	Portals       []PortalSummary
 	PortalGroups  []portalGroup
+	OfficialAPIs  []PortalSummary
 	FAQs          []landingFAQ
 	JSONLD        template.JS
 	CSSHash       string
@@ -297,6 +298,51 @@ func (s *Server) groupedPortals() []portalGroup {
 		}
 	}
 	return out
+}
+
+func (s *Server) enabledOfficialAPIs() []PortalSummary {
+	var apis []PortalSummary
+	if s.banxicoSIEEnabled {
+		apis = append(apis, PortalSummary{
+			ID:       "banxico_sie",
+			Name:     "Banxico SIE — Sistema de Información Económica",
+			Platform: "banxico_sie",
+			Scope:    "nacional",
+			Entity:   "Banco de México",
+			BaseURL:  "https://www.banxico.org.mx/SieAPIRest/service/v1/",
+		})
+	}
+	if s.inegiIndicadoresEnabled {
+		apis = append(apis, PortalSummary{
+			ID:       "inegi_indicadores",
+			Name:     "INEGI Indicadores v2.0 — Bancos BISE y BIE",
+			Platform: "inegi_indicadores",
+			Scope:    "nacional",
+			Entity:   "INEGI",
+			BaseURL:  "https://www.inegi.org.mx/servicios/api_indicadores.html",
+		})
+	}
+	if s.inegiDENUEEnabled {
+		apis = append(apis, PortalSummary{
+			ID:       "inegi_denue",
+			Name:     "INEGI DENUE — Directorio Nacional de Unidades Económicas",
+			Platform: "inegi_denue",
+			Scope:    "nacional",
+			Entity:   "INEGI",
+			BaseURL:  "https://www.inegi.org.mx/servicios/api_denue.html",
+		})
+	}
+	if s.inegiSakbeEnabled {
+		apis = append(apis, PortalSummary{
+			ID:       "inegi_sakbe",
+			Name:     "INEGI Sakbé v3.1 — Ruteo y Red Nacional de Caminos",
+			Platform: "inegi_sakbe",
+			Scope:    "nacional",
+			Entity:   "INEGI",
+			BaseURL:  "https://www.inegi.org.mx/servicios/api_sakbe.html",
+		})
+	}
+	return apis
 }
 
 func (s *Server) portalPlatformCounts() (total, ckan, dkan, geonode, otherAPI int) {
@@ -601,6 +647,7 @@ func (s *Server) renderLandingAssets(baseURL string) (cachedLandingAssets, error
 		OtherAPICount: otherAPICount,
 		Portals:       s.portals,
 		PortalGroups:  s.groupedPortals(),
+		OfficialAPIs:  s.enabledOfficialAPIs(),
 		FAQs:          faqs,
 		JSONLD:        buildLandingJSONLD(baseURL, mcpEndpoint, s.version, total, faqs),
 		CSSHash:       landingCSSHash,
@@ -678,6 +725,24 @@ func (s *Server) buildLLMsTxtBytes(baseURL, mcpEndpoint string, total, ckanCount
 		b.WriteString("- `denue_obtener_ficha`: Obtiene el detalle completo de un establecimiento del INEGI DENUE por su `id`.\n")
 		b.WriteString("- `denue_cuantificar`: Devuelve el conteo rápido de establecimientos en el INEGI DENUE por actividad SCIAN, área geográfica y estrato.\n")
 	}
+	if s.inegiIndicadoresEnabled {
+		b.WriteString("- `inegi_buscar_catalogo_indicadores`: Busca instantáneamente en el catálogo curado de indicadores oficiales del INEGI (BISE y BIE-BISE).\n")
+		b.WriteString("- `inegi_consultar_indicador`: Consulta el dato más reciente o serie histórica de indicadores del INEGI con auto-resolución entre `BISE` y `BIE-BISE`.\n")
+		b.WriteString("- `inegi_metadatos_indicador`: Obtiene la ficha técnica oficial (`CL_INDICATOR`, `CL_UNIT`, `CL_FREQ`, `CL_TOPIC`) de un indicador del INEGI.\n")
+	}
+	if s.banxicoSIEEnabled {
+		b.WriteString("- `banxico_buscar_catalogo`: Busca instantáneamente en el catálogo curado de series frecuentes de Banco de México (SIE).\n")
+		b.WriteString("- `banxico_datos_oportunos`: Obtiene el último dato publicado por Banco de México para hasta 20 series del SIE (ej. FIX, Tasa objetivo, TIIE, CETES, INPC, UDIS, remesas).\n")
+		b.WriteString("- `banxico_serie_historica`: Consulta observaciones históricas del SIE de Banco de México por rango `YYYY-MM-DD`.\n")
+		b.WriteString("- `banxico_metadatos_series`: Obtiene título, periodicidad, tipo de cifra, unidad y vigencia de series del SIE de Banco de México.\n")
+	}
+	if s.inegiSakbeEnabled {
+		b.WriteString("- `sakbe_buscar_destinos`: Busca ciudades, localidades, aeropuertos, puertos y sitios en la Red Nacional de Caminos (INEGI Sakbé v3.1).\n")
+		b.WriteString("- `sakbe_buscar_tramo_cercano`: Localiza el tramo vial ruteable (`id_red`, `source`, `target`) más cercano a una coordenada `(latitud, longitud)`.\n")
+		b.WriteString("- `sakbe_calcular_ruta`: Calcula distancia, tiempo, peaje de casetas por tipo de vehículo/ejes excedentes y gasto estimado de combustible (`optima`, `cuota` o `libre`).\n")
+		b.WriteString("- `sakbe_itinerario_ruta`: Devuelve el itinerario carretero paso a paso y el desglose individual de casetas de peaje.\n")
+		b.WriteString("- `sakbe_combustibles`: Consulta los precios promedio de referencia por litro (`Magna`, `Premium`, `Diésel`) en INEGI Sakbé.\n")
+	}
 	b.WriteByte('\n')
 
 	b.WriteString("## Recursos y enlaces\n\n")
@@ -686,6 +751,13 @@ func (s *Server) buildLLMsTxtBytes(baseURL, mcpEndpoint string, total, ckanCount
 	fmt.Fprintf(&b, "- [Estado del servidor (/healthz)](%s/healthz)\n", baseURL)
 	fmt.Fprintf(&b, "- [Código fuente en GitHub](%s)\n", repoGitHubURL)
 	fmt.Fprintf(&b, "- [Autor: %s (%s)](%s)\n", authorName, authorHandle, authorGitHubURL)
+
+	if officialAPIs := s.enabledOfficialAPIs(); len(officialAPIs) > 0 {
+		b.WriteString("\n## APIs oficiales especializadas activas\n\n")
+		for _, api := range officialAPIs {
+			fmt.Fprintf(&b, "- `%s`: [%s](%s) (%s)\n", api.ID, api.Name, api.BaseURL, api.Entity)
+		}
+	}
 
 	if len(s.portals) > 0 {
 		b.WriteString("\n## Portales activos\n\n")

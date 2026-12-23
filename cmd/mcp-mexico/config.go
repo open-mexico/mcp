@@ -32,8 +32,15 @@ type config struct {
 	publicURL             string
 	defaultFormat         format.Format
 	datamxURL             string
+	inegiToken            string
 	inegiDENUEToken       string
 	inegiDENUEURL         string
+	inegiIndicadoresToken string
+	inegiIndicadoresURL   string
+	inegiSakbeToken       string
+	inegiSakbeURL         string
+	banxicoSIEToken       string
+	banxicoSIEURL         string
 	portalIDs             []string
 	federatedTimeout      time.Duration
 	httpTimeout           time.Duration
@@ -83,10 +90,26 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 	if defaultDataMXURL == "" {
 		defaultDataMXURL = tools.DefaultDataMXBaseURL
 	}
+	defaultINEGIToken := strings.TrimSpace(os.Getenv("INEGI_TOKEN"))
 	defaultINEGIDENUEToken := strings.TrimSpace(os.Getenv("INEGI_DENUE_TOKEN"))
 	defaultINEGIDENUEURL := strings.TrimSpace(os.Getenv("INEGI_DENUE_BASE_URL"))
 	if defaultINEGIDENUEURL == "" {
 		defaultINEGIDENUEURL = tools.DefaultINEGIDENUEBaseURL
+	}
+	defaultINEGIIndicadoresToken := strings.TrimSpace(os.Getenv("INEGI_INDICADORES_TOKEN"))
+	defaultINEGIIndicadoresURL := strings.TrimSpace(os.Getenv("INEGI_INDICADORES_BASE_URL"))
+	if defaultINEGIIndicadoresURL == "" {
+		defaultINEGIIndicadoresURL = tools.DefaultINEGIIndicadoresBaseURL
+	}
+	defaultINEGISakbeToken := strings.TrimSpace(os.Getenv("INEGI_SAKBE_TOKEN"))
+	defaultINEGISakbeURL := strings.TrimSpace(os.Getenv("INEGI_SAKBE_BASE_URL"))
+	if defaultINEGISakbeURL == "" {
+		defaultINEGISakbeURL = tools.DefaultINEGISakbeBaseURL
+	}
+	defaultBanxicoSIEToken := strings.TrimSpace(os.Getenv("BANXICO_SIE_TOKEN"))
+	defaultBanxicoSIEURL := strings.TrimSpace(os.Getenv("BANXICO_SIE_BASE_URL"))
+	if defaultBanxicoSIEURL == "" {
+		defaultBanxicoSIEURL = tools.DefaultBanxicoSIEBaseURL
 	}
 	defaultPortalsRaw := strings.TrimSpace(os.Getenv("MCP_PORTALS"))
 	defaultSentryDSN := strings.TrimSpace(os.Getenv("SENTRY_DSN"))
@@ -112,8 +135,15 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 		rawPublicURL          = fs.String("public-url", defaultPublicURL, "URL pública base del servidor para la página raíz, canonical, sitemap y snippets de instalación (ej. https://mcp.open-mexico.com; env: MCP_PUBLIC_URL; vacío = autodetectar)")
 		rawFormat             = fs.String("format", defaultFormat, "Formato de salida por defecto: toon, json o markdown (env: MCP_FORMAT)")
 		datamxURL             = fs.String("datamx-url", defaultDataMXURL, "URL base de la instancia CKAN principal datamx (env: DATAMX_BASE_URL)")
-		inegiDENUEToken       = fs.String("inegi-denue-token", defaultINEGIDENUEToken, "Token gratuito de la API INEGI DENUE v1 para habilitar herramientas denue_* (env: INEGI_DENUE_TOKEN; vacío = desactivado)")
+		inegiToken            = fs.String("inegi-token", defaultINEGIToken, "Token compartido del Portal de Desarrolladores del INEGI que habilita tanto DENUE v1 como Indicadores v2.0 BISE/BIE (env: INEGI_TOKEN; vacío = desactivado)")
+		inegiDENUEToken       = fs.String("inegi-denue-token", defaultINEGIDENUEToken, "Override opcional de token específico para la API INEGI DENUE v1 (env: INEGI_DENUE_TOKEN; vacío = usa INEGI_TOKEN si existe)")
 		inegiDENUEURL         = fs.String("inegi-denue-url", defaultINEGIDENUEURL, "URL base de la API INEGI DENUE v1 (env: INEGI_DENUE_BASE_URL)")
+		inegiIndicadoresToken = fs.String("inegi-indicadores-token", defaultINEGIIndicadoresToken, "Override opcional de token específico para la API INEGI Indicadores v2.0 BISE/BIE (env: INEGI_INDICADORES_TOKEN; vacío = usa INEGI_TOKEN si existe)")
+		inegiIndicadoresURL   = fs.String("inegi-indicadores-url", defaultINEGIIndicadoresURL, "URL base de la API INEGI Indicadores v2.0 (env: INEGI_INDICADORES_BASE_URL)")
+		inegiSakbeToken       = fs.String("inegi-sakbe-token", defaultINEGISakbeToken, "Token gratuito independiente de la API INEGI Ruteo Sakbé v3.1 para habilitar herramientas sakbe_* (env: INEGI_SAKBE_TOKEN; vacío = desactivado)")
+		inegiSakbeURL         = fs.String("inegi-sakbe-url", defaultINEGISakbeURL, "URL base de la API INEGI Sakbé v3.1 (env: INEGI_SAKBE_BASE_URL)")
+		banxicoSIEToken       = fs.String("banxico-sie-token", defaultBanxicoSIEToken, "Token gratuito Bmx-Token de la API SIE v1 de Banco de México para habilitar herramientas banxico_* (env: BANXICO_SIE_TOKEN; vacío = desactivado)")
+		banxicoSIEURL         = fs.String("banxico-sie-url", defaultBanxicoSIEURL, "URL base de la API SIE v1 de Banco de México (env: BANXICO_SIE_BASE_URL)")
 		rawPortals            = fs.String("portals", defaultPortalsRaw, "IDs de fuentes de datos abiertos a habilitar separados por coma (env: MCP_PORTALS; vacío = todas las fuentes activas)")
 		federatedTimeout      = fs.Duration("federated-timeout", tools.DefaultFederatedTimeout, "Timeout máximo para búsquedas y resoluciones federadas en múltiples portales")
 		httpTimeout           = fs.Duration("http-timeout", client.DefaultTimeout, "Timeout por petición HTTP hacia APIs externas")
@@ -154,9 +184,47 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 	if err != nil {
 		return config{}, fmt.Errorf("valor inválido para --inegi-denue-url: %w", err)
 	}
+	validatedINEGIIndicadoresURL, err := validateBaseURL(*inegiIndicadoresURL)
+	if err != nil {
+		return config{}, fmt.Errorf("valor inválido para --inegi-indicadores-url: %w", err)
+	}
+	validatedINEGISakbeURL, err := validateBaseURL(*inegiSakbeURL)
+	if err != nil {
+		return config{}, fmt.Errorf("valor inválido para --inegi-sakbe-url: %w", err)
+	}
+	validatedBanxicoSIEURL, err := validateBaseURL(*banxicoSIEURL)
+	if err != nil {
+		return config{}, fmt.Errorf("valor inválido para --banxico-sie-url: %w", err)
+	}
+
+	trimmedINEGIToken := strings.TrimSpace(*inegiToken)
+	if err := tools.ValidateINEGIToken(trimmedINEGIToken); err != nil {
+		return config{}, fmt.Errorf("valor inválido para --inegi-token: %w", err)
+	}
 	trimmedDENUEToken := strings.TrimSpace(*inegiDENUEToken)
 	if err := tools.ValidateINEGIDENUEToken(trimmedDENUEToken); err != nil {
 		return config{}, fmt.Errorf("valor inválido para --inegi-denue-token: %w", err)
+	}
+	trimmedIndicadoresToken := strings.TrimSpace(*inegiIndicadoresToken)
+	if err := tools.ValidateINEGIIndicadoresToken(trimmedIndicadoresToken); err != nil {
+		return config{}, fmt.Errorf("valor inválido para --inegi-indicadores-token: %w", err)
+	}
+	trimmedSakbeToken := strings.TrimSpace(*inegiSakbeToken)
+	if err := tools.ValidateINEGISakbeToken(trimmedSakbeToken); err != nil {
+		return config{}, fmt.Errorf("valor inválido para --inegi-sakbe-token: %w", err)
+	}
+	trimmedBanxicoToken := strings.TrimSpace(*banxicoSIEToken)
+	if err := tools.ValidateBanxicoSIEToken(trimmedBanxicoToken); err != nil {
+		return config{}, fmt.Errorf("valor inválido para --banxico-sie-token: %w", err)
+	}
+
+	resolvedDENUEToken := trimmedDENUEToken
+	if resolvedDENUEToken == "" {
+		resolvedDENUEToken = trimmedINEGIToken
+	}
+	resolvedIndicadoresToken := trimmedIndicadoresToken
+	if resolvedIndicadoresToken == "" {
+		resolvedIndicadoresToken = trimmedINEGIToken
 	}
 	var validatedPublicURL string
 	if trimmedPublicURL := strings.TrimSpace(*rawPublicURL); trimmedPublicURL != "" {
@@ -245,8 +313,15 @@ func parseFlags(args []string, output io.Writer) (config, error) {
 		publicURL:             validatedPublicURL,
 		defaultFormat:         outFmt,
 		datamxURL:             validatedURL,
-		inegiDENUEToken:       strings.TrimSpace(*inegiDENUEToken),
+		inegiToken:            trimmedINEGIToken,
+		inegiDENUEToken:       resolvedDENUEToken,
 		inegiDENUEURL:         validatedINEGIDENUEURL,
+		inegiIndicadoresToken: resolvedIndicadoresToken,
+		inegiIndicadoresURL:   validatedINEGIIndicadoresURL,
+		inegiSakbeToken:       trimmedSakbeToken,
+		inegiSakbeURL:         validatedINEGISakbeURL,
+		banxicoSIEToken:       trimmedBanxicoToken,
+		banxicoSIEURL:         validatedBanxicoSIEURL,
 		portalIDs:             portalIDs,
 		federatedTimeout:      *federatedTimeout,
 		httpTimeout:           *httpTimeout,

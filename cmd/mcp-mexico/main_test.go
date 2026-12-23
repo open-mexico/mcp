@@ -126,10 +126,62 @@ func TestParseFlagsOverrides(t *testing.T) {
 
 	// Fail-fast token validation must reject invalid tokens without echoing the secret value.
 	const badToken = "bad token/with?chars"
-	if _, err := parseFlags([]string{"--inegi-denue-token=" + badToken}, io.Discard); err == nil {
-		t.Fatal("expected fail-fast error for invalid --inegi-denue-token")
-	} else if strings.Contains(err.Error(), badToken) {
-		t.Fatalf("error message leaked invalid token: %v", err)
+	for _, flagName := range []string{
+		"--inegi-token",
+		"--inegi-denue-token",
+		"--inegi-indicadores-token",
+		"--inegi-sakbe-token",
+		"--banxico-sie-token",
+	} {
+		if _, err := parseFlags([]string{flagName + "=" + badToken}, io.Discard); err == nil {
+			t.Fatalf("expected fail-fast error for invalid %s", flagName)
+		} else if strings.Contains(err.Error(), badToken) {
+			t.Fatalf("error message for %s leaked invalid token: %v", flagName, err)
+		}
+	}
+}
+
+func TestParseFlagsINEGISharedTokenAndSeparateSakbeBanxico(t *testing.T) {
+	t.Setenv("INEGI_TOKEN", "shared-inegi-token-1234")
+	t.Setenv("INEGI_DENUE_TOKEN", "")
+	t.Setenv("INEGI_INDICADORES_TOKEN", "")
+	t.Setenv("INEGI_SAKBE_TOKEN", "")
+	t.Setenv("BANXICO_SIE_TOKEN", "")
+
+	cfg, err := parseFlags(nil, io.Discard)
+	if err != nil {
+		t.Fatalf("parseFlags with shared INEGI_TOKEN failed: %v", err)
+	}
+	if cfg.inegiDENUEToken != "shared-inegi-token-1234" || cfg.inegiIndicadoresToken != "shared-inegi-token-1234" {
+		t.Fatalf("expected INEGI_TOKEN to populate both DENUE and Indicadores tokens, got denue=%q ind=%q", cfg.inegiDENUEToken, cfg.inegiIndicadoresToken)
+	}
+	if cfg.inegiSakbeToken != "" || cfg.banxicoSIEToken != "" {
+		t.Fatalf("expected Sakbe and Banxico tokens to remain strictly separate/empty, got sakbe=%q bmx=%q", cfg.inegiSakbeToken, cfg.banxicoSIEToken)
+	}
+
+	// Specific overrides take precedence over INEGI_TOKEN, while Sakbe & Banxico configure independently.
+	cfgOverride, err := parseFlags([]string{
+		"--inegi-indicadores-token=override-ind-token",
+		"--inegi-indicadores-url=https://ind.test/",
+		"--inegi-sakbe-token=sakbe-own-token-5678",
+		"--inegi-sakbe-url=https://sakbe.test/",
+		"--banxico-sie-token=banxico-own-token-12345678",
+		"--banxico-sie-url=https://banxico.test/",
+	}, io.Discard)
+	if err != nil {
+		t.Fatalf("parseFlags overrides failed: %v", err)
+	}
+	if cfgOverride.inegiDENUEToken != "shared-inegi-token-1234" {
+		t.Fatalf("expected DENUE to still inherit INEGI_TOKEN, got %q", cfgOverride.inegiDENUEToken)
+	}
+	if cfgOverride.inegiIndicadoresToken != "override-ind-token" || cfgOverride.inegiIndicadoresURL != "https://ind.test" {
+		t.Fatalf("unexpected Indicadores override: token=%q url=%q", cfgOverride.inegiIndicadoresToken, cfgOverride.inegiIndicadoresURL)
+	}
+	if cfgOverride.inegiSakbeToken != "sakbe-own-token-5678" || cfgOverride.inegiSakbeURL != "https://sakbe.test" {
+		t.Fatalf("unexpected Sakbe override: token=%q url=%q", cfgOverride.inegiSakbeToken, cfgOverride.inegiSakbeURL)
+	}
+	if cfgOverride.banxicoSIEToken != "banxico-own-token-12345678" || cfgOverride.banxicoSIEURL != "https://banxico.test" {
+		t.Fatalf("unexpected Banxico override: token=%q url=%q", cfgOverride.banxicoSIEToken, cfgOverride.banxicoSIEURL)
 	}
 }
 

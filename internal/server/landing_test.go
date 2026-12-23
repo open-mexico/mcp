@@ -574,4 +574,57 @@ func TestLandingPlatformCountsDistinguishSpecializedAPIs(t *testing.T) {
 	if !strings.Contains(llmsBody, "6 portales verificados (1 CKAN v3 + 1 DKAN + 1 GeoNode + 3 APIs especializadas)") {
 		t.Fatalf("expected specialized API breakdown in /llms.txt, got:\n%s", llmsBody)
 	}
+	if strings.Contains(htmlBody, "APIs oficiales especializadas <span") {
+		t.Fatalf("did not expect optional token APIs card when none are enabled")
+	}
+
+	// Now verify dynamic visibility when all 4 token-authenticated official APIs are enabled.
+	srvWithAPIs, err := New(Config{
+		Name:                    "mcp-mexico",
+		Version:                 "v1.3.0",
+		PublicURL:               CanonicalPublicURL,
+		Portals:                 portals,
+		INEGIDENUEEnabled:       true,
+		INEGIIndicadoresEnabled: true,
+		INEGISakbeEnabled:       true,
+		BanxicoSIEEnabled:       true,
+	})
+	if err != nil {
+		t.Fatalf("New with official APIs failed: %v", err)
+	}
+	hAPIs := srvWithAPIs.HTTPHandler()
+
+	recHTML2 := httptest.NewRecorder()
+	hAPIs.ServeHTTP(recHTML2, httptest.NewRequest(http.MethodGet, "/", nil))
+	htmlBody2 := recHTML2.Body.String()
+	for _, needle := range []string{
+		"APIs oficiales especializadas <span class=\"count-badge\">4</span>",
+		"Banxico SIE — Sistema de Información Económica",
+		"INEGI Indicadores v2.0 — Bancos BISE y BIE",
+		"INEGI DENUE — Directorio Nacional de Unidades Económicas",
+		"INEGI Sakbé v3.1 — Ruteo y Red Nacional de Caminos",
+	} {
+		if !strings.Contains(htmlBody2, needle) {
+			t.Errorf("landing HTML with enabled token APIs missing %q", needle)
+		}
+	}
+	// Federated search <select> must NOT include non-catalog token API IDs.
+	if strings.Contains(htmlBody2, `<option value="banxico_sie">`) || strings.Contains(htmlBody2, `<option value="inegi_sakbe">`) {
+		t.Errorf("federated search portal dropdown must not list token-authenticated non-catalog APIs")
+	}
+
+	recLLMs2 := httptest.NewRecorder()
+	hAPIs.ServeHTTP(recLLMs2, httptest.NewRequest(http.MethodGet, "/llms.txt", nil))
+	llmsBody2 := recLLMs2.Body.String()
+	for _, needle := range []string{
+		"banxico_datos_oportunos",
+		"inegi_consultar_indicador",
+		"denue_cuantificar",
+		"sakbe_calcular_ruta",
+		"## APIs oficiales especializadas activas",
+	} {
+		if !strings.Contains(llmsBody2, needle) {
+			t.Errorf("/llms.txt with enabled token APIs missing %q", needle)
+		}
+	}
 }
