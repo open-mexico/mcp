@@ -5,13 +5,14 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   lint-and-test:
@@ -67,6 +68,10 @@ jobs:
 
   docker:
     name: Docker Build
+    if: >-
+      github.repository != 'open-mexico/mcp' ||
+      github.ref != 'refs/heads/main' ||
+      (github.event_name != 'push' && github.event_name != 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -84,3 +89,101 @@ jobs:
           tags: mcp-mexico:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  deploy:
+    name: Deploy to Cloud Run
+    needs: [lint-and-test]
+    if: >-
+      github.repository == 'open-mexico/mcp' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    env:
+      GCP_PROJECT_ID: project-22143146-0523-4584-9da
+      GCP_REGION: us-central1
+      AR_HOSTNAME: us-central1-docker.pkg.dev
+      AR_REPOSITORY: cloud-run-source-deploy
+      CLOUD_RUN_SERVICE: mcp-mexico
+      WIF_PROVIDER: projects/672632075476/locations/global/workloadIdentityPools/github-actions/providers/github-oidc
+      WIF_SERVICE_ACCOUNT: github-deployer@project-22143146-0523-4584-9da.iam.gserviceaccount.com
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Compute build metadata
+        id: meta
+        run: |
+          version="$(git describe --tags --always)"
+          short_sha="${GITHUB_SHA::12}"
+          image_repo="${AR_HOSTNAME}/${GCP_PROJECT_ID}/${AR_REPOSITORY}/${CLOUD_RUN_SERVICE}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${short_sha}" >> "$GITHUB_OUTPUT"
+          echo "image_sha=${image_repo}:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "image_latest=${image_repo}:latest" >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate to Google Cloud (OIDC)
+        id: auth
+        uses: google-github-actions/auth@v3
+        with:
+          token_format: access_token
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.WIF_SERVICE_ACCOUNT }}
+
+      - name: Set up Google Cloud SDK
+        uses: google-github-actions/setup-gcloud@v3
+
+      - name: Log in to Artifact Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.AR_HOSTNAME }}
+          username: oauth2accesstoken
+          password: ${{ steps.auth.outputs.access_token }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build and push production image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+          tags: |
+            ${{ steps.meta.outputs.image_sha }}
+            ${{ steps.meta.outputs.image_latest }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Update Cloud Run service
+        run: |
+          gcloud run services update "${CLOUD_RUN_SERVICE}" \
+            --project="${GCP_PROJECT_ID}" \
+            --region="${GCP_REGION}" \
+            --platform=managed \
+            --image="${{ steps.meta.outputs.image_sha }}" \
+            --update-labels="managed-by=github-actions,commit-sha=${{ steps.meta.outputs.short_sha }}" \
+            --quiet
+
+      - name: Verify production healthcheck
+        run: |
+          for i in 1 2 3 4 5; do
+            if curl -fsSL --max-time 10 https://mcp.open-mexico.com/healthz >/dev/null; then
+              echo "https://mcp.open-mexico.com/healthz OK"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "Production healthcheck failed" >&2
+          exit 1
