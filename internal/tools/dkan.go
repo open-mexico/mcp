@@ -1159,6 +1159,8 @@ func datasetErrorEndpoint(portal CKANPortal) string {
 		return portal.BaseURL + "/api/layers"
 	case PlatformArcGISHub:
 		return portal.BaseURL + "/api/feed/dcat-us/1.1.json"
+	case PlatformArcGISREST:
+		return portal.BaseURL + defaultArcGISRESTHealthPath
 	case PlatformOGCWFS:
 		return portal.BaseURL + "/geoserver/ows"
 	case PlatformTesseract:

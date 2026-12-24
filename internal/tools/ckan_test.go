@@ -804,8 +804,8 @@ func TestDatasetIDNotesCapAndPreviewColumnAndContentTypeLimits(t *testing.T) {
 	if prop := searchSchema.Properties["orden"]; prop == nil || prop.MaxLength == nil || *prop.MaxLength != maxSortRunes {
 		t.Fatalf("expected orden maxLength=%d, got %+v", maxSortRunes, prop)
 	}
-	if prop := searchSchema.Properties["portal"]; prop == nil || len(prop.Enum) != 27 {
-		t.Fatalf("expected portal enum with 27 portals, got %+v", prop)
+	if prop := searchSchema.Properties["portal"]; prop == nil || len(prop.Enum) != 28 {
+		t.Fatalf("expected portal enum with 28 portals, got %+v", prop)
 	}
 	previewSchema, err := buildPreviewSchema(format.FormatTOON, DefaultPortals())
 	if err != nil {
@@ -865,8 +865,8 @@ func initTestSentry(t *testing.T) *mockSentryTransport {
 
 func TestDefaultPortalsCatalog(t *testing.T) {
 	portals := DefaultPortals()
-	if len(portals) != 27 {
-		t.Fatalf("expected 27 default portals, got %d", len(portals))
+	if len(portals) != 28 {
+		t.Fatalf("expected 28 default portals, got %d", len(portals))
 	}
 
 	seen := make(map[string]struct{}, len(portals))
@@ -874,8 +874,8 @@ func TestDefaultPortalsCatalog(t *testing.T) {
 		foundDatosGobMX, foundJalisco, foundSonora, foundNL bool
 		foundPuebla, foundPueblaCap, foundZapopan           bool
 		foundSedatu, foundSiegCDMX, foundMonterreyIDE       bool
-		foundCigaUNAM, foundGema, foundDataMexico           bool
-		foundSEIPuebla, foundSPEDPuebla                     bool
+		foundCigaUNAM, foundSGIRPC, foundGema               bool
+		foundDataMexico, foundSEIPuebla, foundSPEDPuebla    bool
 	)
 	for _, p := range portals {
 		if _, dup := seen[p.ID]; dup {
@@ -948,6 +948,11 @@ func TestDefaultPortalsCatalog(t *testing.T) {
 			if p.BaseURL != "https://ciga-coronavirus-mexico-ciga-unam.hub.arcgis.com" || p.platform() != PlatformArcGISHub || p.healthEndpoint() != defaultArcGISHubHealthPath {
 				t.Fatalf("unexpected ciga_unam portal: %+v", p)
 			}
+		case "sgirpc_cdmx":
+			foundSGIRPC = true
+			if p.BaseURL != "https://serviciosatlas.sgirpc.cdmx.gob.mx" || p.platform() != PlatformArcGISREST || p.healthEndpoint() != defaultArcGISRESTHealthPath {
+				t.Fatalf("unexpected sgirpc_cdmx portal: %+v", p)
+			}
 		case "gema":
 			foundGema = true
 			if p.BaseURL != "https://gema.conahcyt.mx" || p.platform() != PlatformOGCWFS || p.healthEndpoint() != defaultWFSHealthPath {
@@ -973,7 +978,7 @@ func TestDefaultPortalsCatalog(t *testing.T) {
 	if !foundDatosGobMX || !foundJalisco || !foundSonora || !foundNL ||
 		!foundPuebla || !foundPueblaCap || !foundZapopan ||
 		!foundSedatu || !foundSiegCDMX || !foundMonterreyIDE ||
-		!foundCigaUNAM || !foundGema || !foundDataMexico ||
+		!foundCigaUNAM || !foundSGIRPC || !foundGema || !foundDataMexico ||
 		!foundSEIPuebla || !foundSPEDPuebla {
 		t.Fatalf("missing expected portals in default catalog")
 	}
@@ -1009,7 +1014,7 @@ func TestListPortalsFormats(t *testing.T) {
 		t.Fatalf("TOON list failed: %s", firstText(t, resTOON))
 	}
 	toonText := firstText(t, resTOON)
-	for _, needle := range []string{"total: 27", "portales[27]{id,nombre,plataforma,ambito,entidad,url,descripcion}:", "datamx,", "datos_gob_mx,", "imss,", "jalisco,", "sonora,", "puebla,", "puebla_capital,", "zapopan,", "sedatu,", "sieg_cdmx,", "monterrey_ide,", "ciga_unam,", "gema,", "datamexico,", "sei_puebla,", "sped_puebla,"} {
+	for _, needle := range []string{"total: 28", "portales[28]{id,nombre,plataforma,ambito,entidad,url,descripcion}:", "datamx,", "datos_gob_mx,", "imss,", "jalisco,", "sonora,", "puebla,", "puebla_capital,", "zapopan,", "sedatu,", "sieg_cdmx,", "monterrey_ide,", "ciga_unam,", "sgirpc_cdmx,", "gema,", "datamexico,", "sei_puebla,", "sped_puebla,"} {
 		if !strings.Contains(toonText, needle) {
 			t.Errorf("TOON list missing %q:\n%s", needle, toonText)
 		}
@@ -1023,8 +1028,8 @@ func TestListPortalsFormats(t *testing.T) {
 	if err := json.Unmarshal([]byte(firstText(t, resJSON)), &out); err != nil {
 		t.Fatalf("invalid JSON list output: %v", err)
 	}
-	if out.Total != 27 || len(out.Portales) != 27 {
-		t.Fatalf("expected 27 portals in JSON, got total=%d len=%d", out.Total, len(out.Portales))
+	if out.Total != 28 || len(out.Portales) != 28 {
+		t.Fatalf("expected 28 portals in JSON, got total=%d len=%d", out.Total, len(out.Portales))
 	}
 
 	resMD := provider.handleListPortals(context.Background(), ListPortalsInput{Formato: "markdown"})
@@ -1032,7 +1037,7 @@ func TestListPortalsFormats(t *testing.T) {
 		t.Fatalf("Markdown list failed: %s", firstText(t, resMD))
 	}
 	mdText := firstText(t, resMD)
-	if !strings.Contains(mdText, "## Portales de datos abiertos disponibles (27)") || !strings.Contains(mdText, "| datamx |") || !strings.Contains(mdText, "| datos_gob_mx |") || !strings.Contains(mdText, "| zapopan |") || !strings.Contains(mdText, "| sedatu |") || !strings.Contains(mdText, "| sieg_cdmx |") || !strings.Contains(mdText, "| datamexico |") {
+	if !strings.Contains(mdText, "## Portales de datos abiertos disponibles (28)") || !strings.Contains(mdText, "| datamx |") || !strings.Contains(mdText, "| datos_gob_mx |") || !strings.Contains(mdText, "| zapopan |") || !strings.Contains(mdText, "| sedatu |") || !strings.Contains(mdText, "| sieg_cdmx |") || !strings.Contains(mdText, "| sgirpc_cdmx |") || !strings.Contains(mdText, "| datamexico |") {
 		t.Fatalf("unexpected Markdown list output:\n%s", mdText)
 	}
 }

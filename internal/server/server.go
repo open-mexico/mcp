@@ -32,7 +32,7 @@ const (
 	defaultReadinessTimeout    = 3 * time.Second
 	defaultReadinessCacheTTL   = 5 * time.Second
 	defaultDiscoveryCacheTTLMs = 300_000 // 5 minutes for discovery / lists / static resources
-	defaultCatalogPortalCount  = 27
+	defaultCatalogPortalCount  = 28
 	maxCompletionValues        = 100
 	maxToolNameLogRunes        = 64
 	maxLandingCacheEntries     = 16
@@ -185,7 +185,7 @@ func defaultInstructionsForPortals(portalCount int, opt optionalProvidersFlags) 
 			"sakbe_itinerario_ruta (paso a paso y casetas) y sakbe_combustibles, junto con mexico://inegi/sakbe/catalogos y planificar_ruta_carretera_sakbe.")
 	}
 	return "Servidor MCP unificado y federado de datos abiertos de México (catálogo activo en expansión: " +
-		strconv.Itoa(portalCount) + " " + portalWord + " CKAN v3, DKAN, GeoNode, ArcGIS Hub, OGC WFS, Tesseract OLAP y APIs REST nacional, federal, estatales, municipales y académicos). " +
+		strconv.Itoa(portalCount) + " " + portalWord + " CKAN v3, DKAN, GeoNode, ArcGIS Hub, ArcGIS REST, OGC WFS, Tesseract OLAP y APIs REST nacional, federal, estatales, municipales y académicos). " +
 		"Herramientas: (1) buscar_conjuntos_datos para búsqueda paralela federada con filtros, facetas y cursor de paginación (pasa portal para enfocar un portal específico), " +
 		"(2) listar_portales para ver IDs, plataformas y ámbitos, " +
 		"(3) listar_organizaciones para descubrir instituciones publicadoras y su organizacion_id exacto, " +

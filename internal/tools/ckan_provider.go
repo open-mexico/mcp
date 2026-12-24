@@ -113,6 +113,7 @@ type DataMXProvider struct {
 	geonode2   *geonode2Adapter
 	geonode1   *geonode1Adapter
 	arcgishub  *arcgisHubAdapter
+	arcgisREST *arcgisRESTAdapter
 	wfs        *wfsAdapter
 	tesseract  *tesseractAdapter
 	pueblaSEI  *pueblaSEIAdapter
@@ -197,6 +198,7 @@ func NewCKANProvider(httpClient *client.Client, portals []CKANPortal, opts CKANO
 	prov.geonode2 = &geonode2Adapter{p: prov}
 	prov.geonode1 = &geonode1Adapter{p: prov}
 	prov.arcgishub = newArcGISHubAdapter(prov)
+	prov.arcgisREST = newArcGISRESTAdapter(prov)
 	prov.wfs = newWFSAdapter(prov)
 	prov.tesseract = newTesseractAdapter(prov)
 	prov.pueblaSEI = newPueblaSEIAdapter(prov)

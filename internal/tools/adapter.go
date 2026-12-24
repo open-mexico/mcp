@@ -95,6 +95,8 @@ func (p *DataMXProvider) adapterFor(portal CKANPortal) catalogAdapter {
 		return p.geonode1
 	case PlatformArcGISHub:
 		return p.arcgishub
+	case PlatformArcGISREST:
+		return p.arcgisREST
 	case PlatformOGCWFS:
 		return p.wfs
 	case PlatformTesseract:

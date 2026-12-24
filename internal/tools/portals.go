@@ -18,6 +18,7 @@ const (
 	defaultGeoNode2HealthPath   = "/api/v2/datasets/?page=1&page_size=1"
 	defaultGeoNode1HealthPath   = "/api/layers/?limit=1"
 	defaultArcGISHubHealthPath  = "/api/search/v1/collections/dataset"
+	defaultArcGISRESTHealthPath = "/arcgis/rest/services?f=pjson"
 	defaultWFSHealthPath        = "/geoserver/ows?service=WFS&version=1.0.0&request=GetCapabilities"
 	defaultTesseractHealthPath  = "/"
 	defaultPueblaSEIHealthPath  = "/api/v1/municipios"
@@ -36,6 +37,8 @@ const (
 	PlatformGeoNode1 = "geonode1"
 	// PlatformArcGISHub identifies an ArcGIS Hub open-data portal (DCAT-US 1.1 + Hub Download API v1).
 	PlatformArcGISHub = "arcgishub"
+	// PlatformArcGISREST identifies an ArcGIS Server REST Services Directory geospatial catalog.
+	PlatformArcGISREST = "arcgis_rest"
 	// PlatformOGCWFS identifies a standalone OGC Web Feature Service (GeoServer WFS) geospatial catalog.
 	PlatformOGCWFS = "wfs"
 	// PlatformTesseract identifies a Tesseract OLAP multidimensional statistical API (e.g. Data México).
@@ -70,6 +73,8 @@ func (p CKANPortal) platform() string {
 		return PlatformGeoNode1
 	case PlatformArcGISHub:
 		return PlatformArcGISHub
+	case PlatformArcGISREST:
+		return PlatformArcGISREST
 	case PlatformOGCWFS:
 		return PlatformOGCWFS
 	case PlatformTesseract:
@@ -98,6 +103,8 @@ func (p CKANPortal) healthEndpoint() string {
 		return defaultGeoNode1HealthPath
 	case PlatformArcGISHub:
 		return defaultArcGISHubHealthPath
+	case PlatformArcGISREST:
+		return defaultArcGISRESTHealthPath
 	case PlatformOGCWFS:
 		return defaultWFSHealthPath
 	case PlatformTesseract:
@@ -321,6 +328,15 @@ var defaultPortalsCatalog = []CKANPortal{
 		Descripcion: "Geoportal académico del Centro de Investigaciones en Geografía Ambiental de la UNAM (ArcGIS Hub DCAT-US).",
 	},
 	{
+		ID:          "sgirpc_cdmx",
+		Nombre:      "SGIRPC CDMX — Atlas de Riesgos de la Ciudad de México",
+		Plataforma:  PlatformArcGISREST,
+		Ambito:      "estatal",
+		Entidad:     "Ciudad de México",
+		BaseURL:     "https://serviciosatlas.sgirpc.cdmx.gob.mx",
+		Descripcion: "Capas geoespaciales y tablas del Atlas de Riesgos de la CDMX (peligros sísmicos, hidrometeorológicos, geológicos, infraestructura crítica y vulnerabilidad) vía ArcGIS REST.",
+	},
+	{
 		ID:          "gema",
 		Nombre:      "GEMA — Geoportal Socioambiental (SECIHTI / CONAHCYT)",
 		Plataforma:  PlatformOGCWFS,
@@ -358,8 +374,8 @@ var defaultPortalsCatalog = []CKANPortal{
 	},
 }
 
-// DefaultPortals returns a defensive copy of the 27 verified Mexican open-data sources
-// (16 CKAN v3 + 3 DKAN + 3 GeoNode + 1 ArcGIS Hub + 1 OGC WFS + 1 Tesseract OLAP + 2 Puebla REST APIs).
+// DefaultPortals returns a defensive copy of the 28 verified Mexican open-data sources
+// (16 CKAN v3 + 3 DKAN + 3 GeoNode + 1 ArcGIS Hub + 1 ArcGIS REST + 1 OGC WFS + 1 Tesseract OLAP + 2 Puebla REST APIs).
 func DefaultPortals() []CKANPortal {
 	out := make([]CKANPortal, len(defaultPortalsCatalog))
 	copy(out, defaultPortalsCatalog)
