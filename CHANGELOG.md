@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Reusable `PlatformArcGISREST` (`arcgis_rest`) adapter & SGIRPC — Atlas de Riesgos CDMX (`internal/tools/arcgis_rest.go`, `internal/tools/portals.go`):** Integrates Mexico City's Atlas de Riesgos (`sgirpc_cdmx`, `https://serviciosatlas.sgirpc.cdmx.gob.mx`) as the 28th zero-key open-data source (up to 32 official sources total) with two-tier lazy catalog loading (bounded concurrent folder discovery + on-demand layer/table expansion via deterministic `<dataset_id>__l<layer_id>` resource IDs), `FeatureServer`/`MapServer` deduplication, silent skipping of `HTTP 200` `499 Token Required` folders without cache poisoning or Sentry noise, schema-allowlisted SQL `where`/`outFields`/`orderByFields` pushdown with `returnGeometry=false`, ISO-8601 `esriFieldTypeDate` formatting, and safe in-memory free-text filtering.
+
 ## [1.1.0] - 2026-12-23
 
 ### Added

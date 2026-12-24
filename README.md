@@ -9,7 +9,7 @@
 [![Go Version](https://img.shields.io/badge/Go-1.27%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
 [![MCP Protocol](https://img.shields.io/badge/MCP-2025--11--25%20%7C%202026--07--28-6B46C1?style=flat-square)](https://modelcontextprotocol.io)
 [![Servidor en vivo](https://img.shields.io/badge/Servidor%20en%20vivo-mcp.open--mexico.com-2563EB?style=flat-square)](https://mcp.open-mexico.com)
-[![Fuentes activas](https://img.shields.io/badge/Fuentes%20activas-27%20portales%20%2B%204%20APIs%20oficiales%20%28en%20expansi%C3%B3n%29-16A34A?style=flat-square)](#fuente-de-datos)
+[![Fuentes activas](https://img.shields.io/badge/Fuentes%20activas-28%20portales%20%2B%204%20APIs%20oficiales%20%28en%20expansi%C3%B3n%29-16A34A?style=flat-square)](#fuente-de-datos)
 [![Herramientas MCP](https://img.shields.io/badge/Herramientas%20MCP-hasta%2023%20%28solo%20lectura%29-0F766E?style=flat-square)](#herramientas-mcp)
 
 <br />
@@ -19,7 +19,7 @@
   <p>
     <strong>Un solo servidor MCP para consultar todos los datos abiertos publicados en México desde tu asistente de IA.</strong>
     <br />
-    Conecta Claude, ChatGPT, Cursor o VS Code en segundos con <code>https://mcp.open-mexico.com/mcp</code> (o en local por <code>stdio</code>) a <strong>27 portales y catálogos públicos sin llave</strong> + <strong>4 APIs oficiales especializadas de INEGI y Banco de México</strong> —en expansión continua.
+    Conecta Claude, ChatGPT, Cursor o VS Code en segundos con <code>https://mcp.open-mexico.com/mcp</code> (o en local por <code>stdio</code>) a <strong>28 portales y catálogos públicos sin llave</strong> + <strong>4 APIs oficiales especializadas de INEGI y Banco de México</strong> —en expansión continua.
   </p>
   <p>
     <a href="https://mcp.open-mexico.com">🌐 Servidor en vivo</a>
@@ -28,7 +28,7 @@
     ·
     <a href="#que-puedes-preguntar">💬 Ejemplos</a>
     ·
-    <a href="#fuente-de-datos">📊 31 Fuentes</a>
+    <a href="#fuente-de-datos">📊 32 Fuentes</a>
     ·
     <a href="#herramientas-mcp">🧰 23 Herramientas</a>
     ·
@@ -55,7 +55,7 @@ En lugar de entrar portal por portal y descargar archivos pesados a mano, conect
 flowchart LR
     U["👤 Tu pregunta"] --> AI["🤖 Tu Asistente de IA (Claude, ChatGPT, Cursor, VS Code)"]
     AI <-->|"MCP (HTTP o stdio)"| MCP["🇲🇽 mcp-mexico — Busca, filtra y resume"]
-    subgraph MX["Hasta 31 fuentes oficiales de México (en expansión)"]
+    subgraph MX["Hasta 32 fuentes oficiales de México (en expansión)"]
         direction TB
         F1["🏛️ Nacionales y Federales (datos.gob.mx, IMSS, Data México...)"]
         F2["🏙️ Estatales y Municipales (CDMX, Jalisco, Nuevo León, Puebla...)"]
@@ -72,8 +72,8 @@ flowchart LR
 
 **`mcp-mexico`** is an open-source, production-hardened **Model Context Protocol (MCP)** server written in **Go 1.27.5+** designed to serve as a **single unified entry point to discover and query all public open data published across Mexico** from Large Language Models (LLMs) and AI agents (Claude, ChatGPT, Cursor, VS Code, Claude Code, Gemini CLI, and remote HTTP clients — hosted live at **[https://mcp.open-mexico.com](https://mcp.open-mexico.com)** with stateless MCP endpoint `https://mcp.open-mexico.com/mcp` and agent manifest [`https://mcp.open-mexico.com/llms.txt`](https://mcp.open-mexico.com/llms.txt)). Rather than configuring separate integrations for every government portal, `mcp-mexico` continuously expands its catalog through modular `ToolProvider` integrations across federal, state, municipal, autonomous, statistical, financial, and academic open-data sites.
 
-Built with minimal dependencies on the official [`github.com/modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk), its active catalog integrates **up to 31 official Mexican data sources and 23 read-only Spanish MCP tools**:
-- **27 zero-key federated public portals & APIs (7 tools)** across **10 platform adapters** (16 CKAN v3 + 3 DKAN + 3 GeoNode + 1 ArcGIS Hub + 1 OGC WFS + 1 Tesseract OLAP + 2 OpenAPI REST APIs: `datos.gob.mx`, `datamx.io`, Data México, IMSS, CDMX, Nuevo León, Jalisco, San Luis Potosí, Sonora, Coahuila, Quintana Roo, Veracruz, Xalapa, CentroGeo, UNISON, Puebla, Puebla Capital, Zapopan, IDE SEDATU, SIEG CDMX, ADMIDE Monterrey, CIGA UNAM, GEMA SECIHTI, SEI Puebla, and SPED Puebla) with parallel search, opaque cursor pagination, k-way sorting, facets, institution discovery, tabular filtering/projection/deduplication, column profiling, and bounded previews (`DataStore`, `CSV`, `TSV`, `JSON`, `GeoJSON`, `XLSX`, `ZIP`, with automatic `Windows-1252`/`UTF-16` → `UTF-8` transcoding).
+Built with minimal dependencies on the official [`github.com/modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk), its active catalog integrates **up to 32 official Mexican data sources and 23 read-only Spanish MCP tools**:
+- **28 zero-key federated public portals & APIs (7 tools)** across **11 platform adapters** (16 CKAN v3 + 3 DKAN + 3 GeoNode + 1 ArcGIS Hub + 1 ArcGIS REST + 1 OGC WFS + 1 Tesseract OLAP + 2 OpenAPI REST APIs: `datos.gob.mx`, `datamx.io`, Data México, IMSS, CDMX, Nuevo León, Jalisco, San Luis Potosí, Sonora, Coahuila, Quintana Roo, Veracruz, Xalapa, CentroGeo, UNISON, Puebla, Puebla Capital, Zapopan, IDE SEDATU, SIEG CDMX, ADMIDE Monterrey, CIGA UNAM, SGIRPC Atlas de Riesgos CDMX, GEMA SECIHTI, SEI Puebla, and SPED Puebla) with parallel search, opaque cursor pagination, k-way sorting, facets, institution discovery, tabular filtering/projection/deduplication, column profiling, and bounded previews (`DataStore`, `CSV`, `TSV`, `JSON`, `GeoJSON`, `XLSX`, `ZIP`, with automatic `Windows-1252`/`UTF-16` → `UTF-8` transcoding).
 - **4 opt-in official token APIs (16 specialized tools):** **INEGI Indicadores v2.0 (`BISE` & `BIE-BISE`)**, **INEGI DENUE v1** (5+ million economic units), **Banco de México SIE v1** (exchange rates, policy rates, CETES, TIIE, inflation, UDIS, remittances, reserves), and **INEGI Sakbé v3.1** (Red Nacional de Caminos highway routing, toll booths, and fuel estimates).
 
 The server supports dual transports (**`stdio`** and stateless **Streamable HTTP** compatible with MCP `2025-11-25` and `2026-07-28`), token-efficient **`TOON`**, `JSON`, and `Markdown` outputs, SSRF-safe TLS AIA intermediate certificate chasing, opt-in PII- and token-scrubbed Sentry observability, and defense-in-depth protections against SSRF, HTTP DoS, CSRF/Origin abuse, and indirect prompt injection.
@@ -87,7 +87,7 @@ Buscar datos públicos en México suele significar abrir decenas de portales dis
 
 **`mcp-mexico`** resuelve eso con una idea simple: **un solo servidor MCP para consultar todos los datos abiertos publicados en México** directamente desde tu asistente de IA. Ya seas periodista de datos, economista, investigador, estudiante, desarrollador cívico o simplemente quieras consultar información oficial, puedes hacer preguntas en lenguaje natural y dejar que tu IA busque, filtre, cruce y resuma los datos en vivo.
 
-El catálogo está vivo y crece de forma continua mediante una arquitectura modular en **Go** (sin frameworks web externos y con solo 3 dependencias directas: [`go-sdk`](https://github.com/modelcontextprotocol/go-sdk), [`jsonschema-go`](https://github.com/google/jsonschema-go) y [`sentry-go`](https://github.com/getsentry/sentry-go) opcional). Hoy integra **27 fuentes públicas abiertas sin llave** (16 CKAN v3, 3 DKAN, 3 GeoNode, 1 ArcGIS Hub, 1 OGC WFS, 1 Tesseract OLAP y 2 APIs REST OpenAPI) más **4 APIs oficiales especializadas** (**INEGI Indicadores v2.0**, **INEGI DENUE v1**, **Banco de México SIE v1** e **INEGI Ruteo Sakbé v3.1** — **hasta 31 fuentes y 23 herramientas MCP**), y sigue sumando progresivamente más fuentes oficiales del país.
+El catálogo está vivo y crece de forma continua mediante una arquitectura modular en **Go** (sin frameworks web externos y con solo 3 dependencias directas: [`go-sdk`](https://github.com/modelcontextprotocol/go-sdk), [`jsonschema-go`](https://github.com/google/jsonschema-go) y [`sentry-go`](https://github.com/getsentry/sentry-go) opcional). Hoy integra **28 fuentes públicas abiertas sin llave** (16 CKAN v3, 3 DKAN, 3 GeoNode, 1 ArcGIS Hub, 1 ArcGIS REST, 1 OGC WFS, 1 Tesseract OLAP y 2 APIs REST OpenAPI) más **4 APIs oficiales especializadas** (**INEGI Indicadores v2.0**, **INEGI DENUE v1**, **Banco de México SIE v1** e **INEGI Ruteo Sakbé v3.1** — **hasta 32 fuentes y 23 herramientas MCP**), y sigue sumando progresivamente más fuentes oficiales del país.
 
 ### Ficha técnica rápida
 
@@ -97,7 +97,7 @@ El catálogo está vivo y crece de forma continua mediante una arquitectura modu
 | **Lenguaje** | Go `1.27.5+` (binario estático multiplataforma, imagen Docker `distroless/static` non-root) |
 | **Protocolo** | Model Context Protocol (`2025-03-26`, `2025-11-25` y `2026-07-28` sessionless) + WebMCP en navegador |
 | **Transportes** | `stdio` (local por defecto) y Streamable HTTP stateless (`/mcp`, `/healthz`, `/readyz`) |
-| **Fuentes activas** | **27 portales abiertos** (16 CKAN v3 + 3 DKAN + 3 GeoNode + 1 ArcGIS Hub + 1 OGC WFS + 1 Tesseract + 2 REST APIs) **+ 4 APIs oficiales opt-in** (INEGI Indicadores, INEGI DENUE, Banxico SIE e INEGI Sakbé — **hasta 31 fuentes**, en expansión continua) |
+| **Fuentes activas** | **28 portales abiertos** (16 CKAN v3 + 3 DKAN + 3 GeoNode + 1 ArcGIS Hub + 1 ArcGIS REST + 1 OGC WFS + 1 Tesseract + 2 REST APIs) **+ 4 APIs oficiales opt-in** (INEGI Indicadores, INEGI DENUE, Banxico SIE e INEGI Sakbé — **hasta 32 fuentes**, en expansión continua) |
 | **Herramientas MCP** | **7 base** (`listar_portales`, `buscar_conjuntos_datos`, `listar_organizaciones`, `obtener_conjunto_datos`, `previsualizar_recurso`, `consultar_datos`, `resumir_recurso`) **+ 16 especializadas** (`denue_*`, `inegi_*`, `banxico_*`, `sakbe_*` — **hasta 23 herramientas**) |
 | **Recursos y Prompts** | Hasta **7 recursos URI** (`mexico://...`) y **7 prompts guiados en español** con autocompletado nativo |
 | **Formatos tabulares** | `DataStore` (CKAN/DKAN + `/datastore/dump`), `CSV`, `TSV`, `JSON`, `GeoJSON`, `XLSX` y `ZIP` (transcodificación automática `Windows-1252` / `UTF-16` → `UTF-8`) |
@@ -112,7 +112,7 @@ El catálogo está vivo y crece de forma continua mediante una arquitectura modu
 
 Una vez conectado `mcp-mexico` a Claude, ChatGPT, Cursor o VS Code, puedes hacer consultas en español como:
 
-- **Catálogo nacional, estatal y municipal (27 portales abiertos):**
+- **Catálogo nacional, estatal y municipal (28 portales abiertos):**
   - *"¿Qué portales y plataformas de datos abiertos de México tienes disponibles?"* → usa `listar_portales`.
   - *"¿Qué dependencias publican datos sobre salud o movilidad en CDMX o datos.gob.mx?"* → usa `listar_organizaciones`.
   - *"Busca conjuntos federales y estatales en XLSX o CSV actualizados desde 2025 sobre presupuesto e incluye facetas."* → usa `buscar_conjuntos_datos`.
@@ -132,7 +132,7 @@ Una vez conectado `mcp-mexico` a Claude, ChatGPT, Cursor o VS Code, puedes hacer
 
 El objetivo central de **`mcp-mexico`** es permitir **consultar todos los datos abiertos publicados en México desde un solo servidor MCP**, sin obligar a las personas ni a los agentes de IA a conocer y configurar decenas de portales y APIs dispersas.
 
-1. **Concentrar los datos públicos de México en un único punto de acceso:** integrar en un mismo servidor catálogos nacionales, federales, estatales, municipales, geoespaciales, estadísticos, económicos y académicos (conectando hoy 27 portales abiertos más 4 APIs oficiales de INEGI y Banco de México, y sumando continuamente nuevas fuentes públicas del país).
+1. **Concentrar los datos públicos de México en un único punto de acceso:** integrar en un mismo servidor catálogos nacionales, federales, estatales, municipales, geoespaciales, estadísticos, económicos y académicos (conectando hoy 28 portales abiertos más 4 APIs oficiales de INEGI y Banco de México, y sumando continuamente nuevas fuentes públicas del país).
 2. **Ahorrar tokens en cada consulta:** usar el formato tabular compacto **`TOON`** por defecto (además de `JSON` y `Markdown`), catálogos curados sin gasto de cuota HTTP y vistas previas acotadas para no saturar la ventana de contexto del LLM.
 3. **Seguridad por defecto en producción:** proteger al operador y al modelo frente a SSRF, inyección de prompts indirecta en metadatos públicos, ataques DoS/CSRF, fugas de PII y exposición accidental de tokens de API.
 4. **Arquitectura limpia, auditable y extensible:** facilitar la incorporación continua de nuevas fuentes oficiales de México (organismos constitucionales autónomos, secretarías federales, congresos y más portales estatales/municipales) mediante `server.ToolProvider` sin cambiar la configuración del usuario final.
@@ -142,7 +142,7 @@ El objetivo central de **`mcp-mexico`** es permitir **consultar todos los datos 
 <a id="caracteristicas"></a>
 ## 🔍 Características
 
-- 🔎 **Búsqueda federada en paralelo (27 portales y catálogos sin llave):** consulta simultáneamente **16 portales CKAN v3** (incluyendo `datos.gob.mx` con fallback `/datastore/dump`), **3 DKAN**, **3 GeoNode**, **1 ArcGIS Hub** (`CIGA UNAM`), **1 OGC WFS** (`GEMA SECIHTI`), **1 Tesseract OLAP** (`Data México`) y **2 APIs REST OpenAPI** (`SEI` y `SPED Puebla`) con ordenamiento *k-way* o *round-robin*, cursores opacos (`cursor` / `siguiente_cursor`), `incluir_facetas`, `conteo_por_portal` y `errores_portales` sanitizados.
+- 🔎 **Búsqueda federada en paralelo (28 portales y catálogos sin llave):** consulta simultáneamente **16 portales CKAN v3** (incluyendo `datos.gob.mx` con fallback `/datastore/dump`), **3 DKAN**, **3 GeoNode**, **1 ArcGIS Hub** (`CIGA UNAM`), **1 ArcGIS REST** (`SGIRPC Atlas de Riesgos CDMX`), **1 OGC WFS** (`GEMA SECIHTI`), **1 Tesseract OLAP** (`Data México`) y **2 APIs REST OpenAPI** (`SEI` y `SPED Puebla`) con ordenamiento *k-way* o *round-robin*, cursores opacos (`cursor` / `siguiente_cursor`), `incluir_facetas`, `conteo_por_portal` y `errores_portales` sanitizados.
 - 🏦 **APIs oficiales de INEGI y Banco de México integradas (opt-in con tokens gratuitos):** un solo `INEGI_TOKEN` habilita **INEGI DENUE v1** (4 herramientas `denue_*` sobre 5+ millones de unidades económicas) e **INEGI Indicadores v2.0 `BISE`/`BIE-BISE`** (3 herramientas `inegi_*` con auto-resolución entre bancos); `BANXICO_SIE_TOKEN` habilita **Banco de México SIE v1** (4 herramientas `banxico_*`); e `INEGI_SAKBE_TOKEN` habilita **INEGI Ruteo Sakbé v3.1** (5 herramientas `sakbe_*` sobre la Red Nacional de Caminos).
 - 🏛️ **Descubrimiento institucional y auto-resolución:** encuentra dependencias publicadoras con `listar_organizaciones` (con fallback automático a metadatos DCAT `publisher`/`author`) y consulta datasets o recursos usando `portal:id` o resolución automática en paralelo.
 - 📊 **Análisis cuantitativo sin salir del chat:** filtra filas, proyecta columnas, ordena, extrae valores únicos (`consultar_datos`) y perfila tipos, nulos, rangos, promedios y top valores (`resumir_recurso`) sobre `DataStore`, `CSV`, `TSV`, `JSON`, `GeoJSON`, `XLSX` y `ZIP` con transcodificación automática `Windows-1252` / `UTF-16` → `UTF-8`.
@@ -807,9 +807,9 @@ Estas 4 APIs oficiales operan con tokens gratuitos emitidos por **INEGI** y **Ba
 | **Banco de México SIE v1** | Banco de México | Tipo de cambio FIX y divisas, Tasa objetivo, TIIE, CETES, INPC/inflación, UDIS, salario mínimo, remesas, reservas internacionales y base monetaria. | `BANXICO_SIE_TOKEN` | `4` (`banxico_*`) |
 | **INEGI Ruteo Sakbé v3.1** | INEGI | Red Nacional de Caminos: búsqueda de destinos y tramos viales, cálculo de rutas (`optima`, `cuota`, `libre`), tarifas de casetas por vehículo/ejes y costo de combustible. | `INEGI_SAKBE_TOKEN` | `5` (`sakbe_*`) |
 
-### 2. Catálogo abierto federado sin API key (27 fuentes: 16 CKAN v3 + 3 DKAN + 3 GeoNode + 1 ArcGIS Hub + 1 OGC WFS + 1 Tesseract + 2 APIs REST)
+### 2. Catálogo abierto federado sin API key (28 fuentes: 16 CKAN v3 + 3 DKAN + 3 GeoNode + 1 ArcGIS Hub + 1 ArcGIS REST + 1 OGC WFS + 1 Tesseract + 2 APIs REST)
 
-Consume endpoints públicos de solo lectura de **CKAN v3** (`package_search`, `package_show`, `resource_show`, `datastore_search`, `/datastore/dump/{id}` y `status_show`), **DKAN 2.x**, **DKAN 1.x**, **GeoNode v2** (incluyendo `ows_url` externo), **GeoNode v1**, **ArcGIS Hub** (DCAT-US 1.1 + Hub Download API v1), **OGC WFS** (`GetCapabilities` XML + `GetFeature` CSV/GeoJSON), **Tesseract OLAP** (`/cubes`, `/data.csv`, `/data.jsonrecords`) y **APIs REST OpenAPI estatales**:
+Consume endpoints públicos de solo lectura de **CKAN v3** (`package_search`, `package_show`, `resource_show`, `datastore_search`, `/datastore/dump/{id}` y `status_show`), **DKAN 2.x**, **DKAN 1.x**, **GeoNode v2** (incluyendo `ows_url` externo), **GeoNode v1**, **ArcGIS Hub** (DCAT-US 1.1 + Hub Download API v1), **ArcGIS REST** (Services Directory + consultas tabulares `/query` con `returnGeometry=false`), **OGC WFS** (`GetCapabilities` XML + `GetFeature` CSV/GeoJSON), **Tesseract OLAP** (`/cubes`, `/data.csv`, `/data.jsonrecords`) y **APIs REST OpenAPI estatales**:
 
 | ID (`portal`) | Nombre | Plataforma | Ámbito | Entidad | URL base |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -836,6 +836,7 @@ Consume endpoints públicos de solo lectura de **CKAN v3** (`package_search`, `p
 | `sieg_cdmx` | SIEG CDMX — Sistema de Información Estadística y Geográfica | `geonode1` | Estatal | Ciudad de México | `https://sieg.cdmx.gob.mx` |
 | `monterrey_ide` | ADMIDE Monterrey — Infraestructura de Datos Espaciales | `geonode2` | Municipal | Monterrey, Nuevo León | `https://admide.monterrey.gob.mx` |
 | `ciga_unam` | CIGA UNAM — Geoportal Epidemiológico y Territorial | `arcgishub` | Académico | Nacional (UNAM) | `https://ciga-coronavirus-mexico-ciga-unam.hub.arcgis.com` |
+| `sgirpc_cdmx` | SGIRPC CDMX — Atlas de Riesgos de la Ciudad de México | `arcgis_rest` | Estatal | Ciudad de México | `https://serviciosatlas.sgirpc.cdmx.gob.mx` |
 | `gema` | GEMA — Geoportal Socioambiental (SECIHTI / CONAHCYT) | `wfs` | Federal | Nacional | `https://gema.conahcyt.mx` |
 | `datamexico` | Data México — Secretaría de Economía | `tesseract` | Federal | Nacional | `https://www.economia.gob.mx/apidatamexico/tesseract` |
 | `sei_puebla` | SEI Puebla — Sistema Estatal de Información (Fichas Municipales) | `puebla_sei` | Estatal | Puebla | `https://sei.puebla.gob.mx/fichas` |
@@ -872,7 +873,7 @@ Consume endpoints públicos de solo lectura de **CKAN v3** (`package_search`, `p
 - **¿Se agregarán más portales y fuentes de datos públicos de México?**
   Sí. La meta de `mcp-mexico` es que puedas consultar **todos los datos abiertos publicados en México desde un solo servidor MCP**. Las **27 fuentes abiertas** y **4 APIs oficiales especializadas** (INEGI Indicadores, INEGI DENUE, Banxico SIE e INEGI Sakbé) forman parte de un catálogo vivo al que se suman progresivamente más instituciones sin cambiar tu configuración de cliente.
 - **¿Necesito instalar algo, crear una cuenta o pedir una API key para usar `mcp-mexico`?**
-  No. Puedes conectarte directamente al servidor público oficial en `https://mcp.open-mexico.com/mcp` sin instalar nada ni registrarte. Si ejecutas el binario en local (`stdio`) o autohospedas el servidor, las 27 fuentes abiertas funcionan de inmediato sin llaves, y opcionalmente puedes solicitar tokens gratuitos en INEGI (`INEGI_TOKEN`, `INEGI_SAKBE_TOKEN`) y Banco de México (`BANXICO_SIE_TOKEN`) para activar las 16 herramientas especializadas adicionales.
+  No. Puedes conectarte directamente al servidor público oficial en `https://mcp.open-mexico.com/mcp` sin instalar nada ni registrarte. Si ejecutas el binario en local (`stdio`) o autohospedas el servidor, las 28 fuentes abiertas funcionan de inmediato sin llaves, y opcionalmente puedes solicitar tokens gratuitos en INEGI (`INEGI_TOKEN`, `INEGI_SAKBE_TOKEN`) y Banco de México (`BANXICO_SIE_TOKEN`) para activar las 16 herramientas especializadas adicionales.
 - **¿Qué formato de salida consume menos tokens en Claude, Cursor o ChatGPT?**
   `toon` (activo por defecto) serializa tablas y metadatos de forma más compacta que `json` o `markdown`, reduciendo el consumo de contexto del LLM.
 - **¿Puedo limitar el servidor a un subconjunto de portales?**
