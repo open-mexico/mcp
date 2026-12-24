@@ -590,6 +590,21 @@ func TestLandingPlatformCountsDistinguishSpecializedAPIs(t *testing.T) {
 	if strings.Contains(htmlBody, "APIs oficiales especializadas <span") {
 		t.Fatalf("did not expect optional token APIs card when none are enabled")
 	}
+	if !strings.Contains(htmlBody, `<option value="">Todas las fuentes (6)</option>`) {
+		t.Errorf("expected portal dropdown to count 6 sources when no token APIs are enabled")
+	}
+	for _, forbidden := range []string{
+		`<optgroup label="APIs oficiales especializadas">`,
+		`<option value="banxico_sie"`,
+		`<option value="inegi_indicadores"`,
+		`<option value="inegi_denue"`,
+		`<option value="inegi_sakbe"`,
+		`data-example-portal="banxico_sie"`,
+	} {
+		if strings.Contains(htmlBody, forbidden) {
+			t.Errorf("did not expect %q when token APIs are disabled", forbidden)
+		}
+	}
 
 	// Now verify dynamic visibility when all 4 token-authenticated official APIs are enabled.
 	srvWithAPIs, err := New(Config{
@@ -622,14 +637,40 @@ func TestLandingPlatformCountsDistinguishSpecializedAPIs(t *testing.T) {
 		"INEGI Sakbé v3.1 — Ruteo y Red Nacional de Caminos",
 		"Consulta en Banco de México el tipo de cambio FIX actual",
 		"Calcula con INEGI Sakbé la ruta en auto",
+		`<option value="">Todas las fuentes (10)</option>`,
+		`<optgroup label="APIs oficiales especializadas">`,
+		`<option value="banxico_sie" data-api-kind="official">Banxico SIE — Sistema de Información Económica</option>`,
+		`<option value="inegi_indicadores" data-api-kind="official">INEGI Indicadores v2.0 — Bancos BISE y BIE</option>`,
+		`<option value="inegi_denue" data-api-kind="official">INEGI DENUE — Directorio Nacional de Unidades Económicas</option>`,
+		`<option value="inegi_sakbe" data-api-kind="official">INEGI Sakbé v3.1 — Ruteo y Red Nacional de Caminos</option>`,
+		`data-example-portal="banxico_sie"`,
+		`data-example-portal="inegi_indicadores"`,
+		`data-example-portal="inegi_denue"`,
+		`data-example-portal="inegi_sakbe"`,
 	} {
 		if !strings.Contains(htmlBody2, needle) {
 			t.Errorf("landing HTML with enabled token APIs missing %q", needle)
 		}
 	}
-	// Federated search <select> must NOT include non-catalog token API IDs.
-	if strings.Contains(htmlBody2, `<option value="banxico_sie">`) || strings.Contains(htmlBody2, `<option value="inegi_sakbe">`) {
-		t.Errorf("federated search portal dropdown must not list token-authenticated non-catalog APIs")
+
+	// Verify /app.js dispatches official API selections to their dedicated MCP search tools.
+	recJS := httptest.NewRecorder()
+	hAPIs.ServeHTTP(recJS, httptest.NewRequest(http.MethodGet, "/app.js", nil))
+	if recJS.Code != http.StatusOK {
+		t.Fatalf("GET /app.js status=%d", recJS.Code)
+	}
+	jsBody := recJS.Body.String()
+	for _, needle := range []string{
+		"banxico_buscar_catalogo",
+		"inegi_buscar_catalogo_indicadores",
+		"denue_buscar",
+		"sakbe_buscar_destinos",
+		"renderFederatedAllResults",
+		"renderOfficialAPIResults",
+	} {
+		if !strings.Contains(jsBody, needle) {
+			t.Errorf("/app.js missing official API search integration %q", needle)
+		}
 	}
 
 	recLLMs2 := httptest.NewRecorder()

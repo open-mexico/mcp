@@ -446,12 +446,152 @@
   const queryInput = document.getElementById('consulta-input');
   const portalSelect = document.getElementById('portal-select');
 
+  const portalOptions = Array.from(portalSelect ? portalSelect.options : []).filter((opt) => opt.value);
   const portalNames = new Map(
-    Array.from(portalSelect ? portalSelect.options : [])
-      .filter((opt) => opt.value)
-      .map((opt) => [opt.value, (opt.textContent || '').trim()]),
+    portalOptions.map((opt) => [opt.value, (opt.textContent || '').trim()]),
   );
-  const portalCount = Number.parseInt(bodyEl?.dataset.portalCount || '', 10) || portalNames.size;
+  const officialAPIIDs = portalOptions
+    .filter((opt) => opt.dataset.apiKind === 'official')
+    .map((opt) => opt.value);
+  const portalCount = Number.parseInt(bodyEl?.dataset.portalCount || '', 10) || (portalNames.size - officialAPIIDs.length);
+  const totalSourceCount = Number.parseInt(bodyEl?.dataset.totalSourceCount || '', 10) || portalNames.size;
+
+  const OFFICIAL_API_SPECS = {
+    banxico_sie: {
+      toolName: 'banxico_buscar_catalogo',
+      groupTitle: 'Banxico SIE — Series económicas',
+      badge: 'Banxico SIE',
+      unitSingular: 'serie',
+      unitPlural: 'series',
+      buildArgs: (consulta, limite) => ({ busqueda: consulta, limite, formato: 'json' }),
+      extract: (sc) => {
+        const list = Array.isArray(sc.series) ? sc.series : [];
+        const total = typeof sc.total === 'number' ? sc.total : list.length;
+        const items = list.map((s) => {
+          const id = String(s.id_serie || '').trim();
+          const title = String(s.titulo || id || 'Serie Banxico SIE');
+          const chips = [];
+          if (id) chips.push(id);
+          if (s.periodicidad) chips.push(String(s.periodicidad));
+          const metaParts = [];
+          if (s.unidad) metaParts.push(String(s.unidad));
+          if (s.categoria) metaParts.push(String(s.categoria).replace(/_/g, ' '));
+          return {
+            id,
+            title,
+            badge: 'Banxico SIE',
+            metaParts,
+            chips,
+            prompt: `Usa mcp-mexico para consultar en Banco de México (SIE) el dato más reciente y la tendencia reciente de la serie "${title}"${id ? ` (id_serie: ${id})` : ''}.`,
+          };
+        });
+        return { items, total };
+      },
+    },
+    inegi_indicadores: {
+      toolName: 'inegi_buscar_catalogo_indicadores',
+      groupTitle: 'INEGI Indicadores — BISE / BIE',
+      badge: 'INEGI Indicadores',
+      unitSingular: 'indicador',
+      unitPlural: 'indicadores',
+      buildArgs: (consulta, limite) => ({ busqueda: consulta, limite, formato: 'json' }),
+      extract: (sc) => {
+        const list = Array.isArray(sc.indicadores) ? sc.indicadores : [];
+        const total = typeof sc.total === 'number' ? sc.total : list.length;
+        const items = list.map((ind) => {
+          const id = String(ind.id || '').trim();
+          const title = String(ind.nombre || id || 'Indicador INEGI');
+          const banco = String(ind.fuente || '').trim();
+          const chips = [];
+          if (id) chips.push(`ID ${id}`);
+          if (banco) chips.push(banco);
+          if (ind.periodicidad) chips.push(String(ind.periodicidad));
+          const metaParts = [];
+          if (ind.unidad) metaParts.push(String(ind.unidad));
+          if (ind.cobertura) metaParts.push(String(ind.cobertura));
+          return {
+            id,
+            title,
+            badge: 'INEGI Indicadores',
+            metaParts,
+            chips,
+            prompt: `Usa mcp-mexico para consultar en el INEGI el indicador "${title}"${id ? ` (id: ${id}${banco ? `, banco: ${banco}` : ''})` : ''} y explica su evolución reciente.`,
+          };
+        });
+        return { items, total };
+      },
+    },
+    inegi_denue: {
+      toolName: 'denue_buscar',
+      groupTitle: 'INEGI DENUE — Establecimientos',
+      badge: 'INEGI DENUE',
+      unitSingular: 'establecimiento',
+      unitPlural: 'establecimientos',
+      buildArgs: (consulta, limite) => ({ condicion: consulta, limite, formato: 'json' }),
+      extract: (sc) => {
+        const list = Array.isArray(sc.establecimientos) ? sc.establecimientos : [];
+        const total = typeof sc.total_devueltos_api === 'number' && sc.total_devueltos_api > 0
+          ? sc.total_devueltos_api
+          : list.length;
+        const items = list.map((est) => {
+          const id = String(est.id || '').trim();
+          const title = String(est.nombre || est.razon_social || id || 'Establecimiento DENUE');
+          const chips = [];
+          if (est.estrato) chips.push(String(est.estrato));
+          if (est.tipo) chips.push(String(est.tipo));
+          const metaParts = [];
+          if (est.clase_actividad) metaParts.push(String(est.clase_actividad));
+          if (est.ubicacion) metaParts.push(String(est.ubicacion));
+          const descParts = [];
+          if (est.direccion) descParts.push(String(est.direccion));
+          if (est.colonia) descParts.push(`Col. ${est.colonia}`);
+          if (est.codigo_postal) descParts.push(`C.P. ${est.codigo_postal}`);
+          return {
+            id,
+            title,
+            url: est.sitio_web || '',
+            badge: 'INEGI DENUE',
+            metaParts,
+            chips,
+            description: descParts.join(', '),
+            prompt: `Usa mcp-mexico para obtener la ficha completa del establecimiento "${title}"${id ? ` (id DENUE: ${id})` : ''} y resumir su actividad y ubicación.`,
+          };
+        });
+        return { items, total, notice: sc.aviso ? String(sc.aviso) : '' };
+      },
+    },
+    inegi_sakbe: {
+      toolName: 'sakbe_buscar_destinos',
+      groupTitle: 'INEGI Sakbé — Destinos en la Red Nacional de Caminos',
+      badge: 'INEGI Sakbé',
+      unitSingular: 'destino',
+      unitPlural: 'destinos',
+      buildArgs: (consulta, limite) => ({ texto: consulta, limite, formato: 'json' }),
+      extract: (sc) => {
+        const list = Array.isArray(sc.destinos) ? sc.destinos : [];
+        const total = typeof sc.mostrados === 'number' && sc.mostrados > 0 ? sc.mostrados : list.length;
+        const items = list.map((dest) => {
+          const id = String(dest.id_destino || '').trim();
+          const title = String(dest.nombre || id || 'Destino Sakbé');
+          const chips = [];
+          if (id) chips.push(`ID ${id}`);
+          if (dest.tipo) chips.push(String(dest.tipo));
+          const metaParts = [];
+          if (dest.municipio) metaParts.push(String(dest.municipio));
+          if (dest.entidad) metaParts.push(String(dest.entidad));
+          return {
+            id,
+            title,
+            badge: 'INEGI Sakbé',
+            metaParts,
+            chips,
+            prompt: `Usa mcp-mexico con INEGI Sakbé para calcular rutas carreteras hacia "${title}"${id ? ` (id_destino: ${id})` : ''}, comparando cuota vs. libre, casetas y combustible.`,
+          };
+        });
+        return { items, total };
+      },
+    },
+  };
 
   const numberFmt = new Intl.NumberFormat('es-MX');
   const dateFmt = new Intl.DateTimeFormat('es-MX', { dateStyle: 'medium', timeZone: 'UTC' });
@@ -515,7 +655,9 @@
     const label = document.createElement('span');
     label.textContent = portal
       ? `Buscando en ${portalNames.get(portal) || portal}…`
-      : `Consultando ${portalCount} portales en paralelo…`;
+      : officialAPIIDs.length > 0
+        ? `Consultando ${totalSourceCount} fuentes en paralelo…`
+        : `Consultando ${portalCount} portales en paralelo…`;
     status.append(spinner, label);
     container.appendChild(status);
 
@@ -651,6 +793,243 @@
     }
     li.appendChild(actions);
     return li;
+  }
+
+  function renderOfficialItem(item) {
+    const li = document.createElement('li');
+    li.className = 'result-item';
+
+    const title = document.createElement('h3');
+    title.className = 'result-title';
+    const href = safeExternalHref(item.url);
+    if (href) {
+      const a = document.createElement('a');
+      a.href = href;
+      a.rel = 'noopener noreferrer';
+      a.textContent = item.title;
+      a.appendChild(createIcon('i-ext', 'icon-ext'));
+      a.appendChild(createSROnly(' (abre sitio externo)'));
+      title.appendChild(a);
+    } else {
+      title.textContent = item.title;
+    }
+    li.appendChild(title);
+
+    const meta = document.createElement('p');
+    meta.className = 'result-meta';
+    if (item.badge) {
+      const badge = document.createElement('span');
+      badge.className = 'badge';
+      badge.textContent = item.badge;
+      meta.appendChild(badge);
+    }
+    for (const part of item.metaParts || []) {
+      const span = document.createElement('span');
+      span.textContent = part;
+      meta.appendChild(span);
+    }
+    if (meta.childElementCount > 0) li.appendChild(meta);
+
+    const chips = Array.isArray(item.chips) ? item.chips.filter(Boolean) : [];
+    if (chips.length > 0) {
+      const chipList = document.createElement('ul');
+      chipList.className = 'format-list';
+      chipList.setAttribute('aria-label', 'Metadatos');
+      for (const chipText of chips.slice(0, 8)) {
+        const chip = document.createElement('li');
+        chip.className = 'format-chip';
+        chip.textContent = chipText;
+        chipList.appendChild(chip);
+      }
+      li.appendChild(chipList);
+    }
+
+    if (item.description) {
+      const desc = document.createElement('p');
+      desc.className = 'result-desc';
+      desc.textContent = item.description;
+      li.appendChild(desc);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'result-actions';
+    actions.appendChild(createCopyButton('Copiar pregunta para tu IA', ` sobre ${item.title}`, item.prompt, 'btn-primary'));
+    if (item.id) {
+      actions.appendChild(createCopyButton('Copiar ID', ` de ${item.title}`, item.id));
+    }
+    li.appendChild(actions);
+    return li;
+  }
+
+  function renderOfficialAPIResults(container, apiID, result, onRetry) {
+    container.replaceChildren();
+    const spec = OFFICIAL_API_SPECS[apiID];
+    if (!spec) {
+      renderError(container, 'Fuente oficial no soportada.', onRetry);
+      return 'Fuente oficial no soportada.';
+    }
+    if (result.isError) {
+      const text = result.content?.[0]?.text || 'No se pudo completar la búsqueda.';
+      renderError(container, text, onRetry);
+      return 'No se pudo completar la búsqueda.';
+    }
+
+    const sc = extractSearchData(result);
+    const { items, total, notice } = spec.extract(sc);
+    if (items.length === 0) {
+      renderEmpty(container, apiID);
+      return `No se encontraron resultados en ${spec.badge}.`;
+    }
+
+    const unit = total === 1 ? spec.unitSingular : spec.unitPlural;
+    const summary = document.createElement('p');
+    summary.className = 'result-summary';
+    summary.textContent = items.length < total
+      ? `Mostrando ${items.length} de ${numberFmt.format(total)} ${unit} en ${spec.badge}.`
+      : `Mostrando ${items.length} ${items.length === 1 ? spec.unitSingular : spec.unitPlural} en ${spec.badge}.`;
+    container.appendChild(summary);
+
+    if (notice) {
+      const noticeEl = document.createElement('p');
+      noticeEl.className = 'result-notice';
+      noticeEl.textContent = notice;
+      container.appendChild(noticeEl);
+    }
+
+    const list = document.createElement('ul');
+    list.className = 'result-list';
+    for (const item of items) {
+      list.appendChild(renderOfficialItem(item));
+    }
+    container.appendChild(list);
+    return `Se encontraron ${numberFmt.format(total)} ${unit} en ${spec.badge}; mostrando ${items.length}.`;
+  }
+
+  function createResultGroup(titleText, countText) {
+    const group = document.createElement('section');
+    group.className = 'result-group';
+    const head = document.createElement('h3');
+    head.className = 'result-group-head';
+    head.appendChild(document.createTextNode(titleText));
+    if (countText) {
+      const badge = document.createElement('span');
+      badge.className = 'count-badge';
+      badge.textContent = countText;
+      head.appendChild(badge);
+    }
+    group.appendChild(head);
+    return group;
+  }
+
+  function renderFederatedAllResults(container, datasetOutcome, officialOutcomes, onRetry) {
+    container.replaceChildren();
+
+    let datasetItems = [];
+    let datasetTotal = 0;
+    let datasetSC = {};
+    let datasetError = '';
+    if (datasetOutcome.status === 'fulfilled') {
+      const res = datasetOutcome.value;
+      if (res.isError) {
+        datasetError = res.content?.[0]?.text || 'Los portales abiertos no respondieron.';
+      } else {
+        datasetSC = extractSearchData(res);
+        datasetItems = Array.isArray(datasetSC.conjuntos) ? datasetSC.conjuntos : [];
+        datasetTotal = typeof datasetSC.total === 'number' ? datasetSC.total : datasetItems.length;
+      }
+    } else {
+      datasetError = friendlyError(datasetOutcome.reason);
+    }
+
+    const officialBlocks = [];
+    const failedOfficialNames = [];
+    for (const entry of officialOutcomes) {
+      const spec = OFFICIAL_API_SPECS[entry.apiID];
+      if (!spec) continue;
+      if (entry.outcome.status !== 'fulfilled' || entry.outcome.value?.isError) {
+        failedOfficialNames.push(spec.badge);
+        continue;
+      }
+      const sc = extractSearchData(entry.outcome.value);
+      const extracted = spec.extract(sc);
+      if (extracted.items.length > 0) {
+        officialBlocks.push({ spec, ...extracted });
+      }
+    }
+
+    const totalOfficialShown = officialBlocks.reduce((acc, b) => acc + b.items.length, 0);
+    if (datasetItems.length === 0 && totalOfficialShown === 0) {
+      if (datasetError && failedOfficialNames.length === officialOutcomes.length) {
+        renderError(container, datasetError, onRetry);
+        return datasetError;
+      }
+      renderEmpty(container, '');
+      return 'No se encontraron resultados en las fuentes consultadas.';
+    }
+
+    const summaryParts = [];
+    if (datasetItems.length > 0) {
+      summaryParts.push(`${datasetItems.length} de ${numberFmt.format(datasetTotal)} conjuntos de datos`);
+    }
+    if (totalOfficialShown > 0) {
+      const apiLabel = officialBlocks.length === 1 ? '1 API oficial' : `${officialBlocks.length} APIs oficiales`;
+      summaryParts.push(`${totalOfficialShown} coincidencias en ${apiLabel}`);
+    }
+    const summary = document.createElement('p');
+    summary.className = 'result-summary';
+    summary.textContent = `Mostrando ${summaryParts.join(' y ')}.`;
+    container.appendChild(summary);
+
+    const failedPortals = Array.isArray(datasetSC.errores_portales) ? datasetSC.errores_portales.length : 0;
+    if (datasetError) {
+      const notice = document.createElement('p');
+      notice.className = 'result-notice';
+      notice.textContent = `Portales abiertos: ${datasetError}`;
+      container.appendChild(notice);
+    } else if (datasetSC.aviso || failedPortals > 0) {
+      const notice = document.createElement('p');
+      notice.className = 'result-notice';
+      notice.textContent = datasetSC.aviso
+        ? String(datasetSC.aviso)
+        : `${failedPortals === 1 ? 'Un portal abierto no respondió' : `${failedPortals} portales abiertos no respondieron`} a tiempo; los resultados pueden estar incompletos.`;
+      container.appendChild(notice);
+    }
+    if (failedOfficialNames.length > 0) {
+      const notice = document.createElement('p');
+      notice.className = 'result-notice';
+      notice.textContent = `No respondieron a tiempo: ${failedOfficialNames.join(', ')}.`;
+      container.appendChild(notice);
+    }
+
+    if (datasetItems.length > 0) {
+      const group = createResultGroup('Conjuntos de datos (portales abiertos)', numberFmt.format(datasetTotal));
+      const list = document.createElement('ul');
+      list.className = 'result-list';
+      for (const item of datasetItems) {
+        list.appendChild(renderResultItem(item));
+      }
+      group.appendChild(list);
+      container.appendChild(group);
+    }
+
+    for (const block of officialBlocks) {
+      const group = createResultGroup(block.spec.groupTitle, numberFmt.format(block.total));
+      if (block.notice) {
+        const notice = document.createElement('p');
+        notice.className = 'result-notice';
+        notice.textContent = block.notice;
+        group.appendChild(notice);
+      }
+      const list = document.createElement('ul');
+      list.className = 'result-list';
+      for (const item of block.items) {
+        list.appendChild(renderOfficialItem(item));
+      }
+      group.appendChild(list);
+      container.appendChild(group);
+    }
+
+    return summary.textContent;
   }
 
   function renderSearchResults(container, result, portal, onRetry) {
@@ -862,19 +1241,58 @@
 
   let searchController = null;
 
-  async function performSearch(args) {
+  async function performSearch(args, options = {}) {
     // A newer search supersedes any in-flight one so results never arrive out of order.
     if (searchController) searchController.abort();
     const controller = new AbortController();
     searchController = controller;
-    const retry = () => performSearch(args);
+    const retry = () => performSearch(args, options);
+    const selectedPortal = args.portal || '';
+    const officialSpec = selectedPortal ? OFFICIAL_API_SPECS[selectedPortal] : null;
 
     resultsEl.setAttribute('aria-busy', 'true');
-    renderLoading(resultsEl, args.portal || '');
+    renderLoading(resultsEl, selectedPortal);
     try {
+      if (officialSpec) {
+        const toolArgs = officialSpec.buildArgs(args.consulta, args.limite);
+        const result = await callMCPTool(officialSpec.toolName, toolArgs, controller.signal);
+        if (controller.signal.aborted) return result;
+        announce(renderOfficialAPIResults(resultsEl, selectedPortal, result, retry));
+        return result;
+      }
+
+      if (!selectedPortal && officialAPIIDs.length > 0 && !options.agentInvoked) {
+        const officialLimit = Math.min(args.limite, 5);
+        const datasetPromise = callMCPTool('buscar_conjuntos_datos', args, controller.signal);
+        const officialPromises = officialAPIIDs
+          .filter((apiID) => Boolean(OFFICIAL_API_SPECS[apiID]))
+          .map((apiID) => {
+            const spec = OFFICIAL_API_SPECS[apiID];
+            return callMCPTool(spec.toolName, spec.buildArgs(args.consulta, officialLimit), controller.signal)
+              .then(
+                (value) => ({ apiID, outcome: { status: 'fulfilled', value } }),
+                (reason) => ({ apiID, outcome: { status: 'rejected', reason } }),
+              );
+          });
+        const [datasetOutcome, officialOutcomes] = await Promise.all([
+          datasetPromise.then(
+            (value) => ({ status: 'fulfilled', value }),
+            (reason) => ({ status: 'rejected', reason }),
+          ),
+          Promise.all(officialPromises),
+        ]);
+        if (controller.signal.aborted) {
+          return { content: [{ type: 'text', text: 'Búsqueda reemplazada por una consulta más reciente.' }], isError: true };
+        }
+        announce(renderFederatedAllResults(resultsEl, datasetOutcome, officialOutcomes, retry));
+        return datasetOutcome.status === 'fulfilled'
+          ? datasetOutcome.value
+          : { content: [{ type: 'text', text: friendlyError(datasetOutcome.reason) }], isError: true };
+      }
+
       const result = await callMCPTool('buscar_conjuntos_datos', args, controller.signal);
       if (controller.signal.aborted) return result;
-      announce(renderSearchResults(resultsEl, result, args.portal || '', retry));
+      announce(renderSearchResults(resultsEl, result, selectedPortal, retry));
       return result;
     } catch (err) {
       if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
@@ -921,7 +1339,7 @@
           promise = performSearch(args);
         }
       } else {
-        promise = performSearch(args);
+        promise = performSearch(args, { agentInvoked: true });
       }
       if (event.agentInvoked && typeof event.respondWith === 'function') {
         event.respondWith(promise);

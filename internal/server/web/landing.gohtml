@@ -388,7 +388,7 @@ make build
       <div class="card search-card">
         <p id="buscador-aviso" class="catalog-note">
           <svg class="icon" aria-hidden="true"><use href="#i-info"/></svg>
-          <span><strong>Buscador por palabras clave (sin IA):</strong> escribe 1 a 3 palabras del tema (ej. <em>calidad del aire</em>, <em>exportaciones</em> o <em>presupuesto</em>) para explorar los {{.PortalCount}} catálogos abiertos. No responde preguntas conversacionales{{if gt .OfficialAPICount 0}}; las APIs especializadas en vivo se consultan desde tu IA conectada{{end}}.</span>
+          <span><strong>Buscador por palabras clave (sin IA):</strong> escribe 1 a 3 palabras del tema (ej. <em>calidad del aire</em>, <em>exportaciones</em> o <em>presupuesto</em>) para explorar {{if gt .OfficialAPICount 0}}las {{.TotalSourceCount}} fuentes oficiales ({{.PortalCount}} portales abiertos y {{.OfficialAPICount}} APIs de INEGI y Banxico){{else}}los {{.PortalCount}} catálogos abiertos{{end}}. No responde preguntas conversacionales{{if gt .OfficialAPICount 0}}; para consultar cifras en vivo o calcular rutas, usa tu IA conectada{{end}}.</span>
         </p>
 
         <div class="chip-row" role="group" aria-labelledby="chip-label">
@@ -399,6 +399,10 @@ make build
           <button type="button" class="example-chip" data-example-query="exportaciones" data-example-portal="datamexico">Data México</button>
           <button type="button" class="example-chip" data-example-query="transporte" data-example-portal="cdmx">Transporte CDMX</button>
           <button type="button" class="example-chip" data-example-query="ordenamiento" data-example-portal="sedatu">Territorio SEDATU</button>
+          {{if .BanxicoSIEEnabled}}<button type="button" class="example-chip" data-example-query="tipo de cambio" data-example-portal="banxico_sie">Tipo de cambio Banxico</button>{{end}}
+          {{if .INEGIIndicadoresEnabled}}<button type="button" class="example-chip" data-example-query="PIB" data-example-portal="inegi_indicadores">PIB INEGI</button>{{end}}
+          {{if .INEGIDENUEEnabled}}<button type="button" class="example-chip" data-example-query="farmacia" data-example-portal="inegi_denue">Farmacias DENUE</button>{{end}}
+          {{if .INEGISakbeEnabled}}<button type="button" class="example-chip" data-example-query="Guadalajara" data-example-portal="inegi_sakbe">Destinos Sakbé</button>{{end}}
         </div>
 
         <search aria-label="Buscar conjuntos de datos abiertos de México por palabras clave">
@@ -410,11 +414,18 @@ make build
             <div class="field">
               <label for="portal-select">Fuente (opcional)</label>
               <select id="portal-select" name="portal" toolparamdescription="ID opcional del portal para acotar la búsqueda; déjalo vacío para buscar en todos los portales activos en paralelo.">
-                <option value="">Todas las fuentes ({{.PortalCount}})</option>
+                <option value="">Todas las fuentes ({{.TotalSourceCount}})</option>
                 {{range .PortalGroups}}
                 <optgroup label="{{.Title}}">
                   {{range .Portals}}
                   <option value="{{.ID}}">{{.Name}}</option>
+                  {{end}}
+                </optgroup>
+                {{end}}
+                {{if .OfficialAPIs}}
+                <optgroup label="APIs oficiales especializadas">
+                  {{range .OfficialAPIs}}
+                  <option value="{{.ID}}" data-api-kind="official">{{.Name}}</option>
                   {{end}}
                 </optgroup>
                 {{end}}
