@@ -53,7 +53,14 @@ func TestLandingPageSEOAEOWebMCPAndStrictCSP(t *testing.T) {
 	}
 
 	csp := rec.Header().Get("Content-Security-Policy")
-	if !strings.HasPrefix(csp, "default-src 'none'") || !strings.Contains(csp, "style-src 'self'") || !strings.Contains(csp, "script-src 'self'") || strings.Contains(csp, "unsafe-inline") || strings.Contains(csp, "sha256-") {
+	if !strings.HasPrefix(csp, "default-src 'none'") ||
+		!strings.Contains(csp, "style-src 'self'") ||
+		!strings.Contains(csp, "script-src 'self' https://www.googletagmanager.com https://*.googletagmanager.com") ||
+		!strings.Contains(csp, "https://*.google-analytics.com") ||
+		!strings.Contains(csp, "https://*.analytics.google.com") ||
+		strings.Contains(csp, "unsafe-inline") ||
+		strings.Contains(csp, "unsafe-eval") ||
+		strings.Contains(csp, "sha256-") {
 		t.Fatalf("unexpected CSP on /: %q", csp)
 	}
 
@@ -69,7 +76,7 @@ func TestLandingPageSEOAEOWebMCPAndStrictCSP(t *testing.T) {
 	if strings.Contains(body, "{ {") || strings.Contains(body, "} }") {
 		t.Fatalf("landing HTML contains formatter-corrupted Go template delimiters")
 	}
-	// Only external /theme.js, external /app.js, and non-executable application/ld+json <script> tags are allowed.
+	// Only external scripts (/theme.js, /gtm-init.js, GTM container, /app.js) and non-executable application/ld+json <script> tags are allowed.
 	if strings.Contains(body, "<script>") {
 		t.Fatalf("landing HTML must not contain inline executable <script> blocks")
 	}
@@ -86,6 +93,8 @@ func TestLandingPageSEOAEOWebMCPAndStrictCSP(t *testing.T) {
 		`<html lang="es-MX">`,
 		`<meta name="color-scheme" content="light dark">`,
 		`<script src="/theme.js?v=`,
+		`<script src="/gtm-init.js?v=`,
+		`<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-TX6GVNBJ"></script>`,
 		`<link rel="stylesheet" href="/styles.css?v=`,
 		`<script defer src="/app.js?v=`,
 		`<meta name="author" content="Arturo Ortega (@macarthuror)">`,
@@ -304,6 +313,38 @@ func TestLandingCompanionEndpointsAndGzipAnd404Preservation(t *testing.T) {
 		t.Fatalf("unexpected /theme.js payload (err=%v)", err)
 	}
 
+	// Verify /gtm-init.js (gzipped + immutable GTM & gtag dataLayer bootstrap).
+	gtmReq := httptest.NewRequest(http.MethodGet, "/gtm-init.js", nil)
+	gtmReq.Header.Set("Accept-Encoding", "gzip")
+	gtmRec := httptest.NewRecorder()
+	handler.ServeHTTP(gtmRec, gtmReq)
+	if gtmRec.Code != http.StatusOK || !strings.HasPrefix(gtmRec.Header().Get("Content-Type"), "text/javascript") {
+		t.Fatalf("GET /gtm-init.js expected 200 text/javascript, got code=%d ct=%q", gtmRec.Code, gtmRec.Header().Get("Content-Type"))
+	}
+	if !strings.Contains(gtmRec.Header().Get("Cache-Control"), "immutable") {
+		t.Fatalf("expected immutable Cache-Control on /gtm-init.js, got %q", gtmRec.Header().Get("Cache-Control"))
+	}
+	var gtmRaw []byte
+	if gtmRec.Header().Get("Content-Encoding") == "gzip" {
+		gtmGz, err := gzip.NewReader(gtmRec.Body)
+		if err != nil {
+			t.Fatalf("gzip reader failed for /gtm-init.js: %v", err)
+		}
+		gtmRaw, err = io.ReadAll(gtmGz)
+		_ = gtmGz.Close()
+		if err != nil {
+			t.Fatalf("read gzipped /gtm-init.js failed: %v", err)
+		}
+	} else {
+		gtmRaw = gtmRec.Body.Bytes()
+	}
+	gtmText := string(gtmRaw)
+	for _, needle := range []string{"window.dataLayer", "function gtag()", "gtag('js', new Date())", "'gtm.start'", "event: 'gtm.js'"} {
+		if !strings.Contains(gtmText, needle) {
+			t.Errorf("/gtm-init.js missing %q", needle)
+		}
+	}
+
 	// Verify /app.js (gzipped + WebMCP imperative API without duplicate buscar_conjuntos_datos).
 	jsReq := httptest.NewRequest(http.MethodGet, "/app.js", nil)
 	jsReq.Header.Set("Accept-Encoding", "gzip")
@@ -511,7 +552,7 @@ func TestLandingLiveSearchMCPEndpointContract(t *testing.T) {
 }
 
 func TestLandingTemplateValidatorRejectsFormatterCorruption(t *testing.T) {
-	validBase := `<!DOCTYPE html><html><head><script src="/theme.js?v={{.ThemeHash}}"></script><link rel="stylesheet" href="/styles.css?v={{.CSSHash}}"><script defer src="/app.js?v={{.AssetHash}}"></script></head><body>{{.PortalCount}}</body></html>`
+	validBase := `<!DOCTYPE html><html><head><script src="/theme.js?v={{.ThemeHash}}"></script><script src="/gtm-init.js?v={{.GTMInitHash}}"></script><script async src="https://www.googletagmanager.com/gtm.js?id=GTM-TX6GVNBJ"></script><link rel="stylesheet" href="/styles.css?v={{.CSSHash}}"><script defer src="/app.js?v={{.AssetHash}}"></script></head><body>{{.PortalCount}}</body></html>`
 	if _, err := validateLandingTemplateSource(validBase); err != nil {
 		t.Fatalf("expected valid template to pass, got %v", err)
 	}

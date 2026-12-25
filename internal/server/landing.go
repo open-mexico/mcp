@@ -17,11 +17,12 @@ import (
 	"strings"
 )
 
-//go:embed web/landing.gohtml web/landing.css web/theme.js web/landing.js web/favicon.svg web/open-mexico-logo.png web/open-mexico-og.jpeg
+//go:embed web/landing.gohtml web/landing.css web/theme.js web/gtm-init.js web/landing.js web/favicon.svg web/open-mexico-logo.png web/open-mexico-og.jpeg
 var webAssets embed.FS
 
 const (
 	defaultFallbackBaseURL = "http://localhost:8080"
+	gtmContainerID         = "GTM-TX6GVNBJ"
 	authorName             = "Arturo Ortega"
 	authorHandle           = "@macarthuror"
 	authorGitHubURL        = "https://github.com/macarthuror"
@@ -65,6 +66,7 @@ type landingViewData struct {
 	JSONLD                  template.JS
 	CSSHash                 string
 	ThemeHash               string
+	GTMInitHash             string
 	AssetHash               string
 	FaviconHash             string
 	LogoHash                string
@@ -103,6 +105,9 @@ var (
 	themeJS        []byte
 	themeJSGzip    []byte
 	themeJSHash    string
+	gtmInitJS      []byte
+	gtmInitJSGzip  []byte
+	gtmInitJSHash  string
 	landingJS      []byte
 	landingJSGzip  []byte
 	landingJSHash  string
@@ -140,6 +145,7 @@ func validateLandingTemplateSource(htmlSrc string) (*template.Template, error) {
 		ToolCount:        7,
 		CSSHash:          "000000000000",
 		ThemeHash:        "000000000000",
+		GTMInitHash:      "000000000000",
 		AssetHash:        "000000000000",
 		FaviconHash:      "000000000000",
 		LogoHash:         "000000000000",
@@ -153,6 +159,8 @@ func validateLandingTemplateSource(htmlSrc string) (*template.Template, error) {
 	for _, required := range []string{
 		`href="/styles.css?v=000000000000"`,
 		`src="/theme.js?v=000000000000"`,
+		`src="/gtm-init.js?v=000000000000"`,
+		`src="https://www.googletagmanager.com/gtm.js?id=` + gtmContainerID + `"`,
 		`src="/app.js?v=000000000000"`,
 	} {
 		if !strings.Contains(rendered, required) {
@@ -174,6 +182,10 @@ func init() {
 	themeBytes, err := webAssets.ReadFile("web/theme.js")
 	if err != nil {
 		panic(fmt.Errorf("read embedded theme.js: %w", err))
+	}
+	gtmInitBytes, err := webAssets.ReadFile("web/gtm-init.js")
+	if err != nil {
+		panic(fmt.Errorf("read embedded gtm-init.js: %w", err))
 	}
 	jsBytes, err := webAssets.ReadFile("web/landing.js")
 	if err != nil {
@@ -199,14 +211,21 @@ func init() {
 	landingTmpl = tmpl
 	landingCSS = cssBytes
 	themeJS = themeBytes
+	gtmInitJS = gtmInitBytes
 	landingJS = jsBytes
 	faviconSVG = iconBytes
 	logoPNG = logoBytes
 	ogImageJPEG = ogBytes
 
-	// Strict zero-inline CSP: all executable scripts and stylesheets are served from 'self',
-	// making the page immune to whitespace/formatter edits and reverse-proxy/CDN HTML minifiers.
-	landingCSP = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+	// Strict zero-inline CSP: all first-party executable scripts and stylesheets are served
+	// from 'self' (plus official Google Tag Manager / Google Analytics 4 origins on GET / only),
+	// keeping the page free of 'unsafe-inline', 'unsafe-eval', and fragile inline SHA-256 hashes.
+	landingCSP = "default-src 'none'; " +
+		"style-src 'self'; " +
+		"script-src 'self' https://www.googletagmanager.com https://*.googletagmanager.com; " +
+		"img-src 'self' data: https://www.googletagmanager.com https://*.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com; " +
+		"connect-src 'self' https://www.googletagmanager.com https://*.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://analytics.google.com https://*.analytics.google.com; " +
+		"font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 	cssDigest := sha256.Sum256(cssBytes)
 	landingCSSHash = hex.EncodeToString(cssDigest[:6])
@@ -215,6 +234,10 @@ func init() {
 	themeDigest := sha256.Sum256(themeBytes)
 	themeJSHash = hex.EncodeToString(themeDigest[:6])
 	themeJSGzip = mustGzip(themeBytes)
+
+	gtmInitDigest := sha256.Sum256(gtmInitBytes)
+	gtmInitJSHash = hex.EncodeToString(gtmInitDigest[:6])
+	gtmInitJSGzip = mustGzip(gtmInitBytes)
 
 	jsDigest := sha256.Sum256(jsBytes)
 	landingJSHash = hex.EncodeToString(jsDigest[:6])
@@ -716,6 +739,7 @@ func (s *Server) renderLandingAssets(baseURL string) (cachedLandingAssets, error
 		JSONLD:                  buildLandingJSONLD(baseURL, mcpEndpoint, s.version, total, officialCount, toolCount, faqs),
 		CSSHash:                 landingCSSHash,
 		ThemeHash:               themeJSHash,
+		GTMInitHash:             gtmInitJSHash,
 		AssetHash:               landingJSHash,
 		FaviconHash:             faviconHash,
 		LogoHash:                logoHash,
@@ -877,6 +901,10 @@ func (s *Server) handleLandingCSS(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleThemeJS(w http.ResponseWriter, r *http.Request) {
 	s.writePrecompressed(w, r, "text/javascript; charset=utf-8", "public, max-age=31536000, immutable", themeJS, themeJSGzip)
+}
+
+func (s *Server) handleGTMInitJS(w http.ResponseWriter, r *http.Request) {
+	s.writePrecompressed(w, r, "text/javascript; charset=utf-8", "public, max-age=31536000, immutable", gtmInitJS, gtmInitJSGzip)
 }
 
 func (s *Server) handleLandingJS(w http.ResponseWriter, r *http.Request) {

@@ -278,6 +278,8 @@ def check_http(binary: str, mock_url: str) -> None:
             "application/ld+json",
             'property="og:image"',
             'name="twitter:card" content="summary_large_image"',
+            "/gtm-init.js?v=",
+            "https://www.googletagmanager.com/gtm.js?id=GTM-TX6GVNBJ",
         ):
             assert needle in body, f"GET / missing {needle!r}"
 
@@ -287,6 +289,7 @@ def check_http(binary: str, mock_url: str) -> None:
             ("/sitemap.xml", "application/xml"),
             ("/styles.css", "text/css"),
             ("/theme.js", "text/javascript"),
+            ("/gtm-init.js", "text/javascript"),
             ("/app.js", "text/javascript"),
             ("/favicon.svg", "image/svg+xml"),
             ("/logo.png", "image/png"),
