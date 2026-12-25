@@ -162,7 +162,7 @@ El objetivo central de **`mcp-mexico`** es permitir **consultar todos los datos 
 - **Protección SSRF en todos los clientes HTTP (incluyendo AIA TLS):** tanto el cliente principal JSON/XML/form como las descargas tabulares y el recuperador de certificados intermedios TLS desactivan proxies (`Proxy: nil`), validan cada IP resuelta en `DialContext` y verifican el socket conectado en `ControlContext`, bloqueando rangos no globales IPv4/IPv6 (`0.0.0.0/8`, privadas, loopback, link-local/metadata, CGNAT, 6to4 relay `192.88.99.0/24`, NAT64, `::/96`, SIIT `::ffff:0:0:0/96`, 6to4, Teredo, ORCHID, site-local `fec0::/10`, documentación y benchmarking), rechazando `userinfo` y restringiendo puertos y tamaños (`256 KiB` texto, `2 MiB` comprimido con límites anti-*zip-bomb* en `XLSX`/`ZIP`).
 - **Redacción de credenciales y aislamiento de caché:** `client.RedactURL` y `telemetry` enmascaran automáticamente tokens embebidos en rutas (`/denue/v1/consulta/.../<token>`, `/indicadores/desarrolladores/jsonxml/.../<token>`), query params sensibles (`token`, `key`, `api_key`, `bmx-token`), encabezados (`Bmx-Token`) y secretos `POST` (`key` en Sakbé) en errores, logs `slog`, trazas JSONL y eventos Sentry, aislando las entradas de caché mediante digests SHA-256.
 - **Defensa contra Prompt Injection y exfiltración Markdown:** directiva explícita en `Instructions` que trata todo contenido externo como no confiable, sanitización completa de caracteres Unicode `Cf`/invisibles/BiDi, escape de imágenes/enlaces/HTML en `Markdown` (`EscapeMarkdownCell` / `EscapeMarkdownText`) y separadores `U+2028`/`U+2029` en `TOON`, validación SQL-safe de columnas en `DataStore`, validación de URLs (`http`/`https`) y topes estrictos de longitud y columnas (`máx. 50`).
-- **Endurecimiento HTTP DoS y CSRF/Origin:** `ReadHeaderTimeout: 10s`, deadline de lectura acotado exclusivamente a la subida del body (`ResponseController.SetReadDeadline`), `IdleTimeout: 60s`, `MaxHeaderBytes: 64 KiB`, `MaxRequestBodyBytes` (`413`), recuperación de panics segura para streams SSE, semáforo de concurrencia (`503`) antes de Sentry, rate limiting por IP con evicción LRU y bucketing IPv6 `/64`, unión segura de `X-Forwarded-For` solo desde `--trusted-proxies`, `http.CrossOriginProtection` + `--public-url` (`403 Forbidden`) y CSP estricta (`style-src 'self'; script-src 'self'` sin `'unsafe-inline'`).
+- **Endurecimiento HTTP DoS y CSRF/Origin:** `ReadHeaderTimeout: 10s`, deadline de lectura acotado exclusivamente a la subida del body (`ResponseController.SetReadDeadline`), `IdleTimeout: 60s`, `MaxHeaderBytes: 64 KiB`, `MaxRequestBodyBytes` (`413`), recuperación de panics segura para streams SSE, semáforo de concurrencia (`503`) antes de Sentry, rate limiting por IP con evicción LRU y bucketing IPv6 `/64`, unión segura de `X-Forwarded-For` solo desde `--trusted-proxies`, `http.CrossOriginProtection` + `--public-url` (`403 Forbidden`) y CSP estricta sin `'unsafe-inline'` ni `'unsafe-eval'`.
 
 #### Resiliencia, TLS AIA, caché acotada y observabilidad segura
 - **Cliente HTTP resiliente con TLS AIA chasing:** TLS 1.2+ con recuperación automática de certificados intermedios faltantes vía RFC 5280 `IssuingCertificateURL` (`internal/client/tls_aia.go`, agregados solo a `Intermediates`, nunca a `Roots`, manteniendo verificación fail-closed de SAN/SNI), *health checks* HTTP/2 (`SendPingTimeout: 15s`), timeouts escalonados por etapa, deduplicación *singleflight* en vuelo, backoff exponencial con jitter, respeto a `Retry-After` y caché LRU + TTL acotada por entradas (`500`) y memoria (`32 MiB`) sin cachear errores lógicos (`success: false`).
@@ -196,13 +196,13 @@ El objetivo central de **`mcp-mexico`** es permitir **consultar todos los datos 
 │   │   └── toon.go             # Codificador TOON sin dependencias externas
 │   ├── server/
 │   │   ├── http.go             # Router Streamable HTTP, deadline del body, protección Host/rebinding y drenado
-│   │   ├── landing.go          # Página raíz (/), /styles.css, /theme.js, /app.js, /llms.txt, /robots.txt, /sitemap.xml
+│   │   ├── landing.go          # Página raíz (/), /styles.css, /theme.js, /gtm-init.js, /app.js, /llms.txt, /robots.txt, /sitemap.xml
 │   │   ├── middleware.go       # Rate limiter LRU+IPv6/64, TrustedProxies multi-XFF, CORS/Origin, concurrencia
 │   │   ├── observability.go    # Spans Sentry de baja cardinalidad, recuperación de panics y trazas JSONL
 │   │   ├── readiness.go        # Endpoints /healthz y /readyz con caché/coalescing de 5s
 │   │   ├── server.go           # Configuración del servidor MCP, instrucciones dinámicas y hooks multi-proveedor
 │   │   ├── stdio.go            # Transporte stdio con drenado EOF y MaxLineLength acotado
-│   │   └── web/                # Assets embebidos: landing.gohtml, landing.css, theme.js, landing.js, iconos y OG
+│   │   └── web/                # Assets embebidos: landing.gohtml, landing.css, theme.js, gtm-init.js, landing.js, iconos y OG
 │   ├── telemetry/
 │   │   ├── devlog.go           # Escritor JSONL concurrente-seguro (0600 + rotación de 64 MiB)
 │   │   └── sentry.go           # Inicialización Sentry, scrubbing recursivo, fingerprinting por portal e InApp
@@ -408,7 +408,7 @@ curl http://localhost:8080/readyz    # {"name":"mcp-mexico","status":"ready","ve
 ```
 
 > [!NOTE]
-> **Rutas HTTP expuestas:** `GET /` (landing + explorador de catálogo + WebMCP + JSON-LD), `GET /styles.css`, `GET /theme.js`, `GET /app.js`, `/favicon.svg`, `/logo.png`, `/og-image.jpeg`, `GET /llms.txt` (`/llm.txt` → `301`), `/robots.txt`, `/sitemap.xml`, `POST /mcp` (Streamable HTTP stateless), `GET /healthz` y `GET /readyz`.
+> **Rutas HTTP expuestas:** `GET /` (landing + explorador de catálogo + WebMCP + JSON-LD), `GET /styles.css`, `GET /theme.js`, `GET /gtm-init.js`, `GET /app.js`, `/favicon.svg`, `/logo.png`, `/og-image.jpeg`, `GET /llms.txt` (`/llm.txt` → `301`), `/robots.txt`, `/sitemap.xml`, `POST /mcp` (Streamable HTTP stateless), `GET /healthz` y `GET /readyz`.
 >
 > **Seguridad:** No se incluye autenticación HTTP integrada; en despliegues públicos coloca el servidor detrás de un reverse proxy (Caddy, Nginx, Traefik, Cloud Run o Cloudflare) con TLS y control de acceso.
 
