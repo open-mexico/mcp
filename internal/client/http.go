@@ -52,9 +52,12 @@ const (
 	defaultDialTimeout           = 5 * time.Second
 	defaultTLSHandshakeTimeout   = 5 * time.Second
 	defaultExpectContinueTimeout = 1 * time.Second
-	http2SendPingTimeout         = 15 * time.Second
-	http2PingTimeout             = 5 * time.Second
+	defaultResponseHeaderTimeout = 10 * time.Second
+	defaultIdleConnTimeout       = 45 * time.Second
+	http2SendPingTimeout         = 5 * time.Second
+	http2PingTimeout             = 3 * time.Second
 	http2WriteByteTimeout        = 10 * time.Second
+	minHeaderRetryBudget         = 2 * time.Second
 )
 
 var (
@@ -147,11 +150,13 @@ func (e *HTTPError) Error() string {
 }
 
 type inFlightCall struct {
-	done    chan struct{}
-	body    []byte
-	err     error
-	waiters int
-	cancel  context.CancelFunc
+	done               chan struct{}
+	body               []byte
+	err                error
+	waiters            int
+	cancel             context.CancelFunc
+	hasUnboundedWaiter bool
+	maxDeadline        time.Time
 }
 
 // Client is a reusable HTTP GET client with timeouts, retries, request coalescing, and LRU+TTL caching.
@@ -244,6 +249,7 @@ func newMainHTTPClient(timeout time.Duration, allowPrivate bool, allowedLoopback
 	dialTimeout := clampDuration(defaultDialTimeout, timeout)
 	tlsTimeout := clampDuration(defaultTLSHandshakeTimeout, timeout)
 	expectContinueTimeout := clampDuration(defaultExpectContinueTimeout, timeout)
+	responseHeaderTimeout := clampDuration(defaultResponseHeaderTimeout, timeout)
 
 	baseDialer := &net.Dialer{
 		Timeout:   dialTimeout,
@@ -282,10 +288,10 @@ func newMainHTTPClient(timeout time.Duration, allowPrivate bool, allowedLoopback
 		MaxIdleConns:          128,
 		MaxIdleConnsPerHost:   16,
 		MaxConnsPerHost:       32,
-		IdleConnTimeout:       60 * time.Second,
+		IdleConnTimeout:       defaultIdleConnTimeout,
 		TLSHandshakeTimeout:   tlsTimeout,
 		ExpectContinueTimeout: expectContinueTimeout,
-		ResponseHeaderTimeout: timeout,
+		ResponseHeaderTimeout: responseHeaderTimeout,
 		DialContext:           rawDial,
 		DialTLSContext:        newTLSDialerWithAIA(rawDial, tlsTimeout, true, nil, aiaFetcher),
 	}
@@ -314,6 +320,7 @@ func newPreviewHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client
 	dialTimeout := clampDuration(defaultDialTimeout, timeout)
 	tlsTimeout := clampDuration(defaultTLSHandshakeTimeout, timeout)
 	expectContinueTimeout := clampDuration(defaultExpectContinueTimeout, timeout)
+	responseHeaderTimeout := clampDuration(defaultResponseHeaderTimeout, timeout)
 
 	dialer := &net.Dialer{
 		Timeout:   dialTimeout,
@@ -345,7 +352,7 @@ func newPreviewHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client
 		IdleConnTimeout:       30 * time.Second,
 		TLSHandshakeTimeout:   tlsTimeout,
 		ExpectContinueTimeout: expectContinueTimeout,
-		ResponseHeaderTimeout: timeout,
+		ResponseHeaderTimeout: responseHeaderTimeout,
 		DialContext:           rawDial,
 		DialTLSContext:        newTLSDialerWithAIA(rawDial, tlsTimeout, true, nil, aiaFetcher),
 	}
@@ -371,7 +378,7 @@ func clampDuration(d, limit time.Duration) time.Duration {
 
 func newHTTP2Config(timeout time.Duration) *http.HTTP2Config {
 	return &http.HTTP2Config{
-		SendPingTimeout:  http2SendPingTimeout,
+		SendPingTimeout:  clampDuration(http2SendPingTimeout, timeout),
 		PingTimeout:      clampDuration(http2PingTimeout, timeout),
 		WriteByteTimeout: clampDuration(http2WriteByteTimeout, timeout),
 	}
@@ -976,6 +983,7 @@ func (c *Client) fetchCoalescedSpec(ctx context.Context, spec requestSpec) ([]by
 	c.flightMu.Lock()
 	if call, ok := c.inFlight[key]; ok {
 		call.waiters++
+		call.recordWaiterDeadlineLocked(ctx)
 		c.flightMu.Unlock()
 		return c.waitInFlight(ctx, key, call)
 	}
@@ -986,11 +994,14 @@ func (c *Client) fetchCoalescedSpec(ctx context.Context, spec requestSpec) ([]by
 		waiters: 1,
 		cancel:  cancel,
 	}
+	call.recordWaiterDeadlineLocked(ctx)
 	c.inFlight[key] = call
 	c.flightMu.Unlock()
 
 	go func() {
-		body, err := c.fetchWithRetrySpec(fetchCtx, spec)
+		body, err := c.fetchWithRetrySpec(fetchCtx, spec, func() (time.Time, bool) {
+			return c.callEffectiveDeadline(call)
+		})
 		c.flightMu.Lock()
 		if cur, ok := c.inFlight[key]; ok && cur == call {
 			delete(c.inFlight, key)
@@ -1023,11 +1034,37 @@ func (c *Client) waitInFlight(ctx context.Context, key string, call *inFlightCal
 	}
 }
 
-func (c *Client) fetchWithRetrySpec(ctx context.Context, spec requestSpec) ([]byte, error) {
+func (call *inFlightCall) recordWaiterDeadlineLocked(ctx context.Context) {
+	if call.hasUnboundedWaiter {
+		return
+	}
+	dl, ok := ctx.Deadline()
+	if !ok {
+		call.hasUnboundedWaiter = true
+		return
+	}
+	if call.maxDeadline.IsZero() || dl.After(call.maxDeadline) {
+		call.maxDeadline = dl
+	}
+}
+
+func (c *Client) callEffectiveDeadline(call *inFlightCall) (time.Time, bool) {
+	if call == nil {
+		return time.Time{}, false
+	}
+	c.flightMu.Lock()
+	defer c.flightMu.Unlock()
+	if call.hasUnboundedWaiter || call.maxDeadline.IsZero() {
+		return time.Time{}, false
+	}
+	return call.maxDeadline, true
+}
+
+func (c *Client) fetchWithRetrySpec(ctx context.Context, spec requestSpec, deadlineFn func() (time.Time, bool)) ([]byte, error) {
 	var lastErr error
 
 	for attempt := 1; attempt <= c.maxAttempts; attempt++ {
-		body, retryable, retryAfter, err := c.doOnce(ctx, spec, attempt, true)
+		body, retryable, retryAfter, err := c.doOnceWithDeadline(ctx, spec, attempt, true, deadlineFn)
 		if err == nil {
 			return body, nil
 		}
@@ -1062,6 +1099,10 @@ func (c *Client) fetchWithRetrySpec(ctx context.Context, spec requestSpec) ([]by
 }
 
 func (c *Client) doOnce(ctx context.Context, spec requestSpec, attempt int, logUpstream bool) (body []byte, retryable bool, retryAfter time.Duration, err error) {
+	return c.doOnceWithDeadline(ctx, spec, attempt, logUpstream, ctx.Deadline)
+}
+
+func (c *Client) doOnceWithDeadline(ctx context.Context, spec requestSpec, attempt int, logUpstream bool, deadlineFn func() (time.Time, bool)) (body []byte, retryable bool, retryAfter time.Duration, err error) {
 	method := spec.method
 	if method == "" {
 		method = http.MethodGet
@@ -1147,7 +1188,8 @@ func (c *Client) doOnce(ctx context.Context, spec requestSpec, attempt int, logU
 			return nil, false, 0, fmt.Errorf("request %s: %w", safeURL, redactNetErr(doErr))
 		}
 		if isTimeoutError(doErr) {
-			return nil, false, 0, fmt.Errorf("%w: request %s: %v", ErrTimeout, safeURL, redactNetErr(doErr))
+			retryHeaderStall := attempt == 1 && !isDialOrTLSTimeout(doErr) && hasHeaderRetryBudget(ctx, deadlineFn, c.timeout, c.baseBackoff)
+			return nil, retryHeaderStall, 0, fmt.Errorf("%w: request %s: %v", ErrTimeout, safeURL, redactNetErr(doErr))
 		}
 		return nil, true, 0, fmt.Errorf("request %s: %w", safeURL, redactNetErr(doErr))
 	}
@@ -1297,6 +1339,39 @@ func isTimeoutError(err error) bool {
 	}
 	var ne net.Error
 	return errors.As(err, &ne) && ne.Timeout()
+}
+
+func isDialOrTLSTimeout(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errTLSHandshakeTimeout) {
+		return true
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "tls handshake timeout")
+}
+
+func hasHeaderRetryBudget(ctx context.Context, deadlineFn func() (time.Time, bool), clientTimeout, baseBackoff time.Duration) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if deadlineFn == nil {
+		return true
+	}
+	dl, ok := deadlineFn()
+	if !ok {
+		return true
+	}
+	minAttemptBudget := min(minHeaderRetryBudget, max(clientTimeout/2, 20*time.Millisecond))
+	return time.Until(dl) >= baseBackoff+minAttemptBudget
 }
 
 func (c *Client) computeDelay(attempt int, retryAfter time.Duration) time.Duration {

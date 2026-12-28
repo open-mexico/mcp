@@ -211,7 +211,10 @@ func parseDEROrPEMCert(data []byte) (*x509.Certificate, error) {
 	return x509.ParseCertificate(block.Bytes)
 }
 
-var errMissingTLSServerName = errors.New("tls: missing server name for certificate verification")
+var (
+	errMissingTLSServerName = errors.New("tls: missing server name for certificate verification")
+	errTLSHandshakeTimeout  = errors.New("tls: handshake timed out")
+)
 
 // newTLSDialerWithAIA returns an http.Transport DialTLSContext function that preserves
 // the exact target host (including IP literals omitted from RFC 6066 SNI), enforces a
@@ -268,6 +271,9 @@ func newTLSDialerWithAIA(
 		tlsConn := tls.Client(rawConn, tlsCfg)
 		if err := tlsConn.HandshakeContext(handshakeCtx); err != nil {
 			_ = rawConn.Close()
+			if ctx.Err() == nil && isTimeoutError(err) {
+				return nil, fmt.Errorf("%w: %w", errTLSHandshakeTimeout, err)
+			}
 			return nil, err
 		}
 		return tlsConn, nil

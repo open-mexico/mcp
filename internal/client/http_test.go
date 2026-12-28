@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -263,34 +264,156 @@ func TestClientBodyTooLargeDoesNotRetry(t *testing.T) {
 	}
 }
 
-func TestClientTimeoutDoesNotRetry(t *testing.T) {
-	var hits atomic.Int32
+func TestClientHeaderTimeoutSingleRetryAndDialTimeoutNoRetry(t *testing.T) {
+	t.Run("response header timeout retries once and recovers", func(t *testing.T) {
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if hits.Add(1) == 1 {
+				select {
+				case <-time.After(500 * time.Millisecond):
+				case <-r.Context().Done():
+				}
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"value":"recovered"}`))
+		}))
+		defer srv.Close()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		select {
-		case <-time.After(500 * time.Millisecond):
-			_, _ = w.Write([]byte(`{"ok":true}`))
-		case <-r.Context().Done():
+		c := New(Options{
+			Timeout:                  40 * time.Millisecond,
+			MaxAttempts:              3,
+			BaseBackoff:              5 * time.Millisecond,
+			AllowPrivatePreviewHosts: true,
+		})
+
+		var out samplePayload
+		if err := c.GetJSON(context.Background(), srv.URL, &out); err != nil {
+			t.Fatalf("expected recovery on second attempt after header timeout, got: %v", err)
 		}
-	}))
-	defer srv.Close()
-
-	c := New(Options{
-		Timeout:                  50 * time.Millisecond,
-		MaxAttempts:              3,
-		BaseBackoff:              5 * time.Millisecond,
-		AllowPrivatePreviewHosts: true,
+		if !out.OK || out.Value != "recovered" {
+			t.Fatalf("unexpected payload: %+v", out)
+		}
+		if hits.Load() != 2 {
+			t.Fatalf("expected 2 attempts (1 header timeout + 1 recovery), got %d", hits.Load())
+		}
 	})
 
-	var out samplePayload
-	err := c.GetJSON(context.Background(), srv.URL, &out)
-	if !errors.Is(err, ErrTimeout) {
-		t.Fatalf("expected ErrTimeout, got: %v", err)
-	}
-	if hits.Load() != 1 {
-		t.Fatalf("expected 1 attempt without retry on timeout, got %d", hits.Load())
-	}
+	t.Run("persistent response header timeout caps at 2 attempts even when MaxAttempts is 3", func(t *testing.T) {
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			select {
+			case <-time.After(500 * time.Millisecond):
+				_, _ = w.Write([]byte(`{"ok":true}`))
+			case <-r.Context().Done():
+			}
+		}))
+		defer srv.Close()
+
+		c := New(Options{
+			Timeout:                  40 * time.Millisecond,
+			MaxAttempts:              3,
+			BaseBackoff:              5 * time.Millisecond,
+			AllowPrivatePreviewHosts: true,
+		})
+
+		var out samplePayload
+		err := c.GetJSON(context.Background(), srv.URL, &out)
+		if !errors.Is(err, ErrTimeout) {
+			t.Fatalf("expected ErrTimeout, got: %v", err)
+		}
+		if hits.Load() != 2 {
+			t.Fatalf("expected at most 2 attempts (1 initial + 1 retry) on header timeout, got %d", hits.Load())
+		}
+	})
+
+	t.Run("tight caller deadline skips header timeout retry", func(t *testing.T) {
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			select {
+			case <-time.After(500 * time.Millisecond):
+			case <-r.Context().Done():
+			}
+		}))
+		defer srv.Close()
+
+		c := New(Options{
+			Timeout:                  40 * time.Millisecond,
+			MaxAttempts:              3,
+			BaseBackoff:              10 * time.Millisecond,
+			AllowPrivatePreviewHosts: true,
+		})
+
+		ctx, cancel := context.WithTimeout(context.Background(), 55*time.Millisecond)
+		defer cancel()
+
+		var out samplePayload
+		err := c.GetJSON(ctx, srv.URL, &out)
+		if err == nil {
+			t.Fatal("expected timeout error")
+		}
+		if hits.Load() != 1 {
+			t.Fatalf("expected 1 attempt when remaining context budget is insufficient, got %d", hits.Load())
+		}
+	})
+
+	t.Run("dial and TLS handshake timeouts never retry", func(t *testing.T) {
+		cases := []struct {
+			name string
+			err  error
+		}{
+			{
+				name: "tcp dial timeout",
+				err: &net.OpError{
+					Op:  "dial",
+					Net: "tcp",
+					Err: context.DeadlineExceeded,
+				},
+			},
+			{
+				name: "tls handshake timeout",
+				err:  fmt.Errorf("%w: %w", errTLSHandshakeTimeout, context.DeadlineExceeded),
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var attempts atomic.Int32
+				hc := &http.Client{
+					Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+						attempts.Add(1)
+						return nil, &url.Error{Op: "Get", URL: req.URL.String(), Err: tc.err}
+					}),
+				}
+				c := New(Options{
+					Timeout:     time.Second,
+					MaxAttempts: 3,
+					BaseBackoff: 5 * time.Millisecond,
+					HTTPClient:  hc,
+				})
+				var out samplePayload
+				err := c.GetJSON(context.Background(), "https://datos.qroo.gob.mx/api/3/action/package_search", &out)
+				if !errors.Is(err, ErrTimeout) {
+					t.Fatalf("expected ErrTimeout, got %v", err)
+				}
+				if attempts.Load() != 1 {
+					t.Fatalf("expected 1 attempt without retry for %s, got %d", tc.name, attempts.Load())
+				}
+			})
+		}
+	})
+
+	t.Run("HTTP2 ping budget completes within DefaultTimeout", func(t *testing.T) {
+		cfg := newHTTP2Config(DefaultTimeout)
+		if cfg.SendPingTimeout <= 0 || cfg.PingTimeout <= 0 {
+			t.Fatalf("expected positive HTTP/2 ping timeouts, got %+v", cfg)
+		}
+		if cfg.SendPingTimeout+cfg.PingTimeout >= DefaultTimeout {
+			t.Fatalf("SendPingTimeout (%v) + PingTimeout (%v) must be strictly less than DefaultTimeout (%v)", cfg.SendPingTimeout, cfg.PingTimeout, DefaultTimeout)
+		}
+	})
 }
 
 func TestParseRetryAfterHTTPDateFloorAndSeconds(t *testing.T) {
@@ -1168,8 +1291,8 @@ func TestHTTP2HealthCheckConfig(t *testing.T) {
 		if tc.transport.ExpectContinueTimeout != defaultExpectContinueTimeout {
 			t.Fatalf("%s ExpectContinueTimeout = %v, want %v", tc.name, tc.transport.ExpectContinueTimeout, defaultExpectContinueTimeout)
 		}
-		if tc.transport.ResponseHeaderTimeout != 15*time.Second {
-			t.Fatalf("%s ResponseHeaderTimeout = %v, want 15s", tc.name, tc.transport.ResponseHeaderTimeout)
+		if tc.transport.ResponseHeaderTimeout != defaultResponseHeaderTimeout {
+			t.Fatalf("%s ResponseHeaderTimeout = %v, want %v", tc.name, tc.transport.ResponseHeaderTimeout, defaultResponseHeaderTimeout)
 		}
 		if tc.transport.HTTP2 == nil {
 			t.Fatalf("%s transport missing HTTP2 config", tc.name)
@@ -1187,11 +1310,11 @@ func TestHTTP2HealthCheckConfig(t *testing.T) {
 
 	short := New(Options{Timeout: 500 * time.Millisecond})
 	shortTr := short.httpClient.Transport.(*http.Transport)
-	if shortTr.TLSHandshakeTimeout != 500*time.Millisecond || shortTr.ExpectContinueTimeout != 500*time.Millisecond {
-		t.Fatalf("expected stage timeouts clamped to 500ms, got tls=%v expect=%v", shortTr.TLSHandshakeTimeout, shortTr.ExpectContinueTimeout)
+	if shortTr.TLSHandshakeTimeout != 500*time.Millisecond || shortTr.ExpectContinueTimeout != 500*time.Millisecond || shortTr.ResponseHeaderTimeout != 500*time.Millisecond {
+		t.Fatalf("expected stage timeouts clamped to 500ms, got tls=%v expect=%v header=%v", shortTr.TLSHandshakeTimeout, shortTr.ExpectContinueTimeout, shortTr.ResponseHeaderTimeout)
 	}
-	if shortTr.HTTP2.PingTimeout != 500*time.Millisecond || shortTr.HTTP2.WriteByteTimeout != 500*time.Millisecond {
-		t.Fatalf("expected HTTP2 timeouts clamped to 500ms, got ping=%v write=%v", shortTr.HTTP2.PingTimeout, shortTr.HTTP2.WriteByteTimeout)
+	if shortTr.HTTP2.SendPingTimeout != 500*time.Millisecond || shortTr.HTTP2.PingTimeout != 500*time.Millisecond || shortTr.HTTP2.WriteByteTimeout != 500*time.Millisecond {
+		t.Fatalf("expected HTTP2 timeouts clamped to 500ms, got sendPing=%v ping=%v write=%v", shortTr.HTTP2.SendPingTimeout, shortTr.HTTP2.PingTimeout, shortTr.HTTP2.WriteByteTimeout)
 	}
 }
 
