@@ -90,10 +90,12 @@ var (
 
 // CKANOptions configures multi-portal CKAN/DKAN provider behavior.
 type CKANOptions struct {
-	DefaultFormat        format.Format
-	FederatedTimeout     time.Duration
-	FederatedConcurrency int
-	Logger               *slog.Logger
+	DefaultFormat          format.Format
+	FederatedTimeout       time.Duration
+	FederatedConcurrency   int
+	PortalFailureThreshold int
+	PortalCooldown         time.Duration
+	Logger                 *slog.Logger
 }
 
 // DataMXProvider exposes federated open-data tools across verified Mexican CKAN v3 and DKAN portals.
@@ -105,6 +107,7 @@ type DataMXProvider struct {
 	defaultFormat        format.Format
 	federatedTimeout     time.Duration
 	federatedConcurrency int
+	breaker              *portalCircuitBreaker
 	logger               *slog.Logger
 
 	ckan       *ckanAdapter
@@ -190,6 +193,7 @@ func NewCKANProvider(httpClient *client.Client, portals []CKANPortal, opts CKANO
 		defaultFormat:        defaultFmt,
 		federatedTimeout:     fedTimeout,
 		federatedConcurrency: fedConcurrency,
+		breaker:              newPortalCircuitBreaker(opts.PortalFailureThreshold, opts.PortalCooldown),
 		logger:               logger,
 	}
 	prov.ckan = &ckanAdapter{p: prov}
@@ -820,6 +824,7 @@ func (p *DataMXProvider) searchPortal(ctx context.Context, portal CKANPortal, pa
 func (p *DataMXProvider) searchSinglePortal(ctx context.Context, portal CKANPortal, params searchParams, outFmt format.Format) *mcp.CallToolResult {
 	total, summaries, facets, err := p.searchPortal(ctx, portal, params)
 	if err != nil {
+		p.breaker.RecordFailure(ctx, portal.ID, err)
 		var apiErr *portalAPIError
 		if errors.As(err, &apiErr) {
 			return toolError(fmt.Sprintf("la API de %s respondió con error: %s", portal.ID, apiErr.message))
@@ -828,6 +833,7 @@ func (p *DataMXProvider) searchSinglePortal(ctx context.Context, portal CKANPort
 		p.logger.Error("portal search failed", "portal", portal.ID, "platform", portal.platform(), "error", err)
 		return toolError(formatHTTPError("buscar conjuntos de datos en "+portal.ID, err))
 	}
+	p.breaker.RecordSuccess(portal.ID)
 
 	shown := len(summaries)
 	hasMore := params.Start+shown < total
@@ -911,10 +917,23 @@ func (p *DataMXProvider) searchFederated(
 				done := completed.Add(1)
 				notifyToolProgress(fedCtx, req, float64(done), totalPortals, fmt.Sprintf("Consultado portal %s (%d/%d)", pt.ID, done, len(portals)))
 			}()
+			allowed, isProbe := p.breaker.AllowFederated(pt.ID)
+			if !allowed {
+				outcomes[idx] = portalSearchOutcome{
+					portal:      pt,
+					portalStart: ptStart,
+					errMsg:      formatHTTPError("buscar en "+pt.ID, errPortalCooldown),
+					rawErr:      fmt.Errorf("%s: %w", pt.ID, errPortalCooldown),
+				}
+				return
+			}
 			select {
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
 			case <-fedCtx.Done():
+				if isProbe {
+					p.breaker.ReleaseProbe(pt.ID)
+				}
 				outcomes[idx] = portalSearchOutcome{
 					portal:      pt,
 					portalStart: ptStart,
@@ -930,6 +949,7 @@ func (p *DataMXProvider) searchFederated(
 
 			total, summaries, facets, err := p.searchPortal(fedCtx, pt, ptParams)
 			if err != nil {
+				p.breaker.RecordFailure(ctx, pt.ID, err)
 				var apiErr *portalAPIError
 				if errors.As(err, &apiErr) {
 					outcomes[idx] = portalSearchOutcome{
@@ -949,6 +969,7 @@ func (p *DataMXProvider) searchFederated(
 				}
 				return
 			}
+			p.breaker.RecordSuccess(pt.ID)
 			outcomes[idx] = portalSearchOutcome{
 				portal:      pt,
 				portalStart: ptStart,
@@ -1278,6 +1299,7 @@ func resolveAcrossPortals[T any](
 	portals []CKANPortal,
 	timeout time.Duration,
 	concurrency int,
+	breaker *portalCircuitBreaker,
 	fetch func(ctx context.Context, portal CKANPortal) (value T, notFound bool, err error),
 ) portalResolveResult[T] {
 	fedCtx, cancelTimeout := context.WithTimeout(ctx, timeout)
@@ -1299,23 +1321,36 @@ func resolveAcrossPortals[T any](
 		wg.Add(1)
 		go func(idx int, pt CKANPortal) {
 			defer wg.Done()
+			allowed, isProbe := breaker.AllowFederated(pt.ID)
+			if !allowed {
+				outcomes[idx] = portalResolveOutcome{err: errPortalCooldown}
+				return
+			}
 			select {
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
 			case <-resolveCtx.Done():
+				if isProbe {
+					breaker.ReleaseProbe(pt.ID)
+				}
 				outcomes[idx] = portalResolveOutcome{err: resolveCtx.Err()}
 				return
 			}
 
 			val, notFound, err := fetch(resolveCtx, pt)
-			if err == nil && !notFound {
-				winOnce.Do(func() {
-					found = true
-					winnerPortal = pt
-					winnerVal = val
-					cancelFound()
-				})
-				return
+			if err == nil {
+				breaker.RecordSuccess(pt.ID)
+				if !notFound {
+					winOnce.Do(func() {
+						found = true
+						winnerPortal = pt
+						winnerVal = val
+						cancelFound()
+					})
+					return
+				}
+			} else {
+				breaker.RecordFailure(ctx, pt.ID, err)
 			}
 			outcomes[idx] = portalResolveOutcome{notFound: notFound, err: err}
 		}(i, portal)
@@ -1378,6 +1413,7 @@ func (p *DataMXProvider) handleGetDataset(ctx context.Context, args GetDatasetIn
 		}
 		pkg, notFound, fetchErr := p.fetchDatasetFromPortal(ctx, targetPortal, id)
 		if fetchErr != nil {
+			p.breaker.RecordFailure(ctx, targetPortal.ID, fetchErr)
 			var apiErr *portalAPIError
 			if errors.As(fetchErr, &apiErr) {
 				return toolError(fmt.Sprintf("la API de %s respondió con error: %s", targetPortal.ID, apiErr.message))
@@ -1386,6 +1422,7 @@ func (p *DataMXProvider) handleGetDataset(ctx context.Context, args GetDatasetIn
 			p.logger.Error("package_show failed", "portal", targetPortal.ID, "platform", targetPortal.platform(), "url", client.RedactURL(datasetErrorEndpoint(targetPortal)), "error", fetchErr)
 			return toolError(formatHTTPError("obtener conjunto de datos en "+targetPortal.ID, fetchErr))
 		}
+		p.breaker.RecordSuccess(targetPortal.ID)
 		if notFound {
 			return toolError(fmt.Sprintf("no se encontró el conjunto de datos %q en %s", id, targetPortal.ID))
 		}
@@ -1397,7 +1434,7 @@ func (p *DataMXProvider) handleGetDataset(ctx context.Context, args GetDatasetIn
 		return structuredTextResult(rendered, out)
 	}
 
-	resolved := resolveAcrossPortals(ctx, p.portals, p.federatedTimeout, p.federatedConcurrency, func(rCtx context.Context, pt CKANPortal) (ckanPackage, bool, error) {
+	resolved := resolveAcrossPortals(ctx, p.portals, p.federatedTimeout, p.federatedConcurrency, p.breaker, func(rCtx context.Context, pt CKANPortal) (ckanPackage, bool, error) {
 		return p.fetchDatasetFromPortal(rCtx, pt, id)
 	})
 	if !resolved.found {
@@ -1683,7 +1720,7 @@ func (p *DataMXProvider) detailPackage(portal CKANPortal, pkg ckanPackage, maxRe
 			Formato:         normFmt,
 			DatastoreActivo: r.DatastoreActive,
 			Descripcion:     truncateText(cleanWhitespace(sanitizeUntrustedText(stripHTMLTags(r.Description), false)), maxResourceDescRunes),
-			URL:             sanitizeExternalURL(r.URL),
+			URL:             normalizeResourceURL(r.URL),
 			Tamano:          sanitizeUntrustedText(rawSize, false),
 			TamanoLegible:   formatHumanSize(rawSize),
 			Actualizado:     shortDate(firstNonEmpty(r.LastModified, r.MetadataModified)),

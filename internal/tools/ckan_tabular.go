@@ -10,12 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/open-mexico/mcp-mexico/internal/client"
 	"github.com/open-mexico/mcp-mexico/internal/telemetry"
@@ -75,17 +75,34 @@ func (p *DataMXProvider) fetchAndParseTabularFile(
 		maxFetchBytes = previewArchiveMaxBytes
 	}
 
-	data, truncated, contentType, err := p.httpClient.FetchPrefix(ctx, res.URL, maxFetchBytes)
+	targetURL := normalizeResourceURL(res.URL)
+	if targetURL == "" {
+		targetURL = res.URL
+	}
+
+	data, truncated, contentType, err := p.httpClient.FetchPrefix(ctx, targetURL, maxFetchBytes)
+	if err != nil {
+		if httpsURL := upgradeHTTPOnConnRefused(targetURL, err); httpsURL != "" {
+			if upData, upTrunc, upCT, upErr := p.httpClient.FetchPrefix(ctx, httpsURL, maxFetchBytes); upErr == nil {
+				targetURL = httpsURL
+				data, truncated, contentType, err = upData, upTrunc, upCT, nil
+			}
+		}
+	}
 	if err != nil {
 		if dumpURL := ckanDatastoreDumpFallbackURL(portal, res, err); dumpURL != "" {
 			if dumpData, dumpTrunc, dumpCT, dumpErr := p.httpClient.FetchPrefix(ctx, dumpURL, previewMaxBytes); dumpErr == nil && !isIncompatibleBinaryContentType(dumpCT) {
-				p.logger.Info("direct resource blocked; recovered via ckan datastore dump", "portal", portal.ID, "resource_id", res.ID)
+				p.logger.Info("direct resource unavailable; recovered via ckan datastore dump", "portal", portal.ID, "resource_id", res.ID)
 				return parseCSVBytes(dumpData, "CSV", dumpTrunc, maxScanRows)
 			}
 		}
-		telemetry.CapturePortalUpstreamError(ctx, "preview."+strings.ToLower(normFmt), portal.ID, err)
-		p.logger.Error("direct tabular fetch failed", "portal", portal.ID, "resource_id", res.ID, "format", normFmt, "url", client.RedactURL(res.URL), "error", err)
-		return tabularFileData{}, formatHTTPError("leer el recurso "+normFmt, err)
+		if isPortalAffiliatedResourceURL(portal, targetURL) {
+			telemetry.CapturePortalUpstreamError(ctx, "preview."+strings.ToLower(normFmt), portal.ID, err)
+			p.logger.Error("direct tabular fetch failed", "portal", portal.ID, "resource_id", res.ID, "format", normFmt, "url", client.RedactURL(targetURL), "error", err)
+			return tabularFileData{}, formatHTTPError("leer el recurso "+normFmt, err)
+		}
+		p.logger.Warn("external third-party resource fetch failed", "portal", portal.ID, "resource_id", res.ID, "format", normFmt, "url", client.RedactURL(targetURL), "error", err)
+		return tabularFileData{}, formatExternalResourceError(portal.ID, targetURL, normFmt, err)
 	}
 
 	if !isArchive && isIncompatibleBinaryContentType(contentType) {
@@ -99,22 +116,22 @@ func (p *DataMXProvider) fetchAndParseTabularFile(
 	case "CSV", "TSV", "TXT":
 		return parseCSVBytes(data, normFmt, truncated, maxScanRows)
 	case "JSON", "GEOJSON":
-		return parseJSONBytes(data, normFmt, res.URL, truncated, maxScanRows)
+		return parseJSONBytes(data, normFmt, targetURL, truncated, maxScanRows)
 	case "XLSX":
 		if truncated {
-			return tabularFileData{}, fmt.Sprintf("el archivo XLSX supera el límite de lectura directa (2 MB); descárgalo en: %s", res.URL)
+			return tabularFileData{}, fmt.Sprintf("el archivo XLSX supera el límite de lectura directa (2 MB); descárgalo en: %s", targetURL)
 		}
 		return parseXLSXBytes(data, maxScanRows)
 	case "ZIP":
 		if truncated {
-			return tabularFileData{}, fmt.Sprintf("el archivo ZIP supera el límite de lectura directa (2 MB); descárgalo en: %s", res.URL)
+			return tabularFileData{}, fmt.Sprintf("el archivo ZIP supera el límite de lectura directa (2 MB); descárgalo en: %s", targetURL)
 		}
-		return parseZIPBytes(data, res.URL, maxScanRows)
+		return parseZIPBytes(data, targetURL, maxScanRows)
 	default:
 		if normFmt == "" {
 			normFmt = "desconocido"
 		}
-		return tabularFileData{}, fmt.Sprintf("el recurso (formato %s) no tiene DataStore activo ni soporta lectura tabular directa; descárgalo en: %s", normFmt, res.URL)
+		return tabularFileData{}, fmt.Sprintf("el recurso (formato %s) no tiene DataStore activo ni soporta lectura tabular directa; descárgalo en: %s", normFmt, targetURL)
 	}
 }
 
@@ -133,11 +150,7 @@ func ckanDatastoreDumpFallbackURL(portal CKANPortal, res ckanResource, fetchErr 
 	if portal.platform() != PlatformCKAN || !res.DatastoreActive || strings.TrimSpace(res.ID) == "" {
 		return ""
 	}
-	var httpErr *client.HTTPError
-	if !errors.As(fetchErr, &httpErr) {
-		return ""
-	}
-	if httpErr.StatusCode != http.StatusForbidden && httpErr.StatusCode != http.StatusNotFound {
+	if fetchErr == nil || errors.Is(fetchErr, context.Canceled) || errors.Is(fetchErr, client.ErrUnsafeURL) {
 		return ""
 	}
 	base := strings.TrimRight(strings.TrimSpace(portal.BaseURL), "/")
@@ -145,6 +158,71 @@ func ckanDatastoreDumpFallbackURL(portal CKANPortal, res ckanResource, fetchErr 
 		return ""
 	}
 	return sanitizeExternalURL(base + "/datastore/dump/" + url.PathEscape(strings.TrimSpace(res.ID)))
+}
+
+func upgradeHTTPOnConnRefused(rawURL string, fetchErr error) string {
+	if !errors.Is(fetchErr, syscall.ECONNREFUSED) {
+		return ""
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || !strings.EqualFold(u.Scheme, "http") {
+		return ""
+	}
+	if port := u.Port(); port != "" && port != "80" {
+		return ""
+	}
+	u.Scheme = "https"
+	u.Host = u.Hostname()
+	return sanitizeExternalURL(u.String())
+}
+
+// isPortalAffiliatedResourceURL reports whether resourceURL is hosted on the portal's own
+// domain/subdomain or a known first-party storage host for that portal (as opposed to an
+// unaffiliated third-party external URL embedded inside historical dataset metadata).
+func isPortalAffiliatedResourceURL(portal CKANPortal, resourceURL string) bool {
+	portalHost := canonicalHost(portal.BaseURL)
+	resHost := canonicalHost(resourceURL)
+	if portalHost == "" || resHost == "" {
+		return true
+	}
+	if resHost == portalHost || strings.HasSuffix(resHost, "."+portalHost) || strings.HasSuffix(portalHost, "."+resHost) {
+		return true
+	}
+	if portal.ID == "datos_gob_mx" && (resHost == "atdt.gob.mx" || strings.HasSuffix(resHost, ".atdt.gob.mx")) {
+		return true
+	}
+	if portal.platform() == PlatformArcGISHub && (resHost == "arcgis.com" || strings.HasSuffix(resHost, ".arcgis.com")) {
+		return true
+	}
+	if portal.ID == "monterrey_ide" && (resHost == "monterrey.gob.mx" || strings.HasSuffix(resHost, ".monterrey.gob.mx")) {
+		return true
+	}
+	return false
+}
+
+func canonicalHost(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	return strings.TrimPrefix(host, "www.")
+}
+
+func formatExternalResourceError(portalID, targetURL, normFmt string, err error) string {
+	if errors.Is(err, client.ErrUnsafeURL) || errors.Is(err, context.Canceled) {
+		return formatHTTPError("leer el recurso "+normFmt, err)
+	}
+	u, parseErr := url.Parse(strings.TrimSpace(targetURL))
+	var host string
+	if parseErr == nil {
+		host = sanitizeUntrustedText(strings.ToLower(strings.TrimSpace(u.Hostname())), false)
+	}
+	if host == "" {
+		return formatHTTPError("leer el recurso "+normFmt, err)
+	}
+	base := formatHTTPError(fmt.Sprintf("leer el recurso %s desde el servidor externo %s", normFmt, host), err)
+	return fmt.Sprintf("%s (el portal %s está activo, pero el enlace externo publicado en el conjunto de datos no responde)", base, portalID)
 }
 
 func parseCSVBytes(data []byte, normFmt string, truncated bool, maxScanRows int) (tabularFileData, string) {

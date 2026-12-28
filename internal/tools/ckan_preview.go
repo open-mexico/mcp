@@ -84,6 +84,7 @@ func (p *DataMXProvider) resolveResourceMetadata(ctx context.Context, rawResID, 
 		}
 		fetched, notFound, fetchErr := p.fetchResourceFromPortal(ctx, targetPortal, resID)
 		if fetchErr != nil {
+			p.breaker.RecordFailure(ctx, targetPortal.ID, fetchErr)
 			var apiErr *portalAPIError
 			if errors.As(fetchErr, &apiErr) {
 				return CKANPortal{}, ckanResource{}, fmt.Sprintf("la API de %s respondió con error: %s", targetPortal.ID, apiErr.message)
@@ -92,14 +93,15 @@ func (p *DataMXProvider) resolveResourceMetadata(ctx context.Context, rawResID, 
 			p.logger.Error("resource_show failed", "portal", targetPortal.ID, "platform", targetPortal.platform(), "url", client.RedactURL(resourceErrorEndpoint(targetPortal)), "error", fetchErr)
 			return CKANPortal{}, ckanResource{}, formatHTTPError("consultar metadatos del recurso en "+targetPortal.ID, fetchErr)
 		}
+		p.breaker.RecordSuccess(targetPortal.ID)
 		if notFound {
 			return CKANPortal{}, ckanResource{}, fmt.Sprintf("no se encontró el recurso %q en %s", resID, targetPortal.ID)
 		}
-		fetched.URL = sanitizeExternalURL(fetched.URL)
+		fetched.URL = normalizeResourceURL(fetched.URL)
 		return targetPortal, fetched, ""
 	}
 
-	resolved := resolveAcrossPortals(ctx, p.portals, p.federatedTimeout, p.federatedConcurrency, func(rCtx context.Context, pt CKANPortal) (ckanResource, bool, error) {
+	resolved := resolveAcrossPortals(ctx, p.portals, p.federatedTimeout, p.federatedConcurrency, p.breaker, func(rCtx context.Context, pt CKANPortal) (ckanResource, bool, error) {
 		return p.fetchResourceFromPortal(rCtx, pt, resID)
 	})
 	if !resolved.found {
@@ -116,7 +118,7 @@ func (p *DataMXProvider) resolveResourceMetadata(ctx context.Context, rawResID, 
 		return CKANPortal{}, ckanResource{}, msg
 	}
 	res := resolved.value
-	res.URL = sanitizeExternalURL(res.URL)
+	res.URL = normalizeResourceURL(res.URL)
 	return resolved.portal, res, ""
 }
 

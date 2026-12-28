@@ -156,6 +156,7 @@ func (p *DataMXProvider) handleListOrganizations(ctx context.Context, args ListO
 
 	orgs, fetchErr := p.adapterFor(targetPortal).ListOrganizations(ctx, targetPortal)
 	if fetchErr != nil {
+		p.breaker.RecordFailure(ctx, targetPortal.ID, fetchErr)
 		var apiErr *portalAPIError
 		if errors.As(fetchErr, &apiErr) {
 			return toolError(fmt.Sprintf("la API de %s respondió con error: %s", targetPortal.ID, apiErr.message))
@@ -164,6 +165,7 @@ func (p *DataMXProvider) handleListOrganizations(ctx context.Context, args ListO
 		p.logger.Error("organization_list failed", "portal", targetPortal.ID, "platform", targetPortal.platform(), "error", fetchErr)
 		return toolError(formatHTTPError("listar organizaciones en "+targetPortal.ID, fetchErr))
 	}
+	p.breaker.RecordSuccess(targetPortal.ID)
 
 	if search != "" {
 		needle := foldSearchText(search)

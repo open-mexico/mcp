@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strconv"
 	"strings"
 
@@ -15,6 +16,7 @@ import (
 
 	"github.com/open-mexico/mcp-mexico/internal/client"
 	"github.com/open-mexico/mcp-mexico/internal/format"
+	"github.com/open-mexico/mcp-mexico/internal/telemetry"
 )
 
 func readOnlyOpenWorldAnnotations(title string) *mcp.ToolAnnotations {
@@ -70,6 +72,7 @@ func registerTool[In, Out any](s *mcp.Server, tool *mcp.Tool, fn func(context.Co
 				return toolError("los argumentos deben ser un único objeto JSON válido"), nil
 			}
 		}
+		ctx = telemetry.WithMCPTool(ctx, tool.Name)
 		return fn(ctx, req, args), nil
 	})
 	return nil
@@ -139,12 +142,17 @@ func floatPtr(v float64) *float64 { return &v }
 func intPtr(v int) *int           { return &v }
 
 func formatHTTPError(action string, err error) string {
-	var httpErr *client.HTTPError
+	var (
+		httpErr *client.HTTPError
+		dnsErr  *net.DNSError
+	)
 	switch {
 	case errors.As(err, &httpErr):
 		return fmt.Sprintf("error HTTP %d al %s", httpErr.StatusCode, action)
 	case errors.Is(err, context.Canceled):
 		return fmt.Sprintf("la solicitud fue cancelada al %s", action)
+	case errors.Is(err, errPortalCooldown):
+		return fmt.Sprintf("%s al %s", portalCooldownErrMsg, action)
 	case errors.Is(err, client.ErrTimeout), errors.Is(err, context.DeadlineExceeded):
 		return fmt.Sprintf("se agotó el tiempo de espera al %s", action)
 	case errors.Is(err, client.ErrBodyTooLarge):
@@ -155,6 +163,8 @@ func formatHTTPError(action string, err error) string {
 		return fmt.Sprintf("la URL del recurso no está permitida por seguridad al %s", action)
 	case client.IsTLSCertError(err):
 		return fmt.Sprintf("el servidor presentó un certificado TLS inválido o incompleto al %s (no se omite la verificación TLS por seguridad)", action)
+	case errors.As(err, &dnsErr) && dnsErr.IsNotFound:
+		return fmt.Sprintf("el dominio del servidor no existe o dejó de resolver en DNS al %s", action)
 	default:
 		return fmt.Sprintf("no fue posible conectar con el servicio al %s", action)
 	}

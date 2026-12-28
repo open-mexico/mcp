@@ -214,10 +214,12 @@ func (p *DataMXProvider) handleReadDatasetTemplate(ctx context.Context, req *mcp
 
 	pkg, notFound, fetchErr := p.fetchDatasetFromPortal(ctx, portal, datasetID)
 	if fetchErr != nil {
+		p.breaker.RecordFailure(ctx, portal.ID, fetchErr)
 		telemetry.CapturePortalUpstreamError(ctx, portal.platform()+".resource_package_show", portal.ID, fetchErr)
 		p.logger.Error("resource dataset fetch failed", "portal", portal.ID, "platform", portal.platform(), "url", client.RedactURL(datasetErrorEndpoint(portal)), "error", fetchErr)
 		return nil, errors.New(formatHTTPError("obtener conjunto de datos en "+portal.ID, fetchErr))
 	}
+	p.breaker.RecordSuccess(portal.ID)
 	if notFound {
 		return nil, mcp.ResourceNotFoundError(rawURI)
 	}

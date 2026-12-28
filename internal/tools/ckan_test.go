@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/open-mexico/mcp-mexico/internal/client"
 	"github.com/open-mexico/mcp-mexico/internal/format"
+	"github.com/open-mexico/mcp-mexico/internal/telemetry"
 )
 
 func intRef(v int) *int { return &v }
@@ -850,6 +852,7 @@ func (m *mockSentryTransport) count() int {
 
 func initTestSentry(t *testing.T) *mockSentryTransport {
 	t.Helper()
+	telemetry.ResetAlertDeduper()
 	tr := &mockSentryTransport{}
 	if err := sentry.Init(sentry.ClientOptions{
 		Dsn:       "http://public@example.com/1",
@@ -858,6 +861,7 @@ func initTestSentry(t *testing.T) *mockSentryTransport {
 		t.Fatalf("sentry.Init failed: %v", err)
 	}
 	t.Cleanup(func() {
+		telemetry.ResetAlertDeduper()
 		_ = sentry.Init(sentry.ClientOptions{})
 	})
 	return tr
@@ -1712,4 +1716,234 @@ func TestFormatHTTPError_TLSCertError(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNormalizeResourceURL_RewritesBetaINEGI(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "http www.beta.inegi.org.mx rewritten to https www.inegi.org.mx",
+			in:   "http://www.beta.inegi.org.mx/contenidos/proyectos/registros/economicas/finanzas/datosabiertos/efipem_municipal_csv.zip",
+			want: "https://www.inegi.org.mx/contenidos/proyectos/registros/economicas/finanzas/datosabiertos/efipem_municipal_csv.zip",
+		},
+		{
+			name: "bare beta.inegi.org.mx with query preserved",
+			in:   "http://beta.inegi.org.mx/contenidos/datos.csv?v=1",
+			want: "https://www.inegi.org.mx/contenidos/datos.csv?v=1",
+		},
+		{
+			name: "standard URL untouched",
+			in:   "https://datamx.io/dataset/1/archivo.csv",
+			want: "https://datamx.io/dataset/1/archivo.csv",
+		},
+		{
+			name: "invalid scheme rejected",
+			in:   "ftp://www.beta.inegi.org.mx/efipem.zip",
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := normalizeResourceURL(tc.in); got != tc.want {
+				t.Fatalf("normalizeResourceURL(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPortalCircuitBreaker_FederatedFastSkipAndSelfHealing(t *testing.T) {
+	var okHits, flakyHits atomic.Int32
+	var flakyHealthy atomic.Bool
+
+	okSrv := newTestMultiServer(t, func(w http.ResponseWriter, r *http.Request) {
+		okHits.Add(1)
+		switch {
+		case strings.Contains(r.URL.Path, "package_search"):
+			_, _ = w.Write([]byte(`{"success":true,"result":{"count":1,"results":[{"id":"ds-ok","name":"ds-ok","title":"OK Dataset","resources":[]}]}}`))
+		case strings.Contains(r.URL.Path, "package_show"):
+			_, _ = w.Write([]byte(`{"success":true,"result":{"id":"ds-ok","name":"ds-ok","title":"OK Dataset","resources":[]}}`))
+		}
+	})
+	flakySrv := newTestMultiServer(t, func(w http.ResponseWriter, r *http.Request) {
+		flakyHits.Add(1)
+		if !flakyHealthy.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte("upstream down"))
+			return
+		}
+		_, _ = w.Write([]byte(`{"success":true,"result":{"count":2,"results":[{"id":"ds-qroo","name":"ds-qroo","title":"QRoo Dataset","resources":[]}]}}`))
+	})
+
+	portals := []CKANPortal{
+		{ID: "datamx", Nombre: "Datamx", BaseURL: okSrv.URL},
+		{ID: "qroo", Nombre: "Quintana Roo", BaseURL: flakySrv.URL},
+	}
+	hc := client.New(client.Options{
+		Timeout:                  time.Second,
+		MaxAttempts:              1,
+		CacheDisabled:            true,
+		AllowPrivatePreviewHosts: true,
+	})
+	provider := NewCKANProvider(hc, portals, CKANOptions{
+		DefaultFormat:          format.FormatJSON,
+		FederatedTimeout:       2 * time.Second,
+		PortalFailureThreshold: 2,
+		PortalCooldown:         time.Minute,
+	})
+
+	now := time.Date(2026, 12, 28, 17, 0, 0, 0, time.UTC)
+	provider.breaker.mu.Lock()
+	provider.breaker.now = func() time.Time { return now }
+	provider.breaker.mu.Unlock()
+
+	// 1. Winner cancellation in resolveAcrossPortals must NOT count as a portal outage.
+	getRes := provider.handleGetDataset(context.Background(), GetDatasetInput{ID: "ds-ok"})
+	if getRes.IsError {
+		t.Fatalf("expected handleGetDataset to succeed on datamx, got: %s", firstText(t, getRes))
+	}
+
+	// 2. Two consecutive 502 failures on qroo trip its circuit breaker into 60s cooldown.
+	for i := range 2 {
+		res := provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{Consulta: "salud"})
+		if res.IsError {
+			t.Fatalf("call %d: expected federated partial success, got: %s", i+1, firstText(t, res))
+		}
+	}
+	hitsBeforeCooldown := flakyHits.Load()
+	if hitsBeforeCooldown != 2 {
+		t.Fatalf("expected 2 upstream hits to trip breaker, got %d", hitsBeforeCooldown)
+	}
+
+	// 3. Third federated search while in cooldown must fast-skip qroo with 0 new upstream hits.
+	res3 := provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{Consulta: "salud"})
+	if res3.IsError {
+		t.Fatalf("call 3: expected federated partial success during cooldown, got: %s", firstText(t, res3))
+	}
+	if flakyHits.Load() != hitsBeforeCooldown {
+		t.Fatalf("expected qroo to be fast-skipped during cooldown (hits=%d, want %d)", flakyHits.Load(), hitsBeforeCooldown)
+	}
+	var out3 SearchDatasetsOutput
+	if err := json.Unmarshal([]byte(firstText(t, res3)), &out3); err != nil {
+		t.Fatalf("unmarshal call 3: %v", err)
+	}
+	if out3.PortalesExitosos != 1 || len(out3.ErroresPortales) != 1 || out3.ErroresPortales[0].Portal != "qroo" {
+		t.Fatalf("expected qroo cooldown reported in errores_portales, got: %+v", out3)
+	}
+
+	// 4. After cooldown expires and qroo recovers, half-open probe succeeds and closes the circuit.
+	flakyHealthy.Store(true)
+	provider.breaker.mu.Lock()
+	now = now.Add(61 * time.Second)
+	provider.breaker.mu.Unlock()
+
+	res4 := provider.handleSearchDatasets(context.Background(), SearchDatasetsInput{Consulta: "salud"})
+	if res4.IsError {
+		t.Fatalf("call 4: expected self-healed federated search, got: %s", firstText(t, res4))
+	}
+	var out4 SearchDatasetsOutput
+	if err := json.Unmarshal([]byte(firstText(t, res4)), &out4); err != nil {
+		t.Fatalf("unmarshal call 4: %v", err)
+	}
+	if out4.PortalesExitosos != 2 || len(out4.ErroresPortales) != 0 {
+		t.Fatalf("expected both portals healthy after half-open recovery, got: %+v", out4)
+	}
+}
+
+func TestFetchAndParseTabularFile_ThirdPartyLinkRotVsAffiliatedAndDumpFallback(t *testing.T) {
+	t.Run("isPortalAffiliatedResourceURL classification", func(t *testing.T) {
+		datamx := CKANPortal{ID: "datamx", BaseURL: "https://datamx.io"}
+		datosGob := CKANPortal{ID: "datos_gob_mx", BaseURL: "https://www.datos.gob.mx"}
+
+		if !isPortalAffiliatedResourceURL(datamx, "https://storage.datamx.io/file.csv") {
+			t.Fatal("expected storage.datamx.io to be affiliated with datamx")
+		}
+		if isPortalAffiliatedResourceURL(datamx, "http://www.conapo.gob.mx/work/marginacion.csv") {
+			t.Fatal("expected www.conapo.gob.mx to be unaffiliated with datamx")
+		}
+		if !isPortalAffiliatedResourceURL(datosGob, "https://repodatos.atdt.gob.mx/s_salud/datos.csv") {
+			t.Fatal("expected repodatos.atdt.gob.mx to be affiliated with datos_gob_mx")
+		}
+		if isPortalAffiliatedResourceURL(datosGob, "http://www.conapo.gob.mx/work/marginacion.csv") {
+			t.Fatal("expected www.conapo.gob.mx to be unaffiliated with datos_gob_mx")
+		}
+	})
+
+	t.Run("formatHTTPError DNS NXDOMAIN diagnostic", func(t *testing.T) {
+		dnsErr := &net.DNSError{Err: "no such host", Name: "legacy.invalid", IsNotFound: true}
+		msg := formatHTTPError("leer el recurso ZIP", fmt.Errorf("preview: %w", dnsErr))
+		if !strings.Contains(msg, "DNS") {
+			t.Fatalf("expected DNS diagnostic in Spanish message, got %q", msg)
+		}
+	})
+
+	t.Run("unaffiliated third-party link rot suppresses Sentry and names external host", func(t *testing.T) {
+		tr := initTestSentry(t)
+
+		// Portal runs on 127.0.0.1 while resource points to "localhost" (different hostname string -> unaffiliated) returning 502.
+		var portalURL string
+		srv := newTestMultiServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "resource_show") {
+				u, _ := url.Parse(portalURL)
+				extURL := "http://localhost:" + u.Port() + "/broken.csv"
+				_, _ = fmt.Fprintf(w, `{"success":true,"result":{"id":"res-ext","name":"Marginacion","format":"CSV","datastore_active":false,"url":%q}}`, extURL)
+				return
+			}
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte("bad gateway"))
+		})
+		portalURL = srv.URL
+
+		hc := client.New(client.Options{Timeout: time.Second, MaxAttempts: 1, AllowPrivatePreviewHosts: true})
+		provider := NewCKANProvider(hc, []CKANPortal{{ID: "datamx", Nombre: "Datamx", BaseURL: portalURL}}, CKANOptions{DefaultFormat: format.FormatTOON})
+
+		res := provider.handlePreviewResource(context.Background(), PreviewResourceInput{RecursoID: "res-ext"})
+		if !res.IsError {
+			t.Fatalf("expected tool error on broken external CSV, got: %s", firstText(t, res))
+		}
+		errText := firstText(t, res)
+		if !strings.Contains(errText, "servidor externo localhost") || !strings.Contains(errText, "portal datamx está activo") {
+			t.Fatalf("expected external host attribution in Spanish error, got %q", errText)
+		}
+		if tr.count() != 0 {
+			t.Fatalf("expected 0 Sentry events for unaffiliated third-party link rot, got %d", tr.count())
+		}
+	})
+
+	t.Run("CKAN datastore dump fallback recovers on 502 when datastore_active is true", func(t *testing.T) {
+		tr := initTestSentry(t)
+		var portalURL string
+		srv := newTestMultiServer(t, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.Contains(r.URL.Path, "/datastore/dump/res-dump"):
+				w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+				_, _ = w.Write([]byte("entidad,total\nPuebla,42\n"))
+			default:
+				w.WriteHeader(http.StatusBadGateway)
+			}
+		})
+		portalURL = srv.URL
+
+		hc := client.New(client.Options{Timeout: time.Second, MaxAttempts: 1, AllowPrivatePreviewHosts: true})
+		portal := CKANPortal{ID: "datos_gob_mx", Nombre: "datos.gob.mx", Plataforma: PlatformCKAN, BaseURL: portalURL}
+		provider := NewCKANProvider(hc, []CKANPortal{portal}, CKANOptions{DefaultFormat: format.FormatTOON})
+
+		parsed, errMsg := provider.fetchAndParseTabularFile(context.Background(), portal, ckanResource{
+			ID:              "res-dump",
+			Format:          "CSV",
+			DatastoreActive: true,
+			URL:             portalURL + "/broken-direct.csv",
+		}, "CSV", 10)
+		if errMsg != "" {
+			t.Fatalf("expected datastore dump fallback recovery, got error: %s", errMsg)
+		}
+		if len(parsed.Rows) != 1 || parsed.Rows[0][0] != "Puebla" {
+			t.Fatalf("unexpected rows from datastore dump fallback: %+v", parsed)
+		}
+		if tr.count() != 0 {
+			t.Fatalf("expected 0 Sentry events after successful dump recovery, got %d", tr.count())
+		}
+	})
 }

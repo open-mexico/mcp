@@ -181,6 +181,29 @@ func sanitizeExternalURL(raw string) string {
 	return u.String()
 }
 
+// normalizeResourceURL validates external http/https resource download URLs and rewrites
+// retired official Mexican open-data hostnames (such as INEGI's former beta subdomain
+// www.beta.inegi.org.mx) to their active production HTTPS equivalents.
+func normalizeResourceURL(raw string) string {
+	safe := sanitizeExternalURL(raw)
+	if safe == "" {
+		return ""
+	}
+	u, err := url.Parse(safe)
+	if err != nil {
+		return safe
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "www.beta.inegi.org.mx", "beta.inegi.org.mx":
+		if port := u.Port(); port == "" || port == "80" || port == "443" {
+			u.Scheme = "https"
+			u.Host = "www.inegi.org.mx"
+			return u.String()
+		}
+	}
+	return safe
+}
+
 func formatHumanSize(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {

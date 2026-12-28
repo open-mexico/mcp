@@ -401,7 +401,7 @@ func (a *arcgisHubAdapter) loadCatalog(ctx context.Context, portal CKANPortal) (
 		hasGeoJSON := false
 		hasFeatureService := false
 		for _, dist := range ds.Distribution {
-			rawURL := sanitizeExternalURL(firstNonEmpty(dist.DownloadURL, dist.AccessURL))
+			rawURL := normalizeResourceURL(firstNonEmpty(dist.DownloadURL, dist.AccessURL))
 			if rawURL == "" {
 				continue
 			}
