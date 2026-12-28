@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -18,12 +19,134 @@ import (
 )
 
 const (
-	flushTimeout    = 2 * time.Second
-	appModulePrefix = "github.com/open-mexico/mcp-mexico"
-	telemetryModule = "github.com/open-mexico/mcp-mexico/internal/telemetry"
-	maxTagRunes     = 64
-	maxHostRunes    = 128
+	flushTimeout          = 2 * time.Second
+	appModulePrefix       = "github.com/open-mexico/mcp-mexico"
+	telemetryModule       = "github.com/open-mexico/mcp-mexico/internal/telemetry"
+	maxTagRunes           = 64
+	maxHostRunes          = 128
+	defaultAlertCooldown  = 2 * time.Minute
+	maxAlertDedupeEntries = 256
 )
+
+type mcpToolCtxKey struct{}
+
+type alertDeduper struct {
+	mu       sync.Mutex
+	entries  map[string]time.Time
+	cooldown time.Duration
+	maxSize  int
+	now      func() time.Time
+}
+
+func newAlertDeduper() *alertDeduper {
+	return &alertDeduper{
+		entries:  make(map[string]time.Time),
+		cooldown: defaultAlertCooldown,
+		maxSize:  maxAlertDedupeEntries,
+		now:      time.Now,
+	}
+}
+
+func (d *alertDeduper) shouldReport(portal, host, op, kind string) bool {
+	if d == nil {
+		return true
+	}
+	key := portal + "\x00" + host + "\x00" + op + "\x00" + kind
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	now := d.now()
+	if exp, ok := d.entries[key]; ok && now.Before(exp) {
+		return false
+	}
+	if _, exists := d.entries[key]; !exists && len(d.entries) >= d.maxSize {
+		var oldestKey string
+		var oldestExp time.Time
+		for k, exp := range d.entries {
+			if !now.Before(exp) {
+				delete(d.entries, k)
+				continue
+			}
+			if oldestKey == "" || exp.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = exp
+			}
+		}
+		if len(d.entries) >= d.maxSize && oldestKey != "" {
+			delete(d.entries, oldestKey)
+		}
+	}
+	d.entries[key] = now.Add(d.cooldown)
+	return true
+}
+
+func (d *alertDeduper) clearPortal(portalID string) {
+	if d == nil {
+		return
+	}
+	safe := sanitizeTagValue(portalID, maxTagRunes)
+	if safe == "" {
+		return
+	}
+	prefix := safe + "\x00"
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for k := range d.entries {
+		if strings.HasPrefix(k, prefix) {
+			delete(d.entries, k)
+		}
+	}
+}
+
+func (d *alertDeduper) reset() {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	clear(d.entries)
+	d.cooldown = defaultAlertCooldown
+	d.now = time.Now
+}
+
+var globalAlertDeduper = newAlertDeduper()
+
+// WithMCPTool attaches a verified registered MCP tool name to ctx and updates any active
+// Sentry span description immediately so exceptions captured mid-execution carry the tool name.
+// Callers must pass only registered server tool names (never unvalidated user input).
+func WithMCPTool(ctx context.Context, toolName string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	safe := sanitizeTagValue(toolName, maxTagRunes)
+	if safe == "" {
+		return ctx
+	}
+	if sp := sentry.SpanFromContext(ctx); sp != nil {
+		sp.Description = safe
+	}
+	return context.WithValue(ctx, mcpToolCtxKey{}, safe)
+}
+
+// MCPToolFromContext extracts the registered MCP tool name attached via WithMCPTool, if any.
+func MCPToolFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	name, _ := ctx.Value(mcpToolCtxKey{}).(string)
+	return name
+}
+
+// RecordPortalHealthy clears any active Sentry alert cooldown entries for portalID
+// so a subsequent healthy -> unhealthy transition reports immediately.
+func RecordPortalHealthy(portalID string) {
+	globalAlertDeduper.clearPortal(portalID)
+}
+
+// ResetAlertDeduper clears in-memory Sentry alert deduplication windows (intended for tests).
+func ResetAlertDeduper() {
+	globalAlertDeduper.reset()
+}
 
 var inlineURLRegex = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
 
@@ -57,6 +180,7 @@ var sensitiveHeaders = map[string]struct{}{
 // Init initializes the global Sentry SDK when DSN is non-empty.
 // When DSN is empty it returns a safe no-op flush function and performs no network activity.
 func Init(cfg Config) (func(), error) {
+	globalAlertDeduper.reset()
 	dsn := strings.TrimSpace(cfg.DSN)
 	if dsn == "" {
 		return func() {}, nil
@@ -325,14 +449,22 @@ func CapturePortalUpstreamError(ctx context.Context, op, portalID string, err er
 	}
 	safePortal := sanitizeTagValue(portalID, maxTagRunes)
 	upstreamHost := extractUpstreamHost(err)
+	if safePortal != "" && !globalAlertDeduper.shouldReport(safePortal, upstreamHost, safeOp, kind) {
+		return
+	}
 
 	fp := []string{"upstream", safeOp}
 	if safePortal != "" {
 		fp = append(fp, safePortal)
+		if upstreamHost != "" && strings.HasPrefix(safeOp, "preview.") {
+			fp = append(fp, upstreamHost)
+		}
 	} else if upstreamHost != "" {
 		fp = append(fp, upstreamHost)
 	}
 	fp = append(fp, kind)
+
+	mcpTool := MCPToolFromContext(ctx)
 
 	hub := hubFromContext(ctx)
 	hub.WithScope(func(scope *sentry.Scope) {
@@ -343,6 +475,9 @@ func CapturePortalUpstreamError(ctx context.Context, op, portalID string, err er
 		}
 		if upstreamHost != "" {
 			scope.SetTag("upstream_host", upstreamHost)
+		}
+		if mcpTool != "" {
+			scope.SetTag("mcp_tool", mcpTool)
 		}
 		scope.SetFingerprint(fp)
 		hub.CaptureException(err)

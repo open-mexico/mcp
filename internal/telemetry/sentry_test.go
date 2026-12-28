@@ -42,6 +42,7 @@ func (m *mockTransport) Events() []*sentry.Event {
 
 func initMockSentry(t *testing.T) *mockTransport {
 	t.Helper()
+	ResetAlertDeduper()
 	tr := &mockTransport{}
 	if err := sentry.Init(sentry.ClientOptions{
 		Dsn:                   "http://public@example.com/1",
@@ -55,6 +56,7 @@ func initMockSentry(t *testing.T) *mockTransport {
 		t.Fatalf("sentry.Init mock failed: %v", err)
 	}
 	t.Cleanup(func() {
+		ResetAlertDeduper()
 		_ = sentry.Init(sentry.ClientOptions{})
 	})
 	return tr
@@ -424,4 +426,63 @@ func TestCapturePortalUpstreamError_FingerprintingTagsAndInAppFrames(t *testing.
 	if !frames[1].InApp || frames[1].Function != "(*DataMXProvider).searchSinglePortal" {
 		t.Errorf("expected top frame to be InApp searchSinglePortal, got %+v", frames[1])
 	}
+}
+
+func TestCapturePortalUpstreamError_OutageDeduplicationAndMCPToolContext(t *testing.T) {
+	tr := initMockSentry(t)
+
+	now := time.Date(2026, 12, 28, 17, 0, 0, 0, time.UTC)
+	globalAlertDeduper.mu.Lock()
+	globalAlertDeduper.now = func() time.Time { return now }
+	globalAlertDeduper.mu.Unlock()
+
+	tx := sentry.StartTransaction(context.Background(), "mcp.tool", sentry.WithOpName("mcp.tool"))
+	tx.Description = "mcp.tool"
+	ctx := WithMCPTool(tx.Context(), "consultar_datos")
+	if tx.Description != "consultar_datos" {
+		t.Fatalf("expected active span description updated to consultar_datos, got %q", tx.Description)
+	}
+	if got := MCPToolFromContext(ctx); got != "consultar_datos" {
+		t.Fatalf("MCPToolFromContext = %q, want consultar_datos", got)
+	}
+
+	qrooTimeout := fmt.Errorf("%w: request http://datos.qroo.gob.mx/api/3/action/package_search: dial tcp 148.235.148.85:80: i/o timeout", client.ErrTimeout)
+	CapturePortalUpstreamError(ctx, "ckan.search", "qroo", qrooTimeout)
+	// Duplicate within 2m cooldown must be suppressed.
+	CapturePortalUpstreamError(ctx, "ckan.search", "qroo", qrooTimeout)
+	if got := len(tr.Events()); got != 1 {
+		t.Fatalf("expected duplicate portal timeout within cooldown to emit 1 event, got %d", got)
+	}
+	if tr.Events()[0].Tags["mcp_tool"] != "consultar_datos" {
+		t.Fatalf("expected mcp_tool=consultar_datos tag, got %+v", tr.Events()[0].Tags)
+	}
+
+	// Recovery resets cooldown immediately so a fresh outage emits a new transition event.
+	RecordPortalHealthy("qroo")
+	CapturePortalUpstreamError(ctx, "ckan.search", "qroo", qrooTimeout)
+	if got := len(tr.Events()); got != 2 {
+		t.Fatalf("expected recovery reset to allow new transition event (total 2), got %d", got)
+	}
+
+	// Advancing past the 2m cooldown also re-arms alerting.
+	globalAlertDeduper.mu.Lock()
+	now = now.Add(defaultAlertCooldown + time.Second)
+	globalAlertDeduper.mu.Unlock()
+	CapturePortalUpstreamError(ctx, "ckan.search", "qroo", qrooTimeout)
+	if got := len(tr.Events()); got != 3 {
+		t.Fatalf("expected alert after cooldown expiry (total 3), got %d", got)
+	}
+
+	// Preview operations include both portal and upstream_host in the fingerprint.
+	previewErr := fmt.Errorf("%w: Get \"https://repodatos.atdt.gob.mx/archivo.csv\": i/o timeout", client.ErrTimeout)
+	CapturePortalUpstreamError(ctx, "preview.csv", "datos_gob_mx", previewErr)
+	events := tr.Events()
+	if len(events) != 4 {
+		t.Fatalf("expected 4 events, got %d", len(events))
+	}
+	wantPreviewFP := []string{"upstream", "preview.csv", "datos_gob_mx", "repodatos.atdt.gob.mx", "timeout"}
+	if !reflect.DeepEqual(events[3].Fingerprint, wantPreviewFP) {
+		t.Fatalf("preview fingerprint = %v, want %v", events[3].Fingerprint, wantPreviewFP)
+	}
+	tx.Finish()
 }
