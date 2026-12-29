@@ -1768,6 +1768,13 @@ func TestPortalCircuitBreaker_FederatedFastSkipAndSelfHealing(t *testing.T) {
 		}
 	})
 	flakySrv := newTestMultiServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "package_show") {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
 		flakyHits.Add(1)
 		if !flakyHealthy.Load() {
 			w.WriteHeader(http.StatusBadGateway)
@@ -1946,4 +1953,60 @@ func TestFetchAndParseTabularFile_ThirdPartyLinkRotVsAffiliatedAndDumpFallback(t
 			t.Fatalf("expected 0 Sentry events after successful dump recovery, got %d", tr.count())
 		}
 	})
+}
+
+func TestCheckHealth_ParallelFallbackDoesNotExhaustBudget(t *testing.T) {
+	var primaryStall atomic.Bool
+	var fallbackHits atomic.Int32
+
+	primarySrv := newTestMultiServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if primaryStall.Load() {
+			select {
+			case <-time.After(1 * time.Second):
+				_, _ = w.Write([]byte(`{"success":true,"result":{}}`))
+			case <-r.Context().Done():
+			}
+			return
+		}
+		_, _ = w.Write([]byte(`{"success":true,"result":{"ckan_version":"2.10"}}`))
+	})
+	fastFallback := newTestMultiServer(t, func(w http.ResponseWriter, r *http.Request) {
+		fallbackHits.Add(1)
+		_, _ = w.Write([]byte(`{"success":true,"result":{"ckan_version":"2.10"}}`))
+	})
+
+	portals := []CKANPortal{
+		{ID: "datamx", Nombre: "Datamx", BaseURL: primarySrv.URL},
+		{ID: "datos_gob_mx", Nombre: "datos.gob.mx", BaseURL: fastFallback.URL},
+	}
+	hc := client.New(client.Options{
+		Timeout:                  2 * time.Second,
+		MaxAttempts:              1,
+		AllowPrivatePreviewHosts: true,
+	})
+	provider := NewCKANProvider(hc, portals, CKANOptions{DefaultFormat: format.FormatJSON})
+
+	// 1. Healthy fast primary must NOT fan out unnecessary probe traffic to fallbacks.
+	if err := provider.CheckHealth(context.Background()); err != nil {
+		t.Fatalf("expected healthy primary CheckHealth to succeed, got: %v", err)
+	}
+	if got := fallbackHits.Load(); got != 0 {
+		t.Fatalf("expected 0 fallback probes when primary responds fast, got %d", got)
+	}
+
+	// 2. Stalled primary triggers hedged fallback probe well before readiness deadline expires.
+	primaryStall.Store(true)
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	if err := provider.CheckHealth(ctx); err != nil {
+		t.Fatalf("expected CheckHealth to succeed via hedged parallel fallback, got: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("CheckHealth took %v; expected hedged fallback (<200ms)", elapsed)
+	}
+	if got := fallbackHits.Load(); got != 1 {
+		t.Fatalf("expected fallback portal to be probed once on primary stall, got %d", got)
+	}
 }

@@ -81,7 +81,7 @@ func (p *DataMXProvider) fetchAndParseTabularFile(
 	}
 
 	data, truncated, contentType, err := p.httpClient.FetchPrefix(ctx, targetURL, maxFetchBytes)
-	if err != nil {
+	if err != nil && ctx.Err() == nil {
 		if httpsURL := upgradeHTTPOnConnRefused(targetURL, err); httpsURL != "" {
 			if upData, upTrunc, upCT, upErr := p.httpClient.FetchPrefix(ctx, httpsURL, maxFetchBytes); upErr == nil {
 				targetURL = httpsURL
@@ -90,10 +90,12 @@ func (p *DataMXProvider) fetchAndParseTabularFile(
 		}
 	}
 	if err != nil {
-		if dumpURL := ckanDatastoreDumpFallbackURL(portal, res, err); dumpURL != "" {
-			if dumpData, dumpTrunc, dumpCT, dumpErr := p.httpClient.FetchPrefix(ctx, dumpURL, previewMaxBytes); dumpErr == nil && !isIncompatibleBinaryContentType(dumpCT) {
-				p.logger.Info("direct resource unavailable; recovered via ckan datastore dump", "portal", portal.ID, "resource_id", res.ID)
-				return parseCSVBytes(dumpData, "CSV", dumpTrunc, maxScanRows)
+		if ctx.Err() == nil {
+			if dumpURL := ckanDatastoreDumpFallbackURL(portal, res, err); dumpURL != "" {
+				if dumpData, dumpTrunc, dumpCT, dumpErr := p.httpClient.FetchPrefix(ctx, dumpURL, previewMaxBytes); dumpErr == nil && !isIncompatibleBinaryContentType(dumpCT) {
+					p.logger.Info("direct resource unavailable; recovered via ckan datastore dump", "portal", portal.ID, "resource_id", res.ID)
+					return parseCSVBytes(dumpData, "CSV", dumpTrunc, maxScanRows)
+				}
 			}
 		}
 		if isPortalAffiliatedResourceURL(portal, targetURL) {
@@ -172,7 +174,12 @@ func upgradeHTTPOnConnRefused(rawURL string, fetchErr error) string {
 		return ""
 	}
 	u.Scheme = "https"
-	u.Host = u.Hostname()
+	host := u.Hostname()
+	if strings.Contains(host, ":") {
+		u.Host = "[" + host + "]"
+	} else {
+		u.Host = host
+	}
 	return sanitizeExternalURL(u.String())
 }
 

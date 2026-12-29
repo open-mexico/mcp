@@ -29,7 +29,7 @@ const (
 	defaultHTTPWriteTimeout    = 60 * time.Second
 	defaultHTTPIdleTimeout     = 60 * time.Second
 	defaultMaxHeaderBytes      = 64 << 10 // 64 KiB
-	defaultReadinessTimeout    = 3 * time.Second
+	defaultReadinessTimeout    = 5 * time.Second
 	defaultReadinessCacheTTL   = 5 * time.Second
 	defaultDiscoveryCacheTTLMs = 300_000 // 5 minutes for discovery / lists / static resources
 	defaultCatalogPortalCount  = 28

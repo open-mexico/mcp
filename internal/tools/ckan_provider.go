@@ -52,6 +52,7 @@ const (
 	maxTitleRunes          = 300
 	maxCKANErrorRunes      = 300
 	maxMarkdownDesc        = 120
+	defaultHealthHedgeWait = 1200 * time.Millisecond
 )
 
 var (
@@ -232,13 +233,18 @@ func NewDataMXProvider(httpClient *client.Client, baseURL string, defaultFormat 
 	})
 }
 
-// CheckHealth verifies reachability of the primary portal without caching, falling back
-// to up to 2 secondary enabled portals in multi-portal deployments so a single portal
-// outage does not pull healthy federated replicas out of rotation.
+// CheckHealth verifies reachability of the primary portal without caching, using a hedged
+// fallback to up to 2 secondary enabled portals in multi-portal deployments: when the primary
+// portal is healthy and fast, zero extra upstream traffic is generated; if the primary fails
+// immediately or stalls past the hedge delay, secondary portals are probed concurrently so a
+// stalled primary never exhausts the readiness budget.
 func (p *DataMXProvider) CheckHealth(ctx context.Context) error {
-	primaryErr := p.httpClient.CheckEndpoint(ctx, p.healthPortal.BaseURL+p.healthPortal.healthEndpoint())
-	if primaryErr == nil || len(p.portals) <= 1 {
-		return primaryErr
+	if len(p.portals) <= 1 {
+		err := p.httpClient.CheckEndpoint(ctx, p.healthPortal.BaseURL+p.healthPortal.healthEndpoint())
+		if err == nil {
+			p.breaker.RecordSuccess(p.healthPortal.ID)
+		}
+		return err
 	}
 
 	var fallbacks []CKANPortal
@@ -259,27 +265,75 @@ func (p *DataMXProvider) CheckHealth(ctx context.Context) error {
 		id  string
 		err error
 	}
-	ch := make(chan res, len(fallbacks))
-	for _, pt := range fallbacks {
-		go func(portal CKANPortal) {
-			err := p.httpClient.CheckEndpoint(probeCtx, portal.BaseURL+portal.healthEndpoint())
-			ch <- res{id: portal.ID, err: err}
-		}(pt)
-	}
+	ch := make(chan res, 1+len(fallbacks))
 
-	for range fallbacks {
-		r := <-ch
-		if r.err == nil {
-			cancel()
-			p.logger.Warn("primary health portal unreachable; fallback portal healthy",
-				"primary", p.healthPortal.ID,
-				"fallback", r.id,
-				"error", primaryErr,
-			)
-			return nil
+	go func(portal CKANPortal) {
+		err := p.httpClient.CheckEndpoint(probeCtx, portal.BaseURL+portal.healthEndpoint())
+		ch <- res{id: portal.ID, err: err}
+	}(p.healthPortal)
+
+	hedgeDelay := defaultHealthHedgeWait
+	if dl, ok := ctx.Deadline(); ok {
+		if rem := time.Until(dl); rem > 0 && rem/3 < hedgeDelay {
+			hedgeDelay = max(rem/3, 10*time.Millisecond)
 		}
 	}
-	return primaryErr
+	hedgeTimer := time.NewTimer(hedgeDelay)
+	defer hedgeTimer.Stop()
+
+	fallbacksLaunched := false
+	launchFallbacks := func() {
+		if fallbacksLaunched {
+			return
+		}
+		fallbacksLaunched = true
+		for _, pt := range fallbacks {
+			go func(portal CKANPortal) {
+				err := p.httpClient.CheckEndpoint(probeCtx, portal.BaseURL+portal.healthEndpoint())
+				ch <- res{id: portal.ID, err: err}
+			}(pt)
+		}
+	}
+
+	var primaryErr, firstErr error
+	pending := 1
+	for pending > 0 {
+		select {
+		case r := <-ch:
+			pending--
+			if r.err == nil {
+				cancel()
+				p.breaker.RecordSuccess(r.id)
+				if r.id != p.healthPortal.ID {
+					p.logger.Warn("primary health portal unreachable or slow; fallback portal healthy",
+						"primary", p.healthPortal.ID,
+						"fallback", r.id,
+						"primary_error", primaryErr,
+					)
+				}
+				return nil
+			}
+			if r.id == p.healthPortal.ID {
+				primaryErr = r.err
+				if !fallbacksLaunched && ctx.Err() == nil {
+					launchFallbacks()
+					pending += len(fallbacks)
+				}
+			}
+			if firstErr == nil {
+				firstErr = r.err
+			}
+		case <-hedgeTimer.C:
+			if !fallbacksLaunched && ctx.Err() == nil {
+				launchFallbacks()
+				pending += len(fallbacks)
+			}
+		}
+	}
+	if primaryErr != nil {
+		return primaryErr
+	}
+	return firstErr
 }
 
 // SearchDatasetsInput defines parameters for buscar_conjuntos_datos.
@@ -927,13 +981,18 @@ func (p *DataMXProvider) searchFederated(
 				}
 				return
 			}
+			probeSettled := false
+			if isProbe {
+				defer func() {
+					if !probeSettled {
+						p.breaker.ReleaseProbe(pt.ID)
+					}
+				}()
+			}
 			select {
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
 			case <-fedCtx.Done():
-				if isProbe {
-					p.breaker.ReleaseProbe(pt.ID)
-				}
 				outcomes[idx] = portalSearchOutcome{
 					portal:      pt,
 					portalStart: ptStart,
@@ -948,6 +1007,7 @@ func (p *DataMXProvider) searchFederated(
 			ptParams.Limit = perPortalRows
 
 			total, summaries, facets, err := p.searchPortal(fedCtx, pt, ptParams)
+			probeSettled = true
 			if err != nil {
 				p.breaker.RecordFailure(ctx, pt.ID, err)
 				var apiErr *portalAPIError
@@ -1326,18 +1386,24 @@ func resolveAcrossPortals[T any](
 				outcomes[idx] = portalResolveOutcome{err: errPortalCooldown}
 				return
 			}
+			probeSettled := false
+			if isProbe {
+				defer func() {
+					if !probeSettled {
+						breaker.ReleaseProbe(pt.ID)
+					}
+				}()
+			}
 			select {
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
 			case <-resolveCtx.Done():
-				if isProbe {
-					breaker.ReleaseProbe(pt.ID)
-				}
 				outcomes[idx] = portalResolveOutcome{err: resolveCtx.Err()}
 				return
 			}
 
 			val, notFound, err := fetch(resolveCtx, pt)
+			probeSettled = true
 			if err == nil {
 				breaker.RecordSuccess(pt.ID)
 				if !notFound {
