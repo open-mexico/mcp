@@ -448,7 +448,7 @@ func TestCapturePortalUpstreamError_OutageDeduplicationAndMCPToolContext(t *test
 
 	qrooTimeout := fmt.Errorf("%w: request http://datos.qroo.gob.mx/api/3/action/package_search: dial tcp 148.235.148.85:80: i/o timeout", client.ErrTimeout)
 	CapturePortalUpstreamError(ctx, "ckan.search", "qroo", qrooTimeout)
-	// Duplicate within 2m cooldown must be suppressed.
+	// Duplicate within 10m cooldown must be suppressed.
 	CapturePortalUpstreamError(ctx, "ckan.search", "qroo", qrooTimeout)
 	if got := len(tr.Events()); got != 1 {
 		t.Fatalf("expected duplicate portal timeout within cooldown to emit 1 event, got %d", got)
@@ -464,7 +464,7 @@ func TestCapturePortalUpstreamError_OutageDeduplicationAndMCPToolContext(t *test
 		t.Fatalf("expected recovery reset to allow new transition event (total 2), got %d", got)
 	}
 
-	// Advancing past the 2m cooldown also re-arms alerting.
+	// Advancing past the 10m cooldown also re-arms alerting.
 	globalAlertDeduper.mu.Lock()
 	now = now.Add(defaultAlertCooldown + time.Second)
 	globalAlertDeduper.mu.Unlock()

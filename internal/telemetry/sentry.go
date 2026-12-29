@@ -24,7 +24,7 @@ const (
 	telemetryModule       = "github.com/open-mexico/mcp-mexico/internal/telemetry"
 	maxTagRunes           = 64
 	maxHostRunes          = 128
-	defaultAlertCooldown  = 2 * time.Minute
+	defaultAlertCooldown  = 10 * time.Minute
 	maxAlertDedupeEntries = 256
 )
 
