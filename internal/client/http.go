@@ -1345,7 +1345,8 @@ func isDialOrTLSTimeout(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, errTLSHandshakeTimeout) {
+	var tlsTimeoutErr *tlsHandshakeTimeoutError
+	if errors.As(err, &tlsTimeoutErr) {
 		return true
 	}
 	var dnsErr *net.DNSError

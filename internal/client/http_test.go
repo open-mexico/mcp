@@ -374,7 +374,7 @@ func TestClientHeaderTimeoutSingleRetryAndDialTimeoutNoRetry(t *testing.T) {
 			},
 			{
 				name: "tls handshake timeout",
-				err:  fmt.Errorf("%w: %w", errTLSHandshakeTimeout, context.DeadlineExceeded),
+				err:  &tlsHandshakeTimeoutError{err: context.DeadlineExceeded},
 			},
 		}
 
